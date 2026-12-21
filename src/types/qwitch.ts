@@ -243,6 +243,8 @@ export interface ConnectedAgentSummary {
   activeRemainingPercent?: number | null;
   activeHasTotal: boolean;
   lastActiveMs?: number | null;
+  lastOutputTps?: number | null;
+  lastTtftMs?: number | null;
 }
 
 export interface CockpitAlertDto {

@@ -91,6 +91,11 @@ impl InFlightGuard {
                 updated_agent = Some(entry.summary.agent_id.clone());
             }
             if let Some(agent_id) = updated_agent {
+                let (last_output_tps, last_ttft_ms, last_speed_ms) = g
+                    .recent_agent_activity
+                    .get(&agent_id)
+                    .map(|prev| (prev.last_output_tps, prev.last_ttft_ms, prev.last_speed_ms))
+                    .unwrap_or((None, None, None));
                 g.recent_agent_activity.insert(
                     agent_id,
                     cockpit::AgentActivityRecord {
@@ -100,6 +105,9 @@ impl InFlightGuard {
                         account_label: account_label.to_string(),
                         tool_id: tool_id.to_string(),
                         last_active_ms: now_ms,
+                        last_output_tps,
+                        last_ttft_ms,
+                        last_speed_ms,
                     },
                 );
             }
@@ -926,6 +934,11 @@ impl GatewayRuntime {
                 let _ = cancel_tx.send(true);
             }
             if !summary.pool_id.is_empty() {
+                let (last_output_tps, last_ttft_ms, last_speed_ms) = g
+                    .recent_agent_activity
+                    .get(&summary.agent_id)
+                    .map(|prev| (prev.last_output_tps, prev.last_ttft_ms, prev.last_speed_ms))
+                    .unwrap_or((None, None, None));
                 g.recent_agent_activity.insert(
                     summary.agent_id.clone(),
                     cockpit::AgentActivityRecord {
@@ -935,6 +948,9 @@ impl GatewayRuntime {
                         account_label: summary.account_label.clone(),
                         tool_id: summary.tool_id.clone(),
                         last_active_ms: now_ms,
+                        last_output_tps,
+                        last_ttft_ms,
+                        last_speed_ms,
                     },
                 );
             }
@@ -951,6 +967,7 @@ impl GatewayRuntime {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record_upstream_success(
         &self,
         agent_id: &str,
@@ -959,8 +976,12 @@ impl GatewayRuntime {
         tool_id: &str,
         pool_id: &str,
         model_id: &str,
+        output_tokens: u64,
+        gen_duration_ms: u64,
+        ttft_ms: u64,
     ) {
         let now_ms = chrono::Utc::now().timestamp_millis();
+        let measured_tps = cockpit::compute_output_tps(output_tokens, gen_duration_ms);
         {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.consecutive_failures.remove(account_id);
@@ -968,6 +989,15 @@ impl GatewayRuntime {
             g.recent_model_by_pool
                 .insert(pool_id.to_string(), model_id.to_string());
             if !agent_id.trim().is_empty() {
+                let (last_output_tps, last_ttft_ms, last_speed_ms) = if let Some(tps) = measured_tps
+                {
+                    (Some(tps), (ttft_ms > 0).then_some(ttft_ms), Some(now_ms))
+                } else {
+                    g.recent_agent_activity
+                        .get(agent_id)
+                        .map(|prev| (prev.last_output_tps, prev.last_ttft_ms, prev.last_speed_ms))
+                        .unwrap_or((None, None, None))
+                };
                 g.recent_agent_activity.insert(
                     agent_id.to_string(),
                     cockpit::AgentActivityRecord {
@@ -977,6 +1007,9 @@ impl GatewayRuntime {
                         account_label: account_label.to_string(),
                         tool_id: tool_id.to_string(),
                         last_active_ms: now_ms,
+                        last_output_tps,
+                        last_ttft_ms,
+                        last_speed_ms,
                     },
                 );
             }

@@ -10,7 +10,6 @@ import {
   EyeOff,
   Minimize2,
   MonitorOff,
-  PanelRightClose,
   PauseCircle,
   Play,
   PlugZap,
@@ -110,6 +109,11 @@ function formatModelDisplayName(modelId: string): string {
   return modelId;
 }
 
+function formatTtftSec(ms?: number | null): string | null {
+  if (ms === undefined || ms === null || !Number.isFinite(ms) || ms <= 0) return null;
+  return (ms / 1000).toFixed(1);
+}
+
 export interface CapsuleWindowProps {
   initialSnapshot?: CockpitSnapshot | null;
   initialMode?: CapsuleMode;
@@ -121,7 +125,7 @@ export interface CapsuleWindowProps {
 
 export function CapsuleWindow({
   initialSnapshot,
-  initialMode = "collapsed",
+  initialMode = "docked_right",
   initialExcludeCapture = false,
   previewMode = false,
   onModeChange,
@@ -137,6 +141,9 @@ export function CapsuleWindow({
   const [explicitFocus, setExplicitFocus] = useState<string | null>(null);
   const [showAllAccounts, setShowAllAccounts] = useState(false);
 
+  const dockSideRef = useRef<"left" | "right">(
+    initialMode === "docked_left" ? "left" : "right"
+  );
   const dragStartRef = useRef<{ x: number; y: number; startedDrag: boolean } | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
@@ -238,7 +245,11 @@ export function CapsuleWindow({
     });
 
     void listen<CapsuleMode>("capsule://mode", (event) => {
-      if (!disposed) setMode(event.payload);
+      if (!disposed) {
+        if (event.payload === "docked_left") dockSideRef.current = "left";
+        else if (event.payload === "docked_right") dockSideRef.current = "right";
+        setMode(event.payload);
+      }
     }).then((fn) => {
       if (disposed) fn();
       else unlistenMode = fn;
@@ -267,6 +278,8 @@ export function CapsuleWindow({
 
   const applyMode = useCallback(
     async (nextMode: CapsuleMode, expandedHeight?: number) => {
+      if (nextMode === "docked_left") dockSideRef.current = "left";
+      else if (nextMode === "docked_right") dockSideRef.current = "right";
       setMode(nextMode);
       onModeChange?.(nextMode);
       if (!isTauri) return;
@@ -279,6 +292,12 @@ export function CapsuleWindow({
     [isTauri, onModeChange]
   );
 
+  const collapseToEdge = useCallback(() => {
+    const target: CapsuleMode =
+      dockSideRef.current === "left" ? "docked_left" : "docked_right";
+    return applyMode(target);
+  }, [applyMode]);
+
   useEffect(() => {
     if (mode !== "expanded") return;
     if (isTauri && initialSnapshot === undefined) {
@@ -288,12 +307,12 @@ export function CapsuleWindow({
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        void applyMode("collapsed");
+        void collapseToEdge();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [applyMode, mode, isTauri, initialSnapshot]);
+  }, [collapseToEdge, mode, isTauri, initialSnapshot]);
 
   const connectedAgents = useMemo(
     () => snapshot?.connectedAgents ?? [],
@@ -424,28 +443,33 @@ export function CapsuleWindow({
       .catch(() => {});
   };
 
-  const handlePillPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest("button")) return;
+  const handleEdgePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     dragStartRef.current = { x: e.screenX, y: e.screenY, startedDrag: false };
   };
 
-  const handlePillPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleEdgePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const start = dragStartRef.current;
-    if (!start || start.startedDrag || !isTauri) return;
+    if (!start || start.startedDrag) return;
     const dx = Math.abs(e.screenX - start.x);
     const dy = Math.abs(e.screenY - start.y);
     if (dx > 4 || dy > 4) {
       start.startedDrag = true;
-      void import("@tauri-apps/api/window")
-        .then(({ getCurrentWindow }) => getCurrentWindow().startDragging())
-        .catch(() => {});
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+      if (isTauri) {
+        void import("@tauri-apps/api/window")
+          .then(({ getCurrentWindow }) => getCurrentWindow().startDragging())
+          .catch(() => {});
+      }
     }
   };
 
-  const handlePillPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest("button")) {
-      dragStartRef.current = null;
-      return;
+  const handleEdgePointerUp = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
     }
     const start = dragStartRef.current;
     dragStartRef.current = null;
@@ -554,21 +578,32 @@ export function CapsuleWindow({
     [visibleOverrides, heroOverride]
   );
 
-  // 贴边竖条态
-  if (mode === "docked_left" || mode === "docked_right") {
-    const isLeft = mode === "docked_left";
+  // 贴边把手态（两态一步呼出：取消中间胶囊态，悬停 180ms 或点击直达展开驾驶舱，拖拽超过 4px 改位置并自动吸附左右边）
+  if (mode === "docked_left" || mode === "docked_right" || mode === "collapsed") {
+    const isLeft = mode === "docked_left" || (mode === "collapsed" && dockSideRef.current === "left");
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-transparent p-0.5">
-        <button
-          type="button"
+      <div
+        className={`flex h-screen w-screen items-center bg-transparent ${
+          isLeft ? "justify-start" : "justify-end"
+        }`}
+      >
+        <div
+          role="button"
+          tabIndex={0}
+          onPointerDown={handleEdgePointerDown}
+          onPointerMove={handleEdgePointerMove}
+          onPointerUp={handleEdgePointerUp}
           onMouseEnter={() => {
+            if (dragStartRef.current) return;
             if (hoverTimerRef.current !== null) {
               window.clearTimeout(hoverTimerRef.current);
             }
             hoverTimerRef.current = window.setTimeout(() => {
               hoverTimerRef.current = null;
-              void applyMode("collapsed");
-            }, 250);
+              if (!dragStartRef.current) {
+                void applyMode("expanded", 360);
+              }
+            }, 180);
           }}
           onMouseLeave={() => {
             if (hoverTimerRef.current !== null) {
@@ -576,118 +611,35 @@ export function CapsuleWindow({
               hoverTimerRef.current = null;
             }
           }}
-          onClick={() => {
-            if (hoverTimerRef.current !== null) {
-              window.clearTimeout(hoverTimerRef.current);
-              hoverTimerRef.current = null;
-            }
-            void applyMode("collapsed");
-          }}
-          aria-label={t("cockpit.capsule.restoreAria")}
-          title={t("cockpit.capsule.restoreAria")}
-          className={`capsule-surface flex h-[56px] w-[12px] cursor-pointer items-center justify-center transition-opacity hover:opacity-100 ${
-            isLeft ? "rounded-r-full rounded-l-sm" : "rounded-l-full rounded-r-sm"
-          } opacity-90`}
-        >
-          <span
-            className={`h-6 w-1 rounded-full ${dotClass} ${hasInFlight ? "animate-pulse" : ""}`}
-          />
-        </button>
-      </div>
-    );
-  }
-
-  // 收起胶囊态（极简三段式：身份 + 主标签 + 唯一关键数字）
-  if (mode === "collapsed") {
-    const liveAgents = connectedAgents.filter((a) => a.inFlightCount > 0);
-    const leadAgent = liveAgents[0] ?? connectedAgents[0] ?? null;
-    const extraCount =
-      liveAgents.length > 1
-        ? liveAgents.length - 1
-        : connectedAgents.length > 1
-          ? connectedAgents.length - 1
-          : 0;
-
-    const pillPrimary = !gatewayRunning
-      ? t("cockpit.capsule.gatewayStopped")
-      : leadAgent
-        ? leadAgent.agentName
-        : bottleneck
-          ? bottleneck.accountLabel
-          : t("cockpit.capsule.idle");
-
-    const pillMetric = !gatewayRunning
-      ? null
-      : pausedCount > 0
-        ? t("cockpit.capsule.pausedCount", { count: pausedCount })
-        : compactQuota(leadAgent?.activeQuotaText ?? bottleneck?.quotaText);
-
-    return (
-      <div className="flex h-screen w-screen items-center justify-center bg-transparent p-1">
-        <div
-          role="button"
-          tabIndex={0}
-          aria-label={t("cockpit.capsule.expandAria")}
-          onPointerDown={handlePillPointerDown}
-          onPointerMove={handlePillPointerMove}
-          onPointerUp={handlePillPointerUp}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
               void applyMode("expanded", 360);
             }
           }}
-          className="capsule-surface flex h-[36px] w-full cursor-pointer select-none items-center gap-2 rounded-full pl-2.5 pr-1.5 text-xs text-zinc-900 dark:text-zinc-100"
+          aria-label={t("cockpit.capsule.edgeHandleAria")}
+          title={
+            !gatewayRunning
+              ? t("cockpit.capsule.gatewayStopped")
+              : pausedCount > 0
+                ? t("cockpit.capsule.pausedCount", { count: pausedCount })
+                : t("cockpit.capsule.edgeHandleAria")
+          }
+          className={`capsule-surface relative flex h-[68px] w-[14px] cursor-pointer select-none items-center justify-center opacity-90 transition-opacity hover:opacity-100 ${
+            isLeft ? "rounded-r-full rounded-l-none" : "rounded-l-full rounded-r-none"
+          }`}
         >
           <span
-            className={`h-2 w-2 shrink-0 rounded-full ${dotClass} ${
+            className={`h-8 w-1 rounded-full ${dotClass} ${
               hasInFlight && gatewayRunning ? "animate-pulse" : ""
             }`}
-            aria-hidden="true"
           />
-          {gatewayRunning && leadAgent && (
-            <AgentBrandIcon agentId={leadAgent.agentId} size="xs" />
+          {pausedCount > 0 && (
+            <span
+              className="absolute top-2 h-1.5 w-1.5 rounded-full bg-rose-500"
+              aria-hidden="true"
+            />
           )}
-          <div className="flex min-w-0 flex-1 items-center gap-1">
-            <span className="truncate font-medium">{pillPrimary}</span>
-            {gatewayRunning && extraCount > 0 && (
-              <span className="shrink-0 rounded-full bg-zinc-200/80 px-1.5 py-0 text-[10px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                {t("cockpit.capsule.moreCount", { count: extraCount })}
-              </span>
-            )}
-          </div>
-          {pillMetric && (
-            <>
-              <span className="h-3 w-px shrink-0 bg-zinc-200 dark:bg-zinc-700/80" aria-hidden="true" />
-              <span
-                className={`shrink-0 font-mono text-[11px] font-semibold tabular-nums ${
-                  pausedCount > 0
-                    ? "text-rose-600 dark:text-rose-400"
-                    : quotaTextColor(
-                        leadAgent?.activeHasTotal
-                          ? leadAgent.activeRemainingPercent
-                          : bottleneck?.hasTotal
-                            ? bottleneck.remainingPercent
-                            : null
-                      )
-                }`}
-              >
-                {pillMetric}
-              </span>
-            </>
-          )}
-          <button
-            type="button"
-            aria-label={t("cockpit.capsule.dockRightAria")}
-            title={t("cockpit.capsule.dockRightAria")}
-            onClick={(e) => {
-              e.stopPropagation();
-              void applyMode("docked_right");
-            }}
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-          >
-            <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
         </div>
       </div>
     );
@@ -761,7 +713,7 @@ export function CapsuleWindow({
                 if (isTauri) {
                   void capsuleHide().catch(() => {});
                 } else {
-                  void applyMode("collapsed");
+                  void collapseToEdge();
                 }
               }}
               className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
@@ -781,7 +733,7 @@ export function CapsuleWindow({
               type="button"
               aria-label={t("cockpit.capsule.collapseAria")}
               title={t("cockpit.capsule.collapseAria")}
-              onClick={() => void applyMode("collapsed")}
+              onClick={() => void collapseToEdge()}
               className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
             >
               <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1182,15 +1134,22 @@ export function CapsuleWindow({
                     </button>
 
                     <div className="flex shrink-0 items-center gap-1.5">
-                      {agent.activeQuotaText && (
-                        <span
-                          className={`font-mono text-[11px] font-semibold tabular-nums ${quotaTextColor(
-                            agent.activeHasTotal ? agent.activeRemainingPercent : null
-                          )}`}
-                        >
-                          {compactQuota(agent.activeQuotaText)}
-                        </span>
-                      )}
+                      <div className="flex flex-col items-end leading-tight">
+                        {agent.activeQuotaText && (
+                          <span
+                            className={`font-mono text-[11px] font-semibold tabular-nums ${quotaTextColor(
+                              agent.activeHasTotal ? agent.activeRemainingPercent : null
+                            )}`}
+                          >
+                            {compactQuota(agent.activeQuotaText)}
+                          </span>
+                        )}
+                        {agent.lastOutputTps != null && agent.lastOutputTps > 0 && (
+                          <span className="font-mono text-[10px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                            {t("cockpit.capsule.tpsUnit", { tps: agent.lastOutputTps })}
+                          </span>
+                        )}
+                      </div>
                       <button
                         type="button"
                         aria-label={
@@ -1369,16 +1328,36 @@ export function CapsuleWindow({
                       </div>
                     )}
 
-                    {(fetchedShort || resetShort) && (
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
-                        {fetchedShort && (
-                          <span>{t("cockpit.banner.fetchedAt", { time: fetchedShort })}</span>
-                        )}
-                        {resetShort && (
-                          <span>{t("cockpit.banner.resetAt", { time: resetShort })}</span>
-                        )}
-                      </div>
-                    )}
+                    {(() => {
+                      const heroTps =
+                        focusedAgent.lastOutputTps != null && focusedAgent.lastOutputTps > 0
+                          ? focusedAgent.lastOutputTps
+                          : null;
+                      const heroTtftSec = formatTtftSec(focusedAgent.lastTtftMs);
+                      if (!fetchedShort && !resetShort && heroTps === null && !heroTtftSec) {
+                        return null;
+                      }
+                      return (
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                          {heroTps !== null && (
+                            <span className="font-mono font-medium text-zinc-700 dark:text-zinc-300">
+                              {t("cockpit.capsule.tpsUnit", { tps: heroTps })}
+                            </span>
+                          )}
+                          {heroTtftSec && (
+                            <span className="font-mono">
+                              {t("cockpit.capsule.ttftLabel", { sec: heroTtftSec })}
+                            </span>
+                          )}
+                          {fetchedShort && (
+                            <span>{t("cockpit.banner.fetchedAt", { time: fetchedShort })}</span>
+                          )}
+                          {resetShort && (
+                            <span>{t("cockpit.banner.resetAt", { time: resetShort })}</span>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {heroBottleneck.poolId &&
                       heroBottleneck.modelId &&

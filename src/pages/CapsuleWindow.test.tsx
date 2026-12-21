@@ -57,6 +57,8 @@ function singleAgentSnapshot(): CockpitSnapshot {
         activeRemainingPercent: 18,
         activeHasTotal: true,
         lastActiveMs: Date.now(),
+        lastOutputTps: 68,
+        lastTtftMs: 1200,
       },
     ],
     selectedPoolId: "pool-1",
@@ -196,6 +198,8 @@ function multiAgentSnapshot(): CockpitSnapshot {
         activeRemainingPercent: 90,
         activeHasTotal: true,
         lastActiveMs: Date.now(),
+        lastOutputTps: 94,
+        lastTtftMs: 800,
       },
     ],
   };
@@ -207,40 +211,37 @@ afterEach(() => {
 });
 
 describe("CapsuleWindow", () => {
-  it("renders collapsed pill with lead agent and compact quota, then expands on click", () => {
+  it("expands directly from edge handle on click and collapses back to remembered edge", () => {
     const onModeChange = vi.fn();
     render(
       <CapsuleWindow
         initialSnapshot={singleAgentSnapshot()}
-        initialMode="collapsed"
+        initialMode="docked_left"
         previewMode
         onModeChange={onModeChange}
       />
     );
 
-    expect(screen.getByText("Claude Code")).toBeTruthy();
-    expect(screen.getByText("18%")).toBeTruthy();
-
-    fireEvent.pointerDown(screen.getByRole("button", { name: /展开驾驶舱/i }), {
-      screenX: 100,
-      screenY: 100,
-    });
-    fireEvent.pointerUp(screen.getByRole("button", { name: /展开驾驶舱/i }), {
-      screenX: 100,
-      screenY: 100,
-    });
+    const handle = screen.getByRole("button", { name: /展开网关驾驶舱/i });
+    fireEvent.pointerDown(handle, { screenX: 10, screenY: 200 });
+    fireEvent.pointerUp(handle, { screenX: 10, screenY: 200 });
 
     expect(onModeChange).toHaveBeenCalledWith("expanded");
     expect(screen.getByText(/运行中 :8187/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /收起至边缘/i }));
+    expect(onModeChange).toHaveBeenLastCalledWith("docked_left");
   });
 
-  it("shows gateway stopped state cleanly in collapsed and expanded views", async () => {
+  it("shows gateway stopped state cleanly in docked handle tooltip and expanded view", async () => {
     const onOpenMainPreview = vi.fn();
     const snap = { ...singleAgentSnapshot(), gatewayRunning: false };
     const { unmount } = render(
-      <CapsuleWindow initialSnapshot={snap} initialMode="collapsed" previewMode />
+      <CapsuleWindow initialSnapshot={snap} initialMode="docked_right" previewMode />
     );
-    expect(screen.getByText("网关未启动")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /展开网关驾驶舱/i }).getAttribute("title")).toBe(
+      "网关未启动"
+    );
     unmount();
 
     render(
@@ -282,6 +283,8 @@ describe("CapsuleWindow", () => {
     );
     expect(screen.getAllByText("Claude Code").length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText("OpenCode").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("68 tok/s")).toBeTruthy();
+    expect(screen.getByText("94 tok/s")).toBeTruthy();
 
     // Clicking OpenCode chip focuses it and selects its pool + agent context
     fireEvent.click(screen.getAllByRole("button", { name: /OpenCode/ })[0]);
@@ -397,7 +400,7 @@ describe("CapsuleWindow", () => {
     await waitFor(() => expect(onOpenMainPreview).toHaveBeenCalledWith({ nav: "accounts" }));
   });
 
-  it("restores from docked strip on hover after delay and shows timestamps in hero card", () => {
+  it("expands directly from edge handle on hover after 180ms and shows speed and timestamps in hero card", () => {
     vi.useFakeTimers();
     const onModeChange = vi.fn();
     try {
@@ -410,10 +413,10 @@ describe("CapsuleWindow", () => {
         />
       );
 
-      const strip = screen.getByRole("button", { name: /恢复显示悬浮胶囊/i });
-      fireEvent.mouseEnter(strip);
-      vi.advanceTimersByTime(260);
-      expect(onModeChange).toHaveBeenCalledWith("collapsed");
+      const handle = screen.getByRole("button", { name: /展开网关驾驶舱/i });
+      fireEvent.mouseEnter(handle);
+      vi.advanceTimersByTime(190);
+      expect(onModeChange).toHaveBeenCalledWith("expanded");
       unmount();
     } finally {
       vi.useRealTimers();
@@ -427,6 +430,8 @@ describe("CapsuleWindow", () => {
       />
     );
 
+    expect(screen.getByText("68 tok/s")).toBeTruthy();
+    expect(screen.getByText("首字 1.2s")).toBeTruthy();
     expect(screen.getByText(/数据时间：/)).toBeTruthy();
     expect(screen.getByText(/重置：/)).toBeTruthy();
   });

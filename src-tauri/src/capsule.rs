@@ -21,8 +21,8 @@ pub const CAPSULE_URL: &str = "index.html?view=capsule";
 
 pub const COLLAPSED_W: f64 = 284.0;
 pub const COLLAPSED_H: f64 = 44.0;
-pub const DOCKED_W: f64 = 16.0;
-pub const DOCKED_H: f64 = 60.0;
+pub const DOCKED_W: f64 = 14.0;
+pub const DOCKED_H: f64 = 68.0;
 pub const EXPANDED_W: f64 = 356.0;
 pub const EXPANDED_MIN_H: f64 = 220.0;
 pub const EXPANDED_MAX_H: f64 = 460.0;
@@ -32,7 +32,11 @@ pub const MODE_DOCKED_LEFT: u8 = 1;
 pub const MODE_DOCKED_RIGHT: u8 = 2;
 pub const MODE_EXPANDED: u8 = 3;
 
+pub const DOCK_SIDE_RIGHT: u8 = 0;
+pub const DOCK_SIDE_LEFT: u8 = 1;
+
 pub const WORK_AREA_MARGIN_LOGICAL: f64 = 8.0;
+pub const DEFAULT_DOCK_Y_RATIO: f64 = 0.42;
 pub const DEFAULT_BOTTOM_MARGIN_LOGICAL: f64 = 24.0;
 pub const DEFAULT_RIGHT_MARGIN_LOGICAL: f64 = 20.0;
 pub const RESIZE_SUPPRESS_MS: u64 = 350;
@@ -254,15 +258,132 @@ fn suppress_capsule_blur_and_save(app: &AppHandle, ms: u64) {
     }
 }
 
+pub fn dock_side_mode_str(side: u8) -> &'static str {
+    if side == DOCK_SIDE_LEFT {
+        "docked_left"
+    } else {
+        "docked_right"
+    }
+}
+
+pub fn dock_side_mode_code(side: u8) -> u8 {
+    if side == DOCK_SIDE_LEFT {
+        MODE_DOCKED_LEFT
+    } else {
+        MODE_DOCKED_RIGHT
+    }
+}
+
+/// 判断窗口中心靠近显示器哪一侧水平边缘。
+pub fn nearest_dock_side(x: f64, win_w: f64, area: &WorkArea) -> u8 {
+    if x + win_w / 2.0 < area.x + area.width / 2.0 {
+        DOCK_SIDE_LEFT
+    } else {
+        DOCK_SIDE_RIGHT
+    }
+}
+
+/// 计算贴边把手位置（紧贴屏幕左或右边缘，垂直方向居中对齐 `center_y` 或默认 42% 高度）。
+pub fn compute_docked_position(
+    area: &WorkArea,
+    center_y: Option<f64>,
+    win_w_px: f64,
+    win_h_px: f64,
+    side: u8,
+) -> (i32, i32) {
+    let margin = WORK_AREA_MARGIN_LOGICAL * area.scale_factor;
+    let max_y = (area.y + area.height - win_h_px - margin).max(area.y + margin);
+    let default_cy = area.y + area.height * DEFAULT_DOCK_Y_RATIO;
+    let cy = center_y.unwrap_or(default_cy);
+    let y = (cy - win_h_px / 2.0).clamp(area.y + margin, max_y);
+    let x = if side == DOCK_SIDE_LEFT {
+        area.x
+    } else {
+        area.x + area.width - win_w_px
+    };
+    (x.round() as i32, y.round() as i32)
+}
+
+/// 计算从贴边把手一步展开后的驾驶舱抽屉位置（贴靠记住的边缘并留出 8px 逻辑边距）。
+pub fn compute_expanded_drawer_position(
+    area: &WorkArea,
+    anchor_center_y: f64,
+    next_w_px: f64,
+    next_h_px: f64,
+    side: u8,
+) -> (i32, i32) {
+    let margin = WORK_AREA_MARGIN_LOGICAL * area.scale_factor;
+    let raw_x = if side == DOCK_SIDE_LEFT {
+        area.x + margin
+    } else {
+        area.x + area.width - next_w_px - margin
+    };
+    let raw_y = anchor_center_y - next_h_px / 2.0;
+    clamp_position_in_area(area, raw_x, raw_y, next_w_px, next_h_px)
+}
+
+/// 计算启动时贴边把手的初始位置：若保存坐标落在在线显示器内则沿用其 `y`，否则回落主屏 42% 高度。
+pub fn resolve_initial_docked_position(
+    saved: Option<&CapsuleWindowPos>,
+    win_w_logical: f64,
+    win_h_logical: f64,
+    side: u8,
+    monitors: &[WorkArea],
+    primary: Option<&WorkArea>,
+) -> (i32, i32) {
+    let fallback_area = primary.or_else(|| monitors.first());
+    let Some(default_area) = fallback_area else {
+        return saved.map(|p| (p.x, p.y)).unwrap_or((100, 100));
+    };
+
+    if let Some(pos) = saved {
+        let matched_area = pos
+            .monitor_name
+            .as_deref()
+            .and_then(|saved_name| {
+                monitors
+                    .iter()
+                    .find(|m| m.name.as_deref() == Some(saved_name))
+                    .filter(|m| m.contains_point(pos.x as f64, pos.y as f64))
+            })
+            .or_else(|| {
+                monitors
+                    .iter()
+                    .find(|m| m.contains_point(pos.x as f64, pos.y as f64))
+            });
+        if let Some(area) = matched_area {
+            let w = win_w_logical * area.scale_factor;
+            let h = win_h_logical * area.scale_factor;
+            return compute_docked_position(area, Some(pos.y as f64 + h / 2.0), w, h, side);
+        }
+    }
+
+    let w = win_w_logical * default_area.scale_factor;
+    let h = win_h_logical * default_area.scale_factor;
+    compute_docked_position(default_area, None, w, h, side)
+}
+
 fn current_capsule_mode(app: &AppHandle) -> u8 {
     app.try_state::<AppState>()
         .map(|s| s.capsule_mode.load(Ordering::SeqCst))
-        .unwrap_or(MODE_COLLAPSED)
+        .unwrap_or_else(|| dock_side_mode_code(current_dock_side(app)))
+}
+
+fn current_dock_side(app: &AppHandle) -> u8 {
+    app.try_state::<AppState>()
+        .map(|s| s.capsule_dock_side.load(Ordering::SeqCst))
+        .unwrap_or(DOCK_SIDE_RIGHT)
 }
 
 fn set_capsule_mode_flag(app: &AppHandle, code: u8) {
     if let Some(state) = app.try_state::<AppState>() {
         state.capsule_mode.store(code, Ordering::SeqCst);
+    }
+}
+
+fn set_dock_side_flag(app: &AppHandle, side: u8) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.capsule_dock_side.store(side, Ordering::SeqCst);
     }
 }
 
@@ -283,19 +404,16 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
         return Ok(());
     }
 
-    let initial_mode = match settings
+    let initial_side = match settings
         .capsule_position
         .as_ref()
         .and_then(|p| p.edge_docked.as_deref())
     {
-        Some("left") => MODE_DOCKED_LEFT,
-        Some("right") => MODE_DOCKED_RIGHT,
-        _ => MODE_COLLAPSED,
+        Some("left") => DOCK_SIDE_LEFT,
+        _ => DOCK_SIDE_RIGHT,
     };
-    let (init_w, init_h) = match initial_mode {
-        MODE_DOCKED_LEFT | MODE_DOCKED_RIGHT => (DOCKED_W, DOCKED_H),
-        _ => (COLLAPSED_W, COLLAPSED_H),
-    };
+    let initial_mode = dock_side_mode_code(initial_side);
+    let (init_w, init_h) = (DOCKED_W, DOCKED_H);
 
     let url = format!("{CAPSULE_URL}&mode={}", mode_str_from_code(initial_mode));
     let builder = WebviewWindowBuilder::new(app, CAPSULE_LABEL, WebviewUrl::App(url.into()))
@@ -327,14 +445,16 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
         .flatten()
         .map(|m| WorkArea::from_monitor(&m));
 
-    let (x, y) = clamp_or_reset_position(
+    let (x, y) = resolve_initial_docked_position(
         settings.capsule_position.as_ref(),
         init_w,
         init_h,
+        initial_side,
         &monitors,
         primary.as_ref(),
     );
 
+    set_dock_side_flag(app, initial_side);
     set_capsule_mode_flag(app, initial_mode);
     suppress_capsule_blur_and_save(app, RESIZE_SUPPRESS_MS);
     let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
@@ -351,13 +471,14 @@ pub fn destroy_capsule(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(CAPSULE_LABEL) {
         let _ = win.destroy();
     }
-    set_capsule_mode_flag(app, MODE_COLLAPSED);
+    set_capsule_mode_flag(app, dock_side_mode_code(current_dock_side(app)));
 }
 
 /// 隐藏悬浮胶囊（会议/演示场景一键隐藏，不改动启用开关）。
 pub fn hide_capsule(app: &AppHandle) {
     if current_capsule_mode(app) == MODE_EXPANDED {
-        let _ = set_capsule_mode(app, "collapsed", None);
+        let side = current_dock_side(app);
+        let _ = set_capsule_mode(app, dock_side_mode_str(side), None);
     }
     if let Some(win) = app.get_webview_window(CAPSULE_LABEL) {
         let _ = win.hide();
@@ -385,20 +506,33 @@ pub fn apply_capsule_content_protection(app: &AppHandle, exclude: bool) {
     }
 }
 
-/// 切换胶囊窗口形态：`collapsed` | `docked_left` | `docked_right` | `expanded`。
+/// 切换胶囊窗口形态：`docked_left` | `docked_right` | `expanded`（`collapsed` 映射为当前记忆侧贴边）。
 pub fn set_capsule_mode(
     app: &AppHandle,
     mode: &str,
     expanded_height: Option<f64>,
 ) -> Result<String, String> {
-    let Some(next_code) = mode_code_from_str(mode) else {
+    let Some(raw_code) = mode_code_from_str(mode) else {
         return Err(format!("ERR_CAPSULE_INVALID_MODE|{mode}"));
     };
+    let remembered_side = current_dock_side(app);
+    let next_code = if raw_code == MODE_COLLAPSED {
+        dock_side_mode_code(remembered_side)
+    } else {
+        raw_code
+    };
+    let next_side = match next_code {
+        MODE_DOCKED_LEFT => DOCK_SIDE_LEFT,
+        MODE_DOCKED_RIGHT => DOCK_SIDE_RIGHT,
+        _ => remembered_side,
+    };
     let Some(win) = app.get_webview_window(CAPSULE_LABEL) else {
+        if matches!(next_code, MODE_DOCKED_LEFT | MODE_DOCKED_RIGHT) {
+            set_dock_side_flag(app, next_side);
+        }
         return Ok(mode_str_from_code(next_code).to_string());
     };
 
-    let prev_code = current_capsule_mode(app);
     let area = find_monitor_area_for_window(app, &win);
     let scale = area
         .as_ref()
@@ -409,66 +543,38 @@ pub fn set_capsule_mode(
 
     let (next_w_log, next_h_log) = match next_code {
         MODE_DOCKED_LEFT | MODE_DOCKED_RIGHT => (DOCKED_W, DOCKED_H),
-        MODE_EXPANDED => {
+        _ => {
             let h = expanded_height
-                .unwrap_or(340.0)
+                .unwrap_or(360.0)
                 .clamp(EXPANDED_MIN_H, EXPANDED_MAX_H);
             (EXPANDED_W, h)
         }
-        _ => (COLLAPSED_W, COLLAPSED_H),
     };
 
-    let (cur_x, cur_y) = win
+    let (_cur_x, cur_y) = win
         .outer_position()
         .map(|p| (p.x as f64, p.y as f64))
         .unwrap_or((0.0, 0.0));
-    let (cur_w, cur_h) = win
+    let (_cur_w, cur_h) = win
         .outer_size()
         .map(|s| (s.width as f64, s.height as f64))
-        .unwrap_or((COLLAPSED_W * scale, COLLAPSED_H * scale));
+        .unwrap_or((DOCKED_W * scale, DOCKED_H * scale));
 
     let next_w_px = next_w_log * scale;
     let next_h_px = next_h_log * scale;
+    let anchor_center_y = cur_y + cur_h / 2.0;
 
     let target_pos = area.as_ref().map(|a| match next_code {
-        MODE_DOCKED_LEFT => {
-            let y = (cur_y + cur_h / 2.0 - next_h_px / 2.0).clamp(
-                a.y + WORK_AREA_MARGIN_LOGICAL * scale,
-                (a.y + a.height - next_h_px - WORK_AREA_MARGIN_LOGICAL * scale)
-                    .max(a.y + WORK_AREA_MARGIN_LOGICAL * scale),
-            );
-            (a.x.round() as i32, y.round() as i32)
+        MODE_DOCKED_LEFT | MODE_DOCKED_RIGHT => {
+            compute_docked_position(a, Some(anchor_center_y), next_w_px, next_h_px, next_side)
         }
-        MODE_DOCKED_RIGHT => {
-            let y = (cur_y + cur_h / 2.0 - next_h_px / 2.0).clamp(
-                a.y + WORK_AREA_MARGIN_LOGICAL * scale,
-                (a.y + a.height - next_h_px - WORK_AREA_MARGIN_LOGICAL * scale)
-                    .max(a.y + WORK_AREA_MARGIN_LOGICAL * scale),
-            );
-            ((a.x + a.width - next_w_px).round() as i32, y.round() as i32)
-        }
-        MODE_COLLAPSED if prev_code == MODE_DOCKED_LEFT => {
-            let x = a.x + WORK_AREA_MARGIN_LOGICAL * scale;
-            let y = (cur_y + cur_h / 2.0 - next_h_px / 2.0).clamp(
-                a.y + WORK_AREA_MARGIN_LOGICAL * scale,
-                (a.y + a.height - next_h_px - WORK_AREA_MARGIN_LOGICAL * scale)
-                    .max(a.y + WORK_AREA_MARGIN_LOGICAL * scale),
-            );
-            (x.round() as i32, y.round() as i32)
-        }
-        MODE_COLLAPSED if prev_code == MODE_DOCKED_RIGHT => {
-            let x = a.x + a.width - next_w_px - WORK_AREA_MARGIN_LOGICAL * scale;
-            let y = (cur_y + cur_h / 2.0 - next_h_px / 2.0).clamp(
-                a.y + WORK_AREA_MARGIN_LOGICAL * scale,
-                (a.y + a.height - next_h_px - WORK_AREA_MARGIN_LOGICAL * scale)
-                    .max(a.y + WORK_AREA_MARGIN_LOGICAL * scale),
-            );
-            (x.round() as i32, y.round() as i32)
-        }
-        _ => compute_resized_position(cur_x, cur_y, cur_w, cur_h, next_w_px, next_h_px, a),
+        _ => compute_expanded_drawer_position(a, anchor_center_y, next_w_px, next_h_px, next_side),
     });
 
     suppress_capsule_blur_and_save(app, RESIZE_SUPPRESS_MS);
+    if matches!(next_code, MODE_DOCKED_LEFT | MODE_DOCKED_RIGHT) {
+        set_dock_side_flag(app, next_side);
+    }
     set_capsule_mode_flag(app, next_code);
 
     let _ = win.set_size(Size::Logical(LogicalSize::new(next_w_log, next_h_log)));
@@ -483,20 +589,17 @@ pub fn set_capsule_mode(
         let _ = win.set_focusable(false);
     }
 
-    if matches!(
-        next_code,
-        MODE_COLLAPSED | MODE_DOCKED_LEFT | MODE_DOCKED_RIGHT
-    ) {
+    if matches!(next_code, MODE_DOCKED_LEFT | MODE_DOCKED_RIGHT) {
         if let Some((tx, ty)) = target_pos {
             persist_capsule_dock_state(
                 app,
                 tx,
                 ty,
-                match next_code {
-                    MODE_DOCKED_LEFT => Some("left"),
-                    MODE_DOCKED_RIGHT => Some("right"),
-                    _ => None,
-                },
+                Some(if next_side == DOCK_SIDE_LEFT {
+                    "left"
+                } else {
+                    "right"
+                }),
                 area.as_ref().and_then(|a| a.name.clone()),
             );
         }
@@ -507,7 +610,7 @@ pub fn set_capsule_mode(
     Ok(mode_str)
 }
 
-/// 失焦时若处于展开态且不在防抖抑制窗内，自动收起为胶囊态。
+/// 失焦时若处于展开态且不在防抖抑制窗内，自动收起为记忆侧贴边把手。
 pub fn collapse_if_expanded(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
@@ -518,7 +621,8 @@ pub fn collapse_if_expanded(app: &AppHandle) {
     if now_ms() < state.capsule_blur_suppress_until_ms.load(Ordering::SeqCst) {
         return;
     }
-    let _ = set_capsule_mode(app, "collapsed", None);
+    let side = state.capsule_dock_side.load(Ordering::SeqCst);
+    let _ = set_capsule_mode(app, dock_side_mode_str(side), None);
 }
 
 fn persist_capsule_dock_state(
@@ -552,7 +656,7 @@ fn persist_capsule_dock_state(
     });
 }
 
-/// 防抖持久化拖拽后的胶囊位置（500ms）；忽略缩放抑制窗与展开态的临时位移。
+/// 防抖吸附与持久化拖拽后的贴边把手位置（500ms）；忽略缩放抑制窗与展开态的临时位移。
 pub fn schedule_persist_capsule_position(app: &AppHandle, x: i32, y: i32) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
@@ -574,11 +678,7 @@ pub fn schedule_persist_capsule_position(app: &AppHandle, x: i32, y: i32) {
         .get_webview_window(CAPSULE_LABEL)
         .and_then(|w| w.current_monitor().ok().flatten())
         .and_then(|m| m.name().cloned());
-    let edge_docked = match mode {
-        MODE_DOCKED_LEFT => Some("left".to_string()),
-        MODE_DOCKED_RIGHT => Some("right".to_string()),
-        _ => None,
-    };
+    let fallback_side = state.capsule_dock_side.load(Ordering::SeqCst);
 
     let app_bg = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -586,23 +686,28 @@ pub fn schedule_persist_capsule_position(app: &AppHandle, x: i32, y: i32) {
         if gen_ref.load(Ordering::SeqCst) != gen {
             return;
         }
-        if mode == MODE_COLLAPSED {
-            if let Some(win) = app_bg.get_webview_window(CAPSULE_LABEL) {
-                if let Some(area) = find_monitor_area_for_window(&app_bg, &win) {
-                    let win_w = win
-                        .outer_size()
-                        .map(|s| s.width as f64)
-                        .unwrap_or(COLLAPSED_W * area.scale_factor);
-                    if let Some(dock_mode) = detect_edge_dock(x as f64, win_w, &area) {
-                        let app_c = app_bg.clone();
-                        let _ = app_bg.run_on_main_thread(move || {
-                            let _ = set_capsule_mode(&app_c, dock_mode, None);
-                        });
-                        return;
-                    }
-                }
+        if let Some(win) = app_bg.get_webview_window(CAPSULE_LABEL) {
+            if let Some(area) = find_monitor_area_for_window(&app_bg, &win) {
+                let win_w = win
+                    .outer_size()
+                    .map(|s| s.width as f64)
+                    .unwrap_or(DOCKED_W * area.scale_factor);
+                let side = nearest_dock_side(x as f64, win_w, &area);
+                let app_c = app_bg.clone();
+                let _ = app_bg.run_on_main_thread(move || {
+                    let _ = set_capsule_mode(&app_c, dock_side_mode_str(side), None);
+                });
+                return;
             }
         }
+        let edge_docked = Some(
+            if fallback_side == DOCK_SIDE_LEFT {
+                "left"
+            } else {
+                "right"
+            }
+            .to_string(),
+        );
         let _ = crate::storage::db_call(&db, move |db| {
             db.update_json_setting(SETTINGS_KEY, move |raw| {
                 let mut settings = raw
@@ -736,5 +841,61 @@ mod tests {
     fn detect_edge_dock_middle_none() {
         let main = area("Main", 0.0, 0.0, 1920.0, 1080.0, 1.0);
         assert_eq!(detect_edge_dock(800.0, 272.0, &main), None);
+    }
+
+    #[test]
+    fn edge_drawer_positioning_and_nearest_side_selection() {
+        let main = area("Main", 0.0, 0.0, 1920.0, 1080.0, 1.0);
+        // Default initial position snaps flush to right edge at ~42% height.
+        let (dx, dy) = resolve_initial_docked_position(
+            None,
+            DOCKED_W,
+            DOCKED_H,
+            DOCK_SIDE_RIGHT,
+            std::slice::from_ref(&main),
+            Some(&main),
+        );
+        assert_eq!(dx, 1920 - DOCKED_W as i32);
+        assert_eq!(
+            dy,
+            (1080.0 * DEFAULT_DOCK_Y_RATIO - DOCKED_H / 2.0).round() as i32
+        );
+
+        // Left side expanded drawer anchors 8px inside left edge, vertically centered on handle.
+        let (ex_l, ey_l) =
+            compute_expanded_drawer_position(&main, 400.0, EXPANDED_W, 360.0, DOCK_SIDE_LEFT);
+        assert_eq!(ex_l, 8);
+        assert_eq!(ey_l, 220);
+
+        // Right side expanded drawer anchors 8px inside right edge, clamped at bottom.
+        let (ex_r, ey_r) =
+            compute_expanded_drawer_position(&main, 1060.0, EXPANDED_W, 360.0, DOCK_SIDE_RIGHT);
+        assert_eq!(ex_r, 1920 - EXPANDED_W as i32 - 8);
+        assert_eq!(ey_r, 1080 - 360 - 8);
+
+        // Nearest horizontal edge selection splits at monitor midpoint.
+        assert_eq!(nearest_dock_side(100.0, DOCKED_W, &main), DOCK_SIDE_LEFT);
+        assert_eq!(nearest_dock_side(1200.0, DOCKED_W, &main), DOCK_SIDE_RIGHT);
+
+        // Saved position on disconnected monitor falls back to primary default ratio.
+        let saved_ext = CapsuleWindowPos {
+            x: 3000,
+            y: 200,
+            edge_docked: Some("left".to_string()),
+            monitor_name: Some("Gone".to_string()),
+        };
+        let (fx, fy) = resolve_initial_docked_position(
+            Some(&saved_ext),
+            DOCKED_W,
+            DOCKED_H,
+            DOCK_SIDE_LEFT,
+            std::slice::from_ref(&main),
+            Some(&main),
+        );
+        assert_eq!(fx, 0);
+        assert_eq!(
+            fy,
+            (1080.0 * DEFAULT_DOCK_Y_RATIO - DOCKED_H / 2.0).round() as i32
+        );
     }
 }

@@ -1608,6 +1608,9 @@ pub(super) async fn handle_http_connection(
                                             &cand.tool_id,
                                             &pool.id,
                                             &plan.effective_model,
+                                            outcome.usage.output,
+                                            gen_duration_ms,
+                                            actual_ttft_ms,
                                         );
                                         runtime.maybe_spawn_passive_quota_refresh(
                                             cand.account_id.clone(),
@@ -2233,13 +2236,14 @@ pub(super) async fn handle_http_connection(
                     };
                     let ir_resp =
                         parse_upstream_response_body(&body_txt, &ir_req.model, &buffered_names);
+                    let hop_ms = t_hop.elapsed().as_millis() as u64;
                     attempts.push(RoutingAttempt {
                         account_label: cand.label.clone(),
                         tool_id: cand.tool_id.clone(),
                         model: plan.effective_model.clone(),
                         tier: Some(cand.tier),
                         outcome: RoutingAttemptOutcome::Ok,
-                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        latency_ms: hop_ms,
                         detail: format!("ERR_GATEWAY_ROUTE_OK|{code}"),
                     });
                     runtime.record_upstream_success(
@@ -2249,6 +2253,9 @@ pub(super) async fn handle_http_connection(
                         &cand.tool_id,
                         &pool.id,
                         &plan.effective_model,
+                        ir_resp.usage.output_tokens,
+                        hop_ms,
+                        0,
                     );
                     runtime.maybe_spawn_passive_quota_refresh(
                         cand.account_id.clone(),

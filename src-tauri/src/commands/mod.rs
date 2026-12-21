@@ -201,6 +201,7 @@ pub struct AppState {
     pub last_reconcile_ms: Arc<AtomicU64>,
     pub tray_blur_suppress_until_ms: Arc<AtomicU64>,
     pub capsule_mode: Arc<std::sync::atomic::AtomicU8>,
+    pub capsule_dock_side: Arc<std::sync::atomic::AtomicU8>,
     pub capsule_blur_suppress_until_ms: Arc<AtomicU64>,
     pub capsule_pos_save_gen: Arc<AtomicU64>,
     /// 外部插件信任的一次性挑战票据：`adapter_id -> (challenge, 审批时 content_hash, 签发时间 ms)`。

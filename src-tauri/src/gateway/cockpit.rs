@@ -27,8 +27,23 @@ pub const PASSIVE_REFRESH_COOLDOWN_MS: i64 = 10 * 60 * 1000;
 pub const RECENT_TRAFFIC_WINDOW_MS: i64 = 5 * 60 * 1000;
 /// Agent 最近活跃状态窗口（10 分钟内有过请求视为 `active`）。
 pub const AGENT_ACTIVE_WINDOW_MS: i64 = 10 * 60 * 1000;
+/// Agent 实测输出速度展示有效期（30 分钟无新有效样本自动隐藏）。
+pub const AGENT_SPEED_STALE_MS: i64 = 30 * 60 * 1000;
 /// 内存中保留的未关闭预警上限。
 pub const MAX_ACTIVE_ALERTS: usize = 10;
+
+/// 计算单次生成的输出 Token 速度（`tok/s`）。
+/// 过滤掉过短样本（`< 8` 输出 tokens 或 `< 200ms` 生成时长），避免瞬时毛刺误导用户。
+pub fn compute_output_tps(output_tokens: u64, gen_duration_ms: u64) -> Option<u32> {
+    if output_tokens < 8 || gen_duration_ms < 200 {
+        return None;
+    }
+    let tps = (output_tokens as f64 / (gen_duration_ms as f64 / 1000.0)).round();
+    if !tps.is_finite() || tps <= 0.0 {
+        return None;
+    }
+    Some((tps as u32).clamp(1, 9999))
+}
 
 /// 健康等级（严格绑定单一出口或故障状态，不跨工具聚合百分比）。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -170,6 +185,10 @@ pub struct ConnectedAgentSummary {
     pub active_remaining_percent: Option<u8>,
     pub active_has_total: bool,
     pub last_active_ms: Option<i64>,
+    #[serde(default)]
+    pub last_output_tps: Option<u32>,
+    #[serde(default)]
+    pub last_ttft_ms: Option<u64>,
 }
 
 /// 进程内记录的 Agent 最近活动记录。
@@ -181,6 +200,9 @@ pub struct AgentActivityRecord {
     pub account_label: String,
     pub tool_id: String,
     pub last_active_ms: i64,
+    pub last_output_tps: Option<u32>,
+    pub last_ttft_ms: Option<u64>,
+    pub last_speed_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1207,6 +1229,14 @@ pub fn compute_cockpit_snapshot(
                 })
                 .unwrap_or((None, None, false));
 
+            let (last_output_tps, last_ttft_ms) = activity
+                .filter(|a| {
+                    a.last_speed_ms
+                        .is_some_and(|ts| now_ms.saturating_sub(ts) <= AGENT_SPEED_STALE_MS)
+                })
+                .map(|a| (a.last_output_tps, a.last_ttft_ms))
+                .unwrap_or((None, None));
+
             ConnectedAgentSummary {
                 agent_id,
                 agent_name,
@@ -1224,6 +1254,8 @@ pub fn compute_cockpit_snapshot(
                 active_remaining_percent,
                 active_has_total,
                 last_active_ms,
+                last_output_tps,
+                last_ttft_ms,
             }
         })
         .collect();
@@ -1872,6 +1904,9 @@ mod tests {
                 account_label: "A1".into(),
                 tool_id: "trae_cn".into(),
                 last_active_ms: now_ms - 30_000,
+                last_output_tps: None,
+                last_ttft_ms: None,
+                last_speed_ms: None,
             },
         );
         let cooldowns = HashMap::new();
@@ -2356,5 +2391,101 @@ mod tests {
             bn.model_id.as_deref(),
             Some("minimax_code_cn/minimax-m3.1-flash")
         );
+    }
+
+    #[test]
+    fn agent_speed_filters_short_samples_and_hides_stale_metrics() {
+        use crate::domain::{AgentBindingOptions, AgentId};
+        assert_eq!(compute_output_tps(7, 1000), None);
+        assert_eq!(compute_output_tps(100, 199), None);
+        assert_eq!(compute_output_tps(120, 2000), Some(60));
+        assert_eq!(compute_output_tps(999_999, 200), Some(9999));
+
+        let now_ms = 1_766_300_000_000_i64;
+        let mut activity = HashMap::new();
+        activity.insert(
+            "fresh_agent".to_string(),
+            AgentActivityRecord {
+                pool_id: "p1".into(),
+                model_id: "gpt-5".into(),
+                account_id: "a1".into(),
+                account_label: "A1".into(),
+                tool_id: "trae_cn".into(),
+                last_active_ms: now_ms - 10_000,
+                last_output_tps: Some(68),
+                last_ttft_ms: Some(1200),
+                last_speed_ms: Some(now_ms - 10_000),
+            },
+        );
+        activity.insert(
+            "stale_agent".to_string(),
+            AgentActivityRecord {
+                pool_id: "p1".into(),
+                model_id: "gpt-5".into(),
+                account_id: "a1".into(),
+                account_label: "A1".into(),
+                tool_id: "trae_cn".into(),
+                last_active_ms: now_ms - 5_000,
+                last_output_tps: Some(45),
+                last_ttft_ms: Some(900),
+                last_speed_ms: Some(now_ms - AGENT_SPEED_STALE_MS - 1),
+            },
+        );
+        let bindings = vec![
+            StoredAgentBinding {
+                agent_id: AgentId::new("fresh_agent").unwrap(),
+                mounted_pool_ids: vec!["p1".into()],
+                default_model_key: None,
+                options: AgentBindingOptions::default(),
+                status: AgentBindingStatus::Bound,
+                last_hit_at: None,
+            },
+            StoredAgentBinding {
+                agent_id: AgentId::new("stale_agent").unwrap(),
+                mounted_pool_ids: vec!["p1".into()],
+                default_model_key: None,
+                options: AgentBindingOptions::default(),
+                status: AgentBindingStatus::Bound,
+                last_hit_at: None,
+            },
+        ];
+        let cooldowns = HashMap::new();
+        let overrides = HashMap::new();
+        let failures = HashMap::new();
+        let traffic = HashMap::new();
+        let models = HashMap::new();
+        let paused = HashSet::new();
+        let rt = CockpitRuntimeView {
+            gateway_running: true,
+            gateway_port: 8187,
+            cooldowns: &cooldowns,
+            manual_overrides: &overrides,
+            in_flight: &[],
+            paused_agents: &paused,
+            consecutive_failures: &failures,
+            recent_pool_traffic: &traffic,
+            recent_model_by_pool: &models,
+            recent_agent_activity: &activity,
+            active_alerts: &[],
+            selected_pool_id: None,
+            selected_agent_id: None,
+            running_clients: None,
+        };
+        let snap =
+            compute_cockpit_snapshot(&[], &bindings, &[], &AppSettingsDto::default(), &rt, now_ms);
+        let fresh = snap
+            .connected_agents
+            .iter()
+            .find(|a| a.agent_id == "fresh_agent")
+            .unwrap();
+        let stale = snap
+            .connected_agents
+            .iter()
+            .find(|a| a.agent_id == "stale_agent")
+            .unwrap();
+        assert_eq!(fresh.last_output_tps, Some(68));
+        assert_eq!(fresh.last_ttft_ms, Some(1200));
+        assert_eq!(stale.last_output_tps, None);
+        assert_eq!(stale.last_ttft_ms, None);
     }
 }

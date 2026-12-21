@@ -576,7 +576,12 @@ pub fn run() {
                 close_to_tray_cached: Arc::new(AtomicBool::new(initial_close_to_tray)),
                 last_reconcile_ms: Arc::new(AtomicU64::new(0)),
                 tray_blur_suppress_until_ms: Arc::new(AtomicU64::new(0)),
-                capsule_mode: Arc::new(std::sync::atomic::AtomicU8::new(capsule::MODE_COLLAPSED)),
+                capsule_mode: Arc::new(std::sync::atomic::AtomicU8::new(
+                    capsule::MODE_DOCKED_RIGHT,
+                )),
+                capsule_dock_side: Arc::new(std::sync::atomic::AtomicU8::new(
+                    capsule::DOCK_SIDE_RIGHT,
+                )),
                 capsule_blur_suppress_until_ms: Arc::new(AtomicU64::new(0)),
                 capsule_pos_save_gen: Arc::new(AtomicU64::new(0)),
                 plugin_trust_tickets: Arc::new(std::sync::Mutex::new(

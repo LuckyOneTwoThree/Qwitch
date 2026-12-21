@@ -45,7 +45,7 @@ function CapsuleAppRoot() {
   const initialMode: CapsuleMode =
     rawMode === "docked_left" || rawMode === "docked_right" || rawMode === "expanded"
       ? rawMode
-      : "collapsed";
+      : "docked_right";
 
   useEffect(() => {
     document.documentElement.classList.add("capsule-window");
@@ -105,7 +105,7 @@ function PrototypeShell() {
   const isTauriRuntime = "__TAURI_INTERNALS__" in window;
 
   const [previewMode, setPreviewMode] = useState<"dashboard" | "tray" | "capsule">("dashboard");
-  const [previewCapsuleMode, setPreviewCapsuleMode] = useState<CapsuleMode>("collapsed");
+  const [previewCapsuleMode, setPreviewCapsuleMode] = useState<CapsuleMode>("docked_right");
   const [previewNavTarget, setPreviewNavTarget] = useState<TrayNavigateTarget | null>(null);
   const { theme, toggleTheme } = useQwitch();
   const { t } = useI18n();
@@ -236,9 +236,7 @@ function PrototypeShell() {
             className={
               previewCapsuleMode === "expanded"
                 ? "h-[400px] w-[356px]"
-                : previewCapsuleMode === "collapsed"
-                  ? "h-[44px] w-[284px]"
-                  : "h-[60px] w-[16px]"
+                : "h-[68px] w-[14px]"
             }
           >
             <Suspense fallback={<div className="h-full w-full" aria-busy="true" />}>

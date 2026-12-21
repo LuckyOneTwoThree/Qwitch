@@ -801,7 +801,7 @@ export function CapsuleWindow({
         )}
 
         {/* Body */}
-        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-2.5">
+        <div className="capsule-scroll min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-2.5">
           {/* Transient action feedback */}
           {feedbackMsg && (
             <div
@@ -1524,14 +1524,17 @@ export function CapsuleWindow({
                 )}
               </div>
 
-              {/* Scoped Plan Accounts (collapsed by default with overlapping provider icon stack, bounded scroll on expand) */}
+              {/* Scoped Plan Accounts (collapsed by default with overlapping provider icon stack; single outer scroll + sticky toggle bar) */}
               {scopedAccounts.length > 0 && (
-                <div className="surface-card overflow-hidden">
+                <div className="surface-card overflow-clip">
                   <button
                     type="button"
                     aria-expanded={showAllAccounts}
                     onClick={() => setShowAllAccounts((prev) => !prev)}
-                    className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-[11px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100/70 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.04] dark:hover:text-zinc-100"
+                    style={{ backgroundColor: "var(--surface-card)" }}
+                    className={`sticky top-0 z-10 flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-[11px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100/70 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.04] dark:hover:text-zinc-100 ${
+                      showAllAccounts ? "rounded-t-xl" : "rounded-xl"
+                    }`}
                   >
                     <span className="inline-flex min-w-0 items-center gap-1.5">
                       <span className="truncate">{t("cockpit.capsule.planAccountsTitle")}</span>
@@ -1575,7 +1578,7 @@ export function CapsuleWindow({
                     </span>
                   </button>
                   {showAllAccounts && (
-                    <div className="max-h-[168px] divide-y divide-zinc-200/60 overflow-y-auto border-t border-zinc-200/60 dark:divide-white/[0.05] dark:border-white/[0.06]">
+                    <div className="divide-y divide-zinc-200/60 border-t border-zinc-200/60 dark:divide-white/[0.05] dark:border-white/[0.06]">
                       {scopedAccounts.map((acc) => (
                         <div
                           key={acc.accountId}

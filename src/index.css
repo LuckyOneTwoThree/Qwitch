@@ -580,6 +580,14 @@
     display: none;
   }
 
+  .capsule-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(15 23 42 / 0.16) transparent;
+  }
+  .dark .capsule-scroll {
+    scrollbar-color: rgb(255 255 255 / 0.16) transparent;
+  }
+
   /* ---------------- 托盘浮层面板 ----------------
      托盘窗口是 transparent 的无边框窗口，窗口边界会硬切一切超出它的绘制。
      因此面板的视觉规则与普通卡片不同，必须遵守两条硬约束：

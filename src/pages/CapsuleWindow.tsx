@@ -172,6 +172,7 @@ export function CapsuleWindow({
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [explicitFocus, setExplicitFocus] = useState<string | null>(null);
   const [showAllAccounts, setShowAllAccounts] = useState(false);
+  const [isDraggingHandle, setIsDraggingHandle] = useState(false);
 
   const dockSideRef = useRef<"left" | "right">(resolvedInitialSide);
   const onModeChangeRef = useRef(onModeChange);
@@ -326,6 +327,7 @@ export function CapsuleWindow({
       if (disposed) return;
       dragStartRef.current = null;
       isClosingRef.current = false;
+      setIsDraggingHandle(false);
       if (closeTimerRef.current !== null) {
         window.clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
@@ -711,8 +713,10 @@ export function CapsuleWindow({
     const dx = Math.abs(e.screenX - start.x);
     const dy = Math.abs(e.screenY - start.y);
     if (dx > 4 || dy > 4) {
-      // startDragging() 会接管并吞掉后续 pointerup，必须立即清空拖拽标记。
+      // startDragging() 会接管并吞掉后续 pointerup，必须立即清空拖拽标记；
+      // 悬浮握柄态保持到 capsule://mode 吸附事件返回再恢复耳片形态。
       dragStartRef.current = null;
+      setIsDraggingHandle(true);
       if (isTauri) {
         void import("@tauri-apps/api/window")
           .then(({ getCurrentWindow }) => getCurrentWindow().startDragging())
@@ -728,6 +732,7 @@ export function CapsuleWindow({
   const handleEdgePointerUp = () => {
     const start = dragStartRef.current;
     dragStartRef.current = null;
+    setIsDraggingHandle(false);
     if (start && !start.startedDrag) {
       void applyMode("expanded");
     }
@@ -841,11 +846,19 @@ export function CapsuleWindow({
       (mode === "docked_left" || mode === "docked_right" || mode === "collapsed"))
   ) {
     const isLeft = mode === "docked_left" || (mode === "collapsed" && dockSide === "left");
-    const barColor = pausedCount > 0 ? "bg-rose-500" : dotClass;
+    const barColor = isDraggingHandle
+      ? "bg-brand-500"
+      : pausedCount > 0
+        ? "bg-rose-500"
+        : dotClass;
     return (
       <div
         className={`flex h-screen w-screen items-center bg-transparent py-2 ${
-          isLeft ? "justify-start pr-2" : "justify-end pl-2"
+          isDraggingHandle
+            ? "justify-center px-1"
+            : isLeft
+              ? "justify-start pr-2"
+              : "justify-end pl-2"
         }`}
       >
         <div
@@ -869,25 +882,31 @@ export function CapsuleWindow({
                 ? t("cockpit.capsule.pausedCount", { count: pausedCount })
                 : t("cockpit.capsule.edgeHandleAria")
           }
-          className={`capsule-edge-tab group flex h-[72px] w-[20px] cursor-pointer select-none flex-col items-center justify-center gap-1.5 transition-opacity duration-150 ${
+          className={`capsule-edge-tab group flex cursor-pointer select-none flex-col items-center justify-center gap-1.5 transition-opacity duration-150 ${
             windowRole === "combined" && isTransitioning
               ? "pointer-events-none opacity-0"
               : "opacity-95 hover:opacity-100"
           } ${
-            isLeft
-              ? "capsule-edge-tab-left rounded-r-xl rounded-l-none"
-              : "rounded-l-xl rounded-r-none"
+            isDraggingHandle
+              ? "capsule-edge-tab-dragging h-[64px] w-[20px] rounded-full"
+              : isLeft
+                ? "capsule-edge-tab-left h-[72px] w-[20px] rounded-r-xl rounded-l-none"
+                : "h-[72px] w-[20px] rounded-l-xl rounded-r-none"
           }`}
         >
           <span
-            className={`h-7 w-[3px] rounded-full transition-transform duration-150 group-hover:scale-y-110 ${barColor} ${
+            className={`w-[3px] rounded-full transition-transform duration-150 ${
+              isDraggingHandle ? "h-8" : "h-7 group-hover:scale-y-110"
+            } ${barColor} ${
               hasInFlight && gatewayRunning && pausedCount === 0 && mode !== "expanded"
                 ? "animate-pulse"
                 : ""
             }`}
             aria-hidden="true"
           />
-          {isLeft ? (
+          {isDraggingHandle ? (
+            <span className="h-1 w-1 rounded-full bg-brand-500/80" aria-hidden="true" />
+          ) : isLeft ? (
             <ChevronRight
               className="h-3 w-3 text-zinc-500 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-brand-600 dark:text-zinc-400 dark:group-hover:text-brand-400"
               aria-hidden="true"

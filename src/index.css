@@ -544,6 +544,18 @@
       0 0 0 1px rgb(255 255 255 / 0.14),
       2px 2px 10px -2px rgb(0 0 0 / 0.55);
   }
+  .capsule-edge-tab-dragging {
+    background-color: var(--surface-card);
+    box-shadow:
+      0 0 0 1px rgb(16 185 129 / 0.35),
+      0 2px 6px -1px rgb(15 23 42 / 0.24);
+  }
+  .dark .capsule-edge-tab-dragging {
+    background-color: var(--surface-elevated);
+    box-shadow:
+      0 0 0 1px rgb(52 211 153 / 0.4),
+      0 2px 8px -1px rgb(0 0 0 / 0.65);
+  }
 
   .capsule-drawer-motion {
     will-change: transform, opacity;

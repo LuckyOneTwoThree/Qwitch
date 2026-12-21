@@ -489,6 +489,8 @@ describe("CapsuleWindow", () => {
       handle,
       new MouseEvent("pointermove", { screenX: 100, screenY: 340, bubbles: true })
     );
+    expect(handle.className).toContain("capsule-edge-tab-dragging");
+    expect(handle.className).toContain("rounded-full");
     // No pointerUp fired (mirrors OS startDragging() stealing pointerUp); subsequent click still works.
     fireEvent.pointerDown(handle, { screenX: 100, screenY: 340 });
     fireEvent.pointerUp(handle, { screenX: 100, screenY: 340 });

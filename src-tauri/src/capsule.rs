@@ -23,6 +23,7 @@ pub const DRAWER_CLOSE_ANIM_MS: u64 = 185;
 pub const MACOS_DRAWER_OPEN_MS: f64 = 240.0;
 pub const MACOS_DRAWER_CLOSE_MS: f64 = 220.0;
 pub const MACOS_DRAWER_SLIDE_PT: f64 = 22.0;
+pub const MACOS_HANDLE_SNAP_MS: f64 = 220.0;
 
 pub const COLLAPSED_W: f64 = 284.0;
 pub const COLLAPSED_H: f64 = 44.0;
@@ -46,7 +47,7 @@ pub const DEFAULT_DOCK_Y_RATIO: f64 = 0.42;
 pub const DEFAULT_BOTTOM_MARGIN_LOGICAL: f64 = 24.0;
 pub const DEFAULT_RIGHT_MARGIN_LOGICAL: f64 = 20.0;
 pub const RESIZE_SUPPRESS_MS: u64 = 350;
-pub const POS_SAVE_DEBOUNCE_MS: u64 = 500;
+pub const POS_SAVE_DEBOUNCE_MS: u64 = 140;
 pub const EDGE_DOCK_THRESHOLD_LOGICAL: f64 = 12.0;
 
 /// 显示器工作区（物理像素坐标）。
@@ -404,6 +405,57 @@ fn macos_reset_drawer_state(
 #[cfg(target_os = "macos")]
 fn macos_reset_drawer_alpha(win: &WebviewWindow, alpha: f64) {
     macos_reset_drawer_state(win, alpha, None);
+}
+
+#[cfg(target_os = "macos")]
+fn macos_animate_handle_snap(
+    app: &AppHandle,
+    win: &WebviewWindow,
+    target_pos: (i32, i32),
+    area: Option<&WorkArea>,
+    scale: f64,
+) {
+    use objc2_app_kit::NSWindow;
+
+    let Ok(ptr) = win.ns_window() else {
+        let _ = win.set_position(Position::Physical(PhysicalPosition::new(
+            target_pos.0,
+            target_pos.1,
+        )));
+        return;
+    };
+    if ptr.is_null() {
+        return;
+    }
+    let ref_h_pt = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.size().height as f64 / m.scale_factor().max(0.5))
+        .or_else(|| area.map(|a| (a.y + a.height) / a.scale_factor.max(0.5)));
+    let Some(ph) = ref_h_pt else {
+        let _ = win.set_position(Position::Physical(PhysicalPosition::new(
+            target_pos.0,
+            target_pos.1,
+        )));
+        return;
+    };
+    // SAFETY: Caller runs on the main thread for a live WebviewWindow.
+    let target_frame = unsafe {
+        let ns_win: &NSWindow = &*(ptr as *const NSWindow);
+        let mut frame = ns_win.frame();
+        let s = scale.max(0.5);
+        frame.origin.x = target_pos.0 as f64 / s;
+        frame.origin.y = ph - (target_pos.1 as f64 / s) - frame.size.height;
+        frame
+    };
+    macos_run_window_animation(
+        win,
+        target_frame,
+        1.0,
+        MACOS_HANDLE_SNAP_MS / 1000.0,
+        (0.22_f32, 1.0_f32, 0.36_f32, 1.0_f32),
+    );
 }
 
 fn find_monitor_area_for_window(app: &AppHandle, win: &WebviewWindow) -> Option<WorkArea> {
@@ -1033,6 +1085,11 @@ pub fn set_capsule_mode(
     if let Some((tx, ty)) = target_pos {
         let cur_pos = handle.outer_position().ok().map(|p| (p.x, p.y));
         if cur_pos != Some((tx, ty)) {
+            // 磁吸滑回期间延长抑制窗，避免 220ms 动画产生的 Moved 事件二次触发吸附。
+            suppress_capsule_blur_and_save(app, RESIZE_SUPPRESS_MS + 120);
+            #[cfg(target_os = "macos")]
+            macos_animate_handle_snap(app, &handle, (tx, ty), area.as_ref(), scale);
+            #[cfg(not(target_os = "macos"))]
             let _ = handle.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
         }
     }

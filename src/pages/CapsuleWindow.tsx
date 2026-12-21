@@ -290,14 +290,24 @@ export function CapsuleWindow({
         if (next === "expanded") {
           setDrawerRevealed(false);
           setIsTransitioning(false);
-          // 双 rAF 确保首帧以 opacity-0 + 位移状态绘制完成后再触发 GPU 滑入过渡，避免窗口缩放瞬间的闪烁与掉帧。
-          rafRef.current = window.requestAnimationFrame(() => {
-            rafRef.current = null;
-            rafInnerRef.current = window.requestAnimationFrame(() => {
-              rafInnerRef.current = null;
-              if (!disposed) setDrawerRevealed(true);
+          // 等 WebView 真正提交展开后的视口宽度（最多 8 帧），再经过双 rAF 完成首帧 GPU 光栅化后触发平滑滑入。
+          let waited = 0;
+          const waitViewportAndReveal = () => {
+            if (disposed) return;
+            if (window.innerWidth < 300 && waited < 8) {
+              waited += 1;
+              rafRef.current = window.requestAnimationFrame(waitViewportAndReveal);
+              return;
+            }
+            rafRef.current = window.requestAnimationFrame(() => {
+              rafRef.current = null;
+              rafInnerRef.current = window.requestAnimationFrame(() => {
+                rafInnerRef.current = null;
+                if (!disposed) setDrawerRevealed(true);
+              });
             });
-          });
+          };
+          rafRef.current = window.requestAnimationFrame(waitViewportAndReveal);
         } else {
           setDrawerRevealed(false);
           rafRef.current = window.requestAnimationFrame(() => {
@@ -367,6 +377,8 @@ export function CapsuleWindow({
 
   const scheduleHoverExpand = useCallback(
     (e?: { buttons?: number }) => {
+      // Tauri 模式下统一由 Rust 全局光标监听（~420ms）作为唯一真相源，避免双定时器抢跑。
+      if (isTauri) return;
       // 若鼠标键已松开却仍残留 dragStartRef（例如系统拖拽吞掉 pointerup），在此兜底清零。
       if (dragStartRef.current && (e?.buttons ?? 0) === 0) {
         dragStartRef.current = null;
@@ -377,9 +389,9 @@ export function CapsuleWindow({
         if (!dragStartRef.current) {
           void applyMode("expanded");
         }
-      }, 200);
+      }, 420);
     },
-    [applyMode]
+    [applyMode, isTauri]
   );
 
   const collapseToEdge = useCallback(() => {
@@ -729,12 +741,12 @@ export function CapsuleWindow({
       }}
     >
       <div
-        className={`capsule-surface flex max-h-full w-full flex-col overflow-hidden rounded-2xl text-xs text-zinc-900 transition-[transform,opacity] duration-200 ease-out dark:text-zinc-100 ${
+        className={`capsule-surface capsule-drawer-motion flex max-h-full w-full flex-col overflow-hidden rounded-2xl text-xs text-zinc-900 dark:text-zinc-100 ${
           drawerRevealed && !isTransitioning
             ? "translate-x-0 opacity-100"
             : isDockedLeft
-              ? "-translate-x-3 opacity-0"
-              : "translate-x-3 opacity-0"
+              ? "-translate-x-4 opacity-0"
+              : "translate-x-4 opacity-0"
         }`}
       >
         {/* Zone 1: Header (Gateway Status + Window Actions, draggable) */}

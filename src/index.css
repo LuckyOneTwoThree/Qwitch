@@ -572,6 +572,13 @@
     animation: qw-drawer-in-l 0.16s var(--ease-soft) backwards;
   }
 
+  .capsule-drawer-motion {
+    transition:
+      transform 220ms var(--ease-soft),
+      opacity 180ms var(--ease-soft);
+    will-change: transform, opacity;
+  }
+
   .no-scrollbar {
     scrollbar-width: none;
     -ms-overflow-style: none;

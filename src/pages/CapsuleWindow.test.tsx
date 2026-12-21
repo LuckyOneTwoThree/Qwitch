@@ -426,7 +426,7 @@ describe("CapsuleWindow", () => {
     await waitFor(() => expect(onOpenMainPreview).toHaveBeenCalledWith({ nav: "accounts" }));
   });
 
-  it("expands directly from edge handle on hover after 200ms and shows speed and timestamps in hero card", () => {
+  it("expands directly from edge handle on hover after 420ms and shows speed and timestamps in hero card", () => {
     vi.useFakeTimers();
     const onModeChange = vi.fn();
     try {
@@ -441,7 +441,9 @@ describe("CapsuleWindow", () => {
 
       const handle = screen.getByRole("button", { name: /展开网关驾驶舱/i });
       fireEvent.mouseEnter(handle);
-      vi.advanceTimersByTime(210);
+      vi.advanceTimersByTime(250);
+      expect(onModeChange).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(180);
       expect(onModeChange).toHaveBeenCalledWith("expanded");
       unmount();
     } finally {
@@ -489,7 +491,7 @@ describe("CapsuleWindow", () => {
       // No pointerUp fired (mirrors OS startDragging() stealing pointerUp).
       fireEvent.pointerEnter(handle);
       fireEvent.mouseEnter(handle);
-      vi.advanceTimersByTime(210);
+      vi.advanceTimersByTime(430);
       expect(onModeChange).toHaveBeenCalledWith("expanded");
     } finally {
       vi.useRealTimers();

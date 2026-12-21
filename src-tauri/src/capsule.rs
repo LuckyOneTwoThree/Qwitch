@@ -239,6 +239,26 @@ pub fn apply_macos_capsule_behavior(win: &WebviewWindow) {
     });
 }
 
+#[cfg(target_os = "macos")]
+fn set_macos_window_alpha_now(win: &WebviewWindow, alpha: f64) {
+    use objc2_app_kit::NSWindow;
+
+    let Ok(ptr) = win.ns_window() else {
+        return;
+    };
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: Caller runs on the main thread for a live WebviewWindow.
+    unsafe {
+        let ns_win: &NSWindow = &*(ptr as *const NSWindow);
+        ns_win.setAlphaValue(alpha);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_macos_window_alpha_now(_win: &WebviewWindow, _alpha: f64) {}
+
 #[cfg(not(target_os = "macos"))]
 pub fn apply_macos_capsule_behavior(_win: &WebviewWindow) {}
 
@@ -480,7 +500,8 @@ pub fn spawn_docked_hover_watcher(app: &AppHandle) {
                 hover_ticks = 0;
             } else if armed {
                 hover_ticks = hover_ticks.saturating_add(1);
-                if hover_ticks >= 2 {
+                // 5 * 80ms ≈ 400–480ms 稳定停留，避免鼠标掠过屏幕边缘误触展开。
+                if hover_ticks >= 5 {
                     let app_c = app_bg.clone();
                     let _ = app_bg.run_on_main_thread(move || {
                         if current_capsule_mode(&app_c) != MODE_EXPANDED {
@@ -696,6 +717,12 @@ pub fn set_capsule_mode(
     }
     set_capsule_mode_flag(app, next_code);
 
+    let mask_geometry_swap = (prev_code == MODE_EXPANDED) != (next_code == MODE_EXPANDED);
+    if mask_geometry_swap {
+        // 先将原生窗口置透明再改位置与尺寸，彻底消除贴边把手瞬间瞬移和展开窗口闪烁。
+        set_macos_window_alpha_now(&win, 0.0);
+    }
+
     if next_code == MODE_EXPANDED {
         stop_docked_hover_watcher(app);
         // 先移入屏幕内再放大，避免右侧展开瞬间窗口短暂越界引发合成器抖动。
@@ -733,6 +760,18 @@ pub fn set_capsule_mode(
 
     let mode_str = mode_str_from_code(next_code).to_string();
     let _ = app.emit("capsule://mode", &mode_str);
+    if mask_geometry_swap {
+        let app_c = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(35)).await;
+            let app_m = app_c.clone();
+            let _ = app_c.run_on_main_thread(move || {
+                if let Some(w) = app_m.get_webview_window(CAPSULE_LABEL) {
+                    set_macos_window_alpha_now(&w, 1.0);
+                }
+            });
+        });
+    }
     Ok(mode_str)
 }
 

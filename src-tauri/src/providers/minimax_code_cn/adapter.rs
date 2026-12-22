@@ -25,7 +25,23 @@ use crate::platform::PlatformHost;
 
 const AGENT_ORIGIN: &str = "https://agent.minimax.cn";
 const CODE_ORIGIN: &str = "https://code.minimax.cn";
+const CLOUD_ORIGIN_HEADER: &str = "https://code.minimax.cn";
+const CLOUD_REFERER_HEADER: &str = "https://code.minimax.cn/";
+const CLOUD_ACCEPT_HEADER: &str = "application/json, text/plain, */*";
+const DESKTOP_VERSION: &str = "3.1.27";
 const MINIMAX_SIG_SALT: &str = "I*7Cf%WZ#S&%1RlZJ&C2";
+#[cfg(target_os = "windows")]
+const CLOUD_USER_AGENT: &str = "MiniMaxAgent Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) MiniMax/3.1.27 Chrome/148.0.7778.280 Safari/537.36";
+#[cfg(target_os = "windows")]
+const CLOUD_OS_NAME: &str = "Windows";
+#[cfg(target_os = "windows")]
+const CLOUD_BROWSER_PLATFORM: &str = "Win32";
+#[cfg(not(target_os = "windows"))]
+const CLOUD_USER_AGENT: &str = "MiniMaxAgent Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) MiniMax/3.1.27 Chrome/148.0.7778.280 Safari/537.36";
+#[cfg(not(target_os = "windows"))]
+const CLOUD_OS_NAME: &str = "macOS";
+#[cfg(not(target_os = "windows"))]
+const CLOUD_BROWSER_PLATFORM: &str = "MacIntel";
 const CREDIT_DETAILS_PATH: &str = "/minimax-cloud/api/v1/credit/details";
 const SIGNIN_STATUS_PATH: &str = "/minimax-cloud/api/v1/signin/status";
 const SIGNIN_CLAIM_PATH: &str = "/minimax-cloud/api/v1/signin/claim";
@@ -97,6 +113,27 @@ fn md5_hex(input: &str) -> String {
     hex::encode(Md5Digest::finalize(hasher))
 }
 
+fn stable_cloud_identity(uid: &str) -> (String, String, String) {
+    let trimmed = uid.trim();
+    let user_id = if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        trimmed.to_string()
+    } else {
+        "0".to_string()
+    };
+    let h = md5_hex(&format!("qwitch-minimax-cloud:{user_id}"));
+    let uuid = format!(
+        "{}-{}-4{}-8{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[13..16],
+        &h[17..20],
+        &h[20..32]
+    );
+    let seed = u64::from_str_radix(&h[0..8], 16).unwrap_or(0);
+    let device_id = (10_000_000 + (seed % 90_000_000)).to_string();
+    (user_id, uuid, device_id)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SignedCloudRequest {
     url: String,
@@ -110,15 +147,22 @@ fn build_signed_cloud_request_at(
     path: &str,
     method: &str,
     body_str: &str,
+    uid: &str,
     now_ms: i64,
     tz_offset: i64,
 ) -> SignedCloudRequest {
-    let query = format!(
-        "device_platform=web&biz_id=3&app_id=3001&version_code=22201&unix={now_ms}&timezone_offset={tz_offset}&is_desktop=1&sys_language=zh&lang=zh&client=desktop"
-    );
-    let path_with_query = format!("{path}?{query}");
-    let url = format!("{origin}{path_with_query}");
+    // 对齐官方客户端 Date.parse(new Date().toString())：强制整秒毫秒数
     let ts_sec = now_ms / 1000;
+    let unix_ms = ts_sec * 1000;
+    let (user_id, uuid, device_id) = stable_cloud_identity(uid);
+    let wire_query = format!(
+        "device_platform=web&biz_id=3&app_id=3001&version_code=22201&unix={unix_ms}&timezone_offset={tz_offset}&is_desktop=1&desktop_version={DESKTOP_VERSION}&sys_language=zh&lang=zh&uuid={uuid}&device_id={device_id}&os_name={CLOUD_OS_NAME}&browser_name=Chrome&device_memory=16&cpu_core_num=10&browser_language=zh-CN&browser_platform={CLOUD_BROWSER_PLATFORM}&user_id={user_id}&screen_width=1470&screen_height=956&client=desktop"
+    );
+    // 官方渲染进程在主进程 proxyFetch 剥离 op_ticket/token 之前计算 yy，必须保留这两个键
+    let yy_query = wire_query
+        .replacen("&screen_width=", "&op_ticket=undefined&screen_width=", 1)
+        .replacen("&client=desktop", "&token=null&client=desktop", 1);
+    let url = format!("{origin}{path}?{wire_query}");
     let sig_body = if method.eq_ignore_ascii_case("POST") {
         body_str
     } else {
@@ -132,9 +176,9 @@ fn build_signed_cloud_request_at(
     };
     let yy = md5_hex(&format!(
         "{}_{}{}ooui",
-        encode_uri_component(&path_with_query),
+        encode_uri_component(&format!("{path}?{yy_query}")),
         yy_body,
-        md5_hex(&now_ms.to_string())
+        md5_hex(&unix_ms.to_string())
     ));
     SignedCloudRequest {
         url,
@@ -408,8 +452,10 @@ impl MiniMaxAdapter {
         let resp = self
             .http
             .get(&signed.url)
-            .header(ACCEPT, "application/json")
-            .header(USER_AGENT, USER_AGENT_VALUE)
+            .header(ACCEPT, CLOUD_ACCEPT_HEADER)
+            .header(USER_AGENT, CLOUD_USER_AGENT)
+            .header("Origin", CLOUD_ORIGIN_HEADER)
+            .header("Referer", CLOUD_REFERER_HEADER)
             .header("x-timestamp", &signed.x_timestamp)
             .header("x-signature", &signed.x_signature)
             .header("yy", &signed.yy)
@@ -433,12 +479,13 @@ impl MiniMaxAdapter {
         Ok(body)
     }
 
-    async fn fetch_credit_details(&self, token: &str) -> Result<Value, AdapterError> {
+    async fn fetch_credit_details(&self, token: &str, uid: &str) -> Result<Value, AdapterError> {
         let signed = build_signed_cloud_request_at(
             CODE_ORIGIN,
             CREDIT_DETAILS_PATH,
             "GET",
             "",
+            uid,
             Utc::now().timestamp_millis(),
             tz_offset_seconds(),
         );
@@ -446,12 +493,13 @@ impl MiniMaxAdapter {
             .await
     }
 
-    async fn fetch_signin_status(&self, token: &str) -> Result<Value, AdapterError> {
+    async fn fetch_signin_status(&self, token: &str, uid: &str) -> Result<Value, AdapterError> {
         let signed = build_signed_cloud_request_at(
             CODE_ORIGIN,
             SIGNIN_STATUS_PATH,
             "GET",
             "",
+            uid,
             Utc::now().timestamp_millis(),
             tz_offset_seconds(),
         );
@@ -459,22 +507,25 @@ impl MiniMaxAdapter {
             .await
     }
 
-    async fn post_signin_claim(&self, token: &str) -> Result<Value, AdapterError> {
+    async fn post_signin_claim(&self, token: &str, uid: &str) -> Result<Value, AdapterError> {
         let body_str = "{}";
         let signed = build_signed_cloud_request_at(
             CODE_ORIGIN,
             SIGNIN_CLAIM_PATH,
             "POST",
             body_str,
+            uid,
             Utc::now().timestamp_millis(),
             tz_offset_seconds(),
         );
         let resp = self
             .http
             .post(&signed.url)
-            .header(ACCEPT, "application/json")
+            .header(ACCEPT, CLOUD_ACCEPT_HEADER)
             .header(CONTENT_TYPE, "application/json")
-            .header(USER_AGENT, USER_AGENT_VALUE)
+            .header(USER_AGENT, CLOUD_USER_AGENT)
+            .header("Origin", CLOUD_ORIGIN_HEADER)
+            .header("Referer", CLOUD_REFERER_HEADER)
             .header("x-timestamp", &signed.x_timestamp)
             .header("x-signature", &signed.x_signature)
             .header("yy", &signed.yy)
@@ -1565,9 +1616,9 @@ impl ToolAdapter for MiniMaxAdapter {
         cred: &CredentialEnvelope,
     ) -> Result<QuotaSnapshot, AdapterError> {
         let token = Self::extract_access_token(cred)?;
-        let credit = self.fetch_credit_details(&token).await?;
+        let credit = self.fetch_credit_details(&token, &cred.uid).await?;
         // 签到状态属于附加信息：网络/解析失败时保留积分水位，但认证/风控/限流错误必须向上熔断
-        let signin = match self.fetch_signin_status(&token).await {
+        let signin = match self.fetch_signin_status(&token, &cred.uid).await {
             Ok(v) => Some(v),
             Err(
                 e @ AdapterError::Unified {
@@ -1592,7 +1643,7 @@ impl ToolAdapter for MiniMaxAdapter {
         let current_status = match precheck {
             Some(q) => q.claim_status.clone(),
             None => {
-                let status = self.fetch_signin_status(&token).await?;
+                let status = self.fetch_signin_status(&token, &cred.uid).await?;
                 Self::claim_status_from_signin(&status)
             }
         };
@@ -1627,7 +1678,7 @@ impl ToolAdapter for MiniMaxAdapter {
             ClaimStatus::Available => {}
         }
 
-        let claim = self.post_signin_claim(&token).await?;
+        let claim = self.post_signin_claim(&token, &cred.uid).await?;
         let claim_result = claim.pointer("/data/claim_result").and_then(int_field);
         let points = claim
             .pointer("/data/points")
@@ -2206,32 +2257,57 @@ mod tests {
             encode_uri_component("/a?b=1&c=2~!'()*"),
             "%2Fa%3Fb%3D1%26c%3D2~!'()*"
         );
-        let now_ms = 1_766_397_600_123_i64;
+        // 官方客户端实测日志向量验证（MiniMax Code 3.1.27 api-12-22.log）
+        let real_yy_path = "/minimax-cloud/api/v1/signin/claim?device_platform=web&biz_id=3&app_id=3001&version_code=22201&unix=1797933319000&timezone_offset=28800&is_desktop=1&desktop_version=3.1.27&sys_language=zh&lang=zh&uuid=c2e8c506-ef7e-49b1-b798-0026eef9a5db&device_id=82927098&os_name=macOS&browser_name=Chrome&device_memory=16&cpu_core_num=10&browser_language=zh-CN&browser_platform=MacIntel&user_id=579275834586689539&op_ticket=undefined&screen_width=1470&screen_height=956&token=null&client=desktop";
+        let real_yy = md5_hex(&format!(
+            "{}_{}{}ooui",
+            encode_uri_component(real_yy_path),
+            "{}",
+            md5_hex("1797933319000")
+        ));
+        assert_eq!(real_yy, "27acd9a8a0a0acb727ad34f018bcec7f");
+
+        let now_ms = 1_766_397_600_987_i64;
+        let ts_sec = now_ms / 1000;
+        let unix_ms = ts_sec * 1000;
         let tz_offset = 28_800_i64;
+        let uid = "579720922978729989";
         let path = "/minimax-cloud/api/v1/signin/claim";
         let signed =
-            build_signed_cloud_request_at(CODE_ORIGIN, path, "POST", "{}", now_ms, tz_offset);
-        let expected_query = format!(
-            "device_platform=web&biz_id=3&app_id=3001&version_code=22201&unix={now_ms}&timezone_offset={tz_offset}&is_desktop=1&sys_language=zh&lang=zh&client=desktop"
-        );
-        let expected_path_with_query = format!("{path}?{expected_query}");
-        let ts_sec = now_ms / 1000;
-        assert_eq!(
-            signed.url,
-            format!("{CODE_ORIGIN}{expected_path_with_query}")
-        );
+            build_signed_cloud_request_at(CODE_ORIGIN, path, "POST", "{}", uid, now_ms, tz_offset);
+        let (user_id, uuid, device_id) = stable_cloud_identity(uid);
+        assert_eq!(user_id, uid);
+        assert_eq!(uuid.len(), 36);
+        assert_eq!(device_id.len(), 8);
+        assert!(!signed.url.contains("op_ticket="));
+        assert!(!signed.url.contains("token=null"));
+        assert!(signed.url.contains(&format!("unix={unix_ms}")));
+        assert!(signed
+            .url
+            .contains(&format!("desktop_version={DESKTOP_VERSION}")));
         assert_eq!(signed.x_timestamp, ts_sec.to_string());
         assert_eq!(
             signed.x_signature,
             md5_hex(&format!("{ts_sec}{MINIMAX_SIG_SALT}{{}}"))
         );
+
+        let expected_wire_query = format!(
+            "device_platform=web&biz_id=3&app_id=3001&version_code=22201&unix={unix_ms}&timezone_offset={tz_offset}&is_desktop=1&desktop_version={DESKTOP_VERSION}&sys_language=zh&lang=zh&uuid={uuid}&device_id={device_id}&os_name={CLOUD_OS_NAME}&browser_name=Chrome&device_memory=16&cpu_core_num=10&browser_language=zh-CN&browser_platform={CLOUD_BROWSER_PLATFORM}&user_id={user_id}&screen_width=1470&screen_height=956&client=desktop"
+        );
+        let expected_yy_query = expected_wire_query
+            .replacen("&screen_width=", "&op_ticket=undefined&screen_width=", 1)
+            .replacen("&client=desktop", "&token=null&client=desktop", 1);
+        assert_eq!(
+            signed.url,
+            format!("{CODE_ORIGIN}{path}?{expected_wire_query}")
+        );
         assert_eq!(
             signed.yy,
             md5_hex(&format!(
                 "{}_{}{}ooui",
-                encode_uri_component(&expected_path_with_query),
+                encode_uri_component(&format!("{path}?{expected_yy_query}")),
                 "{}",
-                md5_hex(&now_ms.to_string())
+                md5_hex(&unix_ms.to_string())
             ))
         );
 
@@ -2240,6 +2316,7 @@ mod tests {
             CREDIT_DETAILS_PATH,
             "GET",
             "",
+            "non-numeric-uid",
             now_ms,
             tz_offset,
         );
@@ -2247,6 +2324,7 @@ mod tests {
             get_signed.x_signature,
             md5_hex(&format!("{ts_sec}{MINIMAX_SIG_SALT}"))
         );
+        assert!(get_signed.url.contains("user_id=0&"));
         assert!(get_signed.url.starts_with(CODE_ORIGIN));
     }
 

@@ -95,4 +95,5 @@ export const onboardingMessages = {
   "onboarding.quickstart.expandAria": "展開上手清單",
   "onboarding.quickstart.dismissAria": "關閉上手清單",
   "onboarding.quickstart.reopenAction": "重新顯示上手清單",
+  "onboarding.quickstart.nextStep": "下一步：{step}",
 } as const;

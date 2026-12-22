@@ -38,9 +38,7 @@ import { ColdSwitchModal } from "../components/ColdSwitchModal";
 import { OnboardingWizard } from "../components/onboarding/OnboardingWizard";
 import { QuickstartChecklist } from "../components/onboarding/QuickstartChecklist";
 import {
-  isQuickstartCollapsed,
   isQuickstartDismissed,
-  setQuickstartCollapsed as persistQuickstartCollapsed,
   setQuickstartDismissed as persistQuickstartDismissed,
 } from "../components/onboarding/quickstartState";
 import {
@@ -253,9 +251,6 @@ export function Dashboard({
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [quickstartDismissed, setQuickstartDismissed] = useState(() =>
     isQuickstartDismissed()
-  );
-  const [quickstartCollapsed, setQuickstartCollapsed] = useState(() =>
-    isQuickstartCollapsed()
   );
   const [quickstartForcedOpen, setQuickstartForcedOpen] = useState(false);
   const [capsuleEnabling, setCapsuleEnabling] = useState(false);
@@ -1374,18 +1369,10 @@ export function Dashboard({
     setQuickstartForcedOpen(false);
   }, []);
 
-  const handleQuickstartCollapsedChange = useCallback((collapsed: boolean) => {
-    persistQuickstartCollapsed(collapsed);
-    setQuickstartCollapsed(collapsed);
-  }, []);
-
   const handleReopenQuickstart = useCallback(() => {
     persistQuickstartDismissed(false);
-    persistQuickstartCollapsed(false);
     setQuickstartDismissed(false);
-    setQuickstartCollapsed(false);
     setQuickstartForcedOpen(true);
-    setNav("all");
   }, []);
 
   const hasQuickstartAccounts = accounts.length > 0;
@@ -1442,8 +1429,7 @@ export function Dashboard({
   const showQuickstart =
     onboardingResolved &&
     !onboardingOpen &&
-    !quickstartDismissed &&
-    nav !== "settings";
+    !quickstartDismissed;
 
   const { isPaneMounted } = useKeepAliveViews(viewKey, mainScrollRef, !onboardingOpen);
 
@@ -1666,6 +1652,30 @@ export function Dashboard({
         onNavigateRouting={handleNavigateRouting}
         onNavigateLogs={handleNavigateLogs}
         onNavigateSettings={handleNavigateSettings}
+        quickstartSlot={
+          showQuickstart ? (
+            <QuickstartChecklist
+              hasAccounts={hasQuickstartAccounts}
+              hasBoundAgents={hasQuickstartBoundAgents}
+              detectedAgentCount={detectedAgentCount}
+              gatewayRunning={gateway.running}
+              gatewayAddr={`${gateway.host}:${gateway.port}`}
+              gatewayBusy={gatewayBusy}
+              capsuleEnabled={quickstartCapsuleEnabled}
+              capsuleBusy={capsuleEnabling}
+              sidebarCollapsed={sidebarCollapsed}
+              defaultOpen={quickstartForcedOpen}
+              onAddAccount={() => openImportModal()}
+              onOpenAgents={() => setNav("agents")}
+              onStartGateway={() => {
+                if (!gateway.running) void toggleGateway();
+              }}
+              onEnableCapsule={handleEnableCapsuleFromQuickstart}
+              onOpenRouting={() => setNav("routing")}
+              onDismiss={handleDismissQuickstart}
+            />
+          ) : undefined
+        }
       />
 
       <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -1946,29 +1956,6 @@ export function Dashboard({
         </header>
 
         <CockpitActionBanner />
-
-        {showQuickstart && (
-          <QuickstartChecklist
-            hasAccounts={hasQuickstartAccounts}
-            hasBoundAgents={hasQuickstartBoundAgents}
-            detectedAgentCount={detectedAgentCount}
-            gatewayRunning={gateway.running}
-            gatewayAddr={`${gateway.host}:${gateway.port}`}
-            gatewayBusy={gatewayBusy}
-            capsuleEnabled={quickstartCapsuleEnabled}
-            capsuleBusy={capsuleEnabling}
-            initialCollapsed={quickstartCollapsed}
-            onCollapsedChange={handleQuickstartCollapsedChange}
-            onAddAccount={() => openImportModal()}
-            onOpenAgents={() => setNav("agents")}
-            onStartGateway={() => {
-              if (!gateway.running) void toggleGateway();
-            }}
-            onEnableCapsule={handleEnableCapsuleFromQuickstart}
-            onOpenRouting={() => setNav("routing")}
-            onDismiss={handleDismissQuickstart}
-          />
-        )}
 
         {nav === "logs" && (
           <LogsToolbar

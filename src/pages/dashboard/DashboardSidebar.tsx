@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   Download,
   KeyRound,
@@ -72,6 +73,7 @@ export interface DashboardSidebarProps {
   onNavigateRouting: () => void;
   onNavigateLogs: () => void;
   onNavigateSettings: () => void;
+  quickstartSlot?: ReactNode;
 }
 
 /** 一级侧栏：固定入口 + 网关/更新/主题/退出底栏，展开与 56px 图标栏两种形态。 */
@@ -113,6 +115,7 @@ export function DashboardSidebar({
   onNavigateRouting,
   onNavigateLogs,
   onNavigateSettings,
+  quickstartSlot,
 }: DashboardSidebarProps) {
   const { t } = useI18n();
   const optionalLogs = useOptionalLogs();
@@ -402,6 +405,8 @@ export function DashboardSidebar({
           </div>
         </div>
       </div>
+
+      {quickstartSlot}
 
       <div className={collapsed ? "shrink-0 pt-1" : "shrink-0 pt-3"}>
         {collapsed ? (

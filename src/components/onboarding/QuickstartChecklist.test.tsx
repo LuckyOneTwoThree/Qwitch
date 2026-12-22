@@ -17,7 +17,6 @@ function baseProps() {
     gatewayBusy: false,
     capsuleEnabled: false,
     capsuleBusy: false,
-    onCollapsedChange: vi.fn(),
     onAddAccount: vi.fn(),
     onOpenAgents: vi.fn(),
     onStartGateway: vi.fn(),
@@ -28,21 +27,31 @@ function baseProps() {
 }
 
 describe("QuickstartChecklist", () => {
-  it("shows 0 / 4 progress and triggers all four step actions", () => {
+  it("renders compact sidebar mini card by default and opens popover on click", () => {
     const props = baseProps();
     render(<QuickstartChecklist {...props} />);
 
     expect(screen.getByText("0 / 4")).toBeTruthy();
-    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("0");
+    expect(screen.getByText("下一步：添加首个订阅账号")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "3 分钟快速上手" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "添加账号" }));
-    fireEvent.click(screen.getByRole("button", { name: "去接入" }));
-    fireEvent.click(screen.getByRole("button", { name: "启动网关" }));
-    fireEvent.click(screen.getByRole("button", { name: "开启驾驶舱" }));
-
     expect(props.onAddAccount).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "3 分钟快速上手" }));
+    fireEvent.click(screen.getByRole("button", { name: "去接入" }));
     expect(props.onOpenAgents).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "3 分钟快速上手" }));
+    fireEvent.click(screen.getByRole("button", { name: "启动网关" }));
     expect(props.onStartGateway).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "3 分钟快速上手" }));
+    fireEvent.click(screen.getByRole("button", { name: "开启驾驶舱" }));
     expect(props.onEnableCapsule).toHaveBeenCalledTimes(1);
   });
 
@@ -51,41 +60,37 @@ describe("QuickstartChecklist", () => {
       ...baseProps(),
       hasAccounts: true,
       hasBoundAgents: true,
+      defaultOpen: true,
     };
     const { rerender } = render(<QuickstartChecklist {...props} />);
-    expect(screen.getByText("2 / 4")).toBeTruthy();
+    expect(screen.getAllByText("2 / 4").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByTestId("quickstart-step-account").getAttribute("data-done")).toBe("true");
     expect(screen.getByTestId("quickstart-step-agent").getAttribute("data-done")).toBe("true");
     expect(screen.getByTestId("quickstart-step-gateway").getAttribute("data-done")).toBe("false");
 
-    rerender(
-      <QuickstartChecklist
-        {...props}
-        gatewayRunning
-        capsuleEnabled
-      />
-    );
-    expect(screen.getByText("4 / 4")).toBeTruthy();
+    rerender(<QuickstartChecklist {...props} gatewayRunning capsuleEnabled />);
+    expect(screen.getAllByText("4 / 4").length).toBeGreaterThanOrEqual(1);
     fireEvent.click(screen.getByRole("button", { name: "查看路由追踪" }));
     expect(props.onOpenRouting).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "3 分钟快速上手" }));
     fireEvent.click(screen.getByRole("button", { name: "完成并收起" }));
     expect(props.onDismiss).toHaveBeenCalledTimes(1);
   });
 
-  it("supports collapsing, expanding, and dismissing", () => {
-    const props = baseProps();
+  it("supports collapsed sidebar rail trigger, Escape close, and dismiss", () => {
+    const props = { ...baseProps(), sidebarCollapsed: true };
     render(<QuickstartChecklist {...props} />);
 
-    const collapseBtn = screen.getByRole("button", { name: "收起上手清单" });
-    fireEvent.click(collapseBtn);
-    expect(props.onCollapsedChange).toHaveBeenCalledWith(true);
-    expect(screen.queryByTestId("quickstart-step-account")).toBeNull();
+    const trigger = screen.getByRole("button", { name: "3 分钟快速上手" });
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog")).toBeTruthy();
 
-    const expandBtn = screen.getByRole("button", { name: "展开上手清单" });
-    fireEvent.click(expandBtn);
-    expect(props.onCollapsedChange).toHaveBeenCalledWith(false);
-    expect(screen.getByTestId("quickstart-step-account")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
 
+    fireEvent.click(trigger);
     fireEvent.click(screen.getByRole("button", { name: "关闭上手清单" }));
     expect(props.onDismiss).toHaveBeenCalledTimes(1);
   });

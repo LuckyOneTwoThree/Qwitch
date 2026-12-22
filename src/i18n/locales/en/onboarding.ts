@@ -95,4 +95,5 @@ export const onboardingMessages = {
   "onboarding.quickstart.expandAria": "Expand quickstart",
   "onboarding.quickstart.dismissAria": "Dismiss quickstart",
   "onboarding.quickstart.reopenAction": "Show quickstart again",
+  "onboarding.quickstart.nextStep": "Next: {step}",
 } as const;

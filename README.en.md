@@ -52,7 +52,7 @@ Qwitch brings multi-tool account assets, a local multi-protocol gateway, and Age
 
 - **Local Vault**: Accounts, AES-256-GCM encrypted credentials, quota snapshots, usage metrics, and action logs live in local SQLite; the master key prefers your OS keychain, with encrypted full-asset backup and cross-machine migration.
 - **Local Gateway**: Listens only on `127.0.0.1:8187` (off by default), translates bidirectionally between OpenAI Chat, OpenAI Responses, and Anthropic Messages with long-stream keepalive, and routes via per-tool pools with per-agent tokens—never silently substituting tools or swapping models.
-- **Floating Cockpit**: An optional edge handle + drawer cockpit (off by default) that shows the current bottleneck outlet, live per-Agent speed, and in-flight state at a glance, with in-place same-model quick switching, Agent pause, and gateway toggle.
+- **Floating Cockpit & Quota Alerts**: An optional edge handle + drawer cockpit (off by default) that shows the current bottleneck outlet, live per-Agent speed, and in-flight state at a glance, with in-place same-model quick switching, Agent pause, and gateway toggle—plus opt-in OS notifications and a light main-window action banner for low quota, recovery switch-back, and repeated upstream failures.
 - **Agent Wiring**: Writes config transactionally for built-in desktop/CLI Agents (Claude Code CLI, Codex CLI & Desktop, OpenCode, Claude Desktop, DeepSeek Harness, MiMo Code, MiniMax Code, ZCode, Hermes Agent) plus declarative plugins (e.g. Zed, Qoder) with encrypted backups, post-write self-checks, and clean restore.
 - **Plugin Architecture V2**: Built-in subscription tools and built-in Agents share one manifest and compatibility engine and can be added, disabled, removed, or reordered in the Plugin Center; external plugins (directory / `.zip` / declarative `.json`) stay disabled by default.
 
@@ -66,6 +66,7 @@ Built for people juggling multiple AI tools, accounts, or desktop/CLI Agents. If
 4. **Check quotas & claim**: Account cards display 5h/7d rolling windows, monthly quotas, billing cycles, or daily check-ins; click **Claim** or use top-bar batch actions.
 5. **Switch desktop / CLI accounts**: Click **Switch** to stop the client (or reclaim fresh tokens from disk) → back up → write target credentials → relaunch, rolling back automatically on error.
 6. **Wire up Agents (optional)**: Start the local gateway (off by default), select models, set defaults and failover order, then restart your desktop client (CLI Agents pick up changes on the next invocation).
+7. **Floating cockpit & quota alerts (optional)**: Enable the edge cockpit under **Settings → General → Desktop & startup → Floating cockpit**; enable low-quota / recovery / upstream-error alerts and tune the threshold under **Settings → Automation & Logs → Quota alerts & cockpit notifications**. Both are off by default and neither turns on background polling.
 
 > Installers are currently unsigned. On macOS, follow the [FAQ](#faq) if Gatekeeper blocks first launch; on Windows, SmartScreen may prompt "Run anyway". On startup, Qwitch checks GitHub Releases for updates—Windows verifies SHA-256 before auto-updating, while macOS points to the matching architecture installer and Gatekeeper instructions.
 
@@ -110,14 +111,23 @@ Desktop switching is transactional: stop client → encrypt & back up current se
   <br><sub>Gateway pipeline · Inbound auth, 3-protocol IR bridge, pool selection, and automated 429 / 401 / 5xx recovery</sub>
 </p>
 
-### Floating Capsule Cockpit (Quota Awareness at a Glance)
+### Quota Alerts & Floating Capsule Cockpit
 
-- **Off by default, opt-in**: Enable it under **Settings → General → Desktop & startup → Floating cockpit** and an edge handle appears on screen; single-click opens the drawer, while `Esc`, focus loss, or clicking the transparent backdrop collapses it. Supports snapping to the nearest left/right edge and clamping to the active monitor's work area (resets when a monitor disconnects).
+- **Quota alerts & main-window actions**: With **Quota alerts & cockpit notifications** enabled, low quota, recovery switch-back, and repeated upstream failures trigger trilingual OS notifications and a light action banner at the top of the main window; the banner offers one-click switching to a same-model backup outlet, switching back to the original account, pausing/resuming an Agent, and dismissing the alert. The threshold defaults to 20% (adjustable 5%–50%); low-quota alerts dedupe by account / quota bucket / reset window (falling back to the calendar day when no reset time exists), and 429 cooldowns do not trigger false low-quota alerts.
+- **Off by default, opt-in**: Enable it under **Settings → General → Desktop & startup → Floating cockpit** and an edge handle appears on screen; single-click opens the drawer, while `Esc`, focus loss, or clicking the transparent backdrop collapses it. Supports snapping to the nearest left/right edge and clamping to the active monitor's work area (resets when a monitor disconnects); once expanded, the drawer is top-anchored and fits its content height live with no transparent dead zone below.
 - **Pinned always-on mode**: Pin the drawer and drag it freely; its position persists across restarts, stays above all Spaces and full-screen apps without stealing focus from the main window, and returns to the edge handle when unpinned.
 - **At-a-glance awareness**: Shows gateway status with a one-click start/stop control, the focused Agent's bottleneck outlet (remaining quota, reset time, data timestamp), per-Agent measured output speed (`tok/s` and time to first token), and in-flight request count—scoped to the active routing plan and a single outlet, never aggregating percentages across tools.
 - **One-step actions**: Manual same-model quick switch and one-click restore default (runtime override without touching pool config); pause/resume an Agent and abort its in-flight SSE stream (session-only, no local client config writes); switch-back hints after the original account recovers; claimable badges jump to the matching accounts view in the main window.
 - **Expanded overview**: Other accounts in the same plan are grouped by provider and collapsed by default, with claimable markers; when multiple Agents are active you can focus one or view all, with idle Agents tucked into a collapsible section.
-- **Privacy & restraint**: Content protection (`set_content_protected`) hides the capsule from screen share/capture, and meeting mode temporarily hides both windows (restore from the tray menu); disabling the feature destroys both windows to release memory. The always-on surface only shows cached quota snapshots with their timestamps—**no default background polling**; low-quota / recovery / upstream-error notifications are off by default and can be enabled with a threshold under **Settings → Automation & Logs**.
+- **Privacy & restraint**: Content protection (`set_content_protected`) hides the capsule from screen share/capture; during meetings you can temporarily hide / restore the capsule from the tray right-click menu (without changing the enabled setting). Disabling the feature destroys both windows to release memory. The always-on surface only shows cached quota snapshots with their timestamps—**no default background polling** (see [Automation & Boundaries](#automation--boundaries) for the gateway-side passive refresh limits).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/capsule-dark.png">
+    <img src="docs/assets/screenshots/capsule-light.png" width="352" alt="Floating cockpit expanded: Agent focus rail, current bottleneck outlet and measured speed, same-model backup quick switch, and other accounts in the same plan grouped by provider" />
+  </picture>
+  <br><sub>Floating cockpit · Expanded view (browser mock preview, sample data): Agent focus, bottleneck outlet &amp; measured speed, same-model quick switch, and grouped accounts in the same plan</sub>
+</p>
 
 ### Agent Wiring & Restore
 
@@ -182,7 +192,7 @@ Closing the main window minimizes to the system tray by default. Left-click open
 
 ### Settings & Environment
 
-Organized into 5 tabs (**General**, **Automation & Logs**, **Client Environment**, **Plugins**, **About & Updates**) with clear instant-effect vs. explicit-save badges: language (Simplified Chinese / Traditional Chinese / English / Follow System—covering UI, structured backend error codes (see `docs/ERROR_CODES.md`), audit logs, tray, and OS dialogs), theme, close behavior, floating cockpit (enable + content protection), launch at login, encrypted backup & migration, gateway port, auto-refresh, low-quota alerts & cockpit notifications (toggle and 5%–50% threshold), auto check-in (dedicated Danger Zone confirmation), log retention, custom client paths, Plugin Center, and updates. Changing the gateway port checks port availability first and syncs all wired Agents.
+Organized into 5 tabs (**General**, **Automation & Logs**, **Client Environment**, **Plugins**, **About & Updates**) with clear instant-effect vs. explicit-save badges: language (Simplified Chinese / Traditional Chinese / English / Follow System—covering UI, structured backend error codes (see `docs/ERROR_CODES.md`), audit logs, tray, and OS dialogs), theme, close behavior, floating cockpit (enable + content protection), launch at login, encrypted backup & migration, gateway port, auto-refresh, quota alerts & cockpit notifications (toggle and 5%–50% threshold), auto check-in (dedicated Danger Zone confirmation), log retention, custom client paths, Plugin Center, and updates. Changing the gateway port checks port availability first and syncs all wired Agents.
 
 <p align="center">
   <img src="docs/assets/screenshots/settings-dark.png?v=3" alt="Settings & Environment: General section with theme, language, and close-window behavior" />
@@ -206,6 +216,9 @@ Organized into 5 tabs (**General**, **Automation & Logs**, **Client Environment*
 | Log archive / active cap | 14 days / 200 rows | Auto-archived; restorable & exportable |
 | Custom client paths | Auto-detected | Per-tool override |
 | External plugin trust | Untrusted | Requires native OS confirmation dialog |
+| Floating cockpit | Off | Edge handle + drawer cockpit; position, pin and enabled state are not included in encrypted backup migration |
+| Content protection (screen share / capture) | Off | Hides the floating capsule from screen share/capture when enabled (requires Floating cockpit) |
+| Quota alerts & cockpit notifications | Off | Enables threshold (default 20%, range 5%–50%) and linked recovery switch-back alerts; no default background polling |
 
 </details>
 
@@ -213,7 +226,9 @@ Organized into 5 tabs (**General**, **Automation & Logs**, **Client Environment*
 
 Account actions are manual by default: quota checks, check-ins, switches, and starting the gateway are all user-triggered. Startup refresh, scheduled refresh, and auto check-in are off by default.
 
-The only automatic background task is **credential keepalive** (no UI toggle): starting 45 seconds after launch and running every 20 minutes, it checks active accounts—preferring fresh credentials from local desktop clients, otherwise running OAuth refresh or cookie keepalive (6-hour backoff on expiry, 10 minutes on transient errors). It only maintains login state and never queries quotas, claims check-ins, or switches accounts (and pauses during migration freeze mode).
+The floating cockpit's always-on surface only reads cached quota snapshots with timestamps and performs **no default background polling**. When the floating cockpit or low-quota alerts are enabled, a successful gateway request may trigger one throttled passive quota check (10-minute cooldown) for the single account that just served traffic, subject to migration freeze, backup read/write locks, and concurrency gates.
+
+Another automatic background task is **credential keepalive** (no UI toggle): starting 45 seconds after launch and running every 20 minutes, it checks active accounts—preferring fresh credentials from local desktop clients, otherwise running OAuth refresh or cookie keepalive (6-hour backoff on expiry, 10 minutes on transient errors). It only maintains login state and never queries quotas, claims check-ins, or switches accounts (and pauses during migration freeze mode).
 
 Batch operations run strictly serially with randomized jitter: 401 marks expired, 403/429 pauses and circuit-breaks that tool, and 3 consecutive 5xx responses also trip the breaker.
 
@@ -459,7 +474,7 @@ Every backend IPC command is declared in `lib.rs` (`generate_handler!`) and expl
 
 ## Current Limitations
 
-- UI screenshots are from the current version's browser mock preview; accounts, quotas, and routing data are all sample data. Interactive flows such as first-run onboarding, backup &amp; migration, and the floating capsule are not captured separately.
+- UI screenshots are from the current version's browser mock preview; accounts, quotas, and routing data are all sample data. The floating-cockpit screenshot shows the expanded view with sample data; interactive flows such as first-run onboarding and backup &amp; migration are not captured separately.
 - The floating cockpit is off by default—enable it under **Settings → General → Desktop & startup**. Low-quota / recovery notifications are also off by default—enable them under **Settings → Automation & Logs**. The always-on surface shows only cached quota snapshots with timestamps and performs no default background polling.
 - macOS and Windows installers are unsigned; first launch requires manual approval.
 - Cross-protocol incremental streaming for OpenAI Responses is **on by default** (so Codex Desktop receives the body chunk by chunk instead of one buffered dump at the end); set `QWITCH_GATEWAY_RESPONSES_STREAMING=0` to temporarily fall back to buffered mode.

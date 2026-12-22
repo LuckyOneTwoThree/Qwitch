@@ -1091,7 +1091,7 @@ export function CapsuleWindow({
     return (
       <div
         onContextMenu={(e) => e.preventDefault()}
-        className={`flex h-screen w-screen items-center bg-transparent py-2 ${
+        className={`flex ${previewMode ? "h-full w-full" : "h-screen w-screen"} items-center bg-transparent py-2 ${
           isDraggingHandle
             ? "justify-center px-1"
             : isLeft
@@ -1171,7 +1171,7 @@ export function CapsuleWindow({
   return (
     <div
       onContextMenu={(e) => e.preventDefault()}
-      className="flex h-screen w-screen flex-col justify-start bg-transparent p-1.5"
+      className={`flex ${previewMode ? "h-full w-full" : "h-screen w-screen"} flex-col justify-start bg-transparent p-1.5`}
       onClick={(e) => {
         if (e.target === e.currentTarget && !pinned) void collapseToEdge();
       }}

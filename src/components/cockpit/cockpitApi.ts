@@ -1,25 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
+import { createMockCockpitSnapshot } from "../../data/mockCockpitSnapshot";
 import type { AppSettings, CockpitSnapshot } from "../../types/qwitch";
 
 export type CapsuleMode = "collapsed" | "docked_left" | "docked_right" | "expanded";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-let mockSnapshot: CockpitSnapshot = {
-  healthLevel: "idle",
-  gatewayRunning: true,
-  gatewayPort: 8187,
-  connectedAgents: [],
-  selectedPoolId: null,
-  availablePlans: [],
-  bottleneck: null,
-  activeOverrides: [],
-  inFlightRequests: [],
-  pausedAgents: [],
-  miniAccounts: [],
-  activeAlerts: [],
-  generatedAtMs: Date.now(),
-};
+let mockSnapshot: CockpitSnapshot = createMockCockpitSnapshot();
 
 export async function cockpitGetSnapshot(): Promise<CockpitSnapshot> {
   if (!isTauri()) return mockSnapshot;

@@ -219,11 +219,18 @@ pub fn detect_edge_dock(x: f64, win_w: f64, area: &WorkArea) -> Option<&'static 
     }
 }
 
+/// 判断点 `(px, py)` 是否落在矩形 `(rx, ry, rw, rh)` 内（含边界）。
+pub fn point_in_rect(px: f64, py: f64, rx: f64, ry: f64, rw: f64, rh: f64) -> bool {
+    px >= rx && px <= rx + rw && py >= ry && py <= ry + rh
+}
+
 #[cfg(target_os = "macos")]
 pub fn apply_macos_capsule_behavior(win: &WebviewWindow) {
     let win_c = win.clone();
     let _ = win.run_on_main_thread(move || {
-        use objc2_app_kit::{NSFloatingWindowLevel, NSWindow, NSWindowCollectionBehavior};
+        use objc2_app_kit::{
+            NSFloatingWindowLevel, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
+        };
 
         let Ok(ptr) = win_c.ns_window() else {
             return;
@@ -234,6 +241,7 @@ pub fn apply_macos_capsule_behavior(win: &WebviewWindow) {
         // SAFETY: Tauri returns a valid NSWindow* on the main thread for a live WebviewWindow.
         unsafe {
             let ns_win: &NSWindow = &*(ptr as *const NSWindow);
+            ns_win.setStyleMask(ns_win.styleMask() | NSWindowStyleMask::NonactivatingPanel);
             ns_win.setLevel(NSFloatingWindowLevel);
             ns_win.setCollectionBehavior(
                 NSWindowCollectionBehavior::CanJoinAllSpaces
@@ -247,6 +255,121 @@ pub fn apply_macos_capsule_behavior(win: &WebviewWindow) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn apply_macos_capsule_behavior(_win: &WebviewWindow) {}
+
+/// 以非激活方式把悬浮窗口提到最前（macOS 调用 `orderFrontRegardless`，避免激活整个 App 拉起主窗口）。
+#[cfg(target_os = "macos")]
+fn show_capsule_window_nonactivating(win: &WebviewWindow) {
+    use objc2_app_kit::NSWindow;
+
+    let Ok(ptr) = win.ns_window() else {
+        let _ = win.show();
+        return;
+    };
+    if ptr.is_null() {
+        let _ = win.show();
+        return;
+    }
+    // SAFETY: Caller runs on the main thread for a live WebviewWindow.
+    unsafe {
+        let ns_win: &NSWindow = &*(ptr as *const NSWindow);
+        ns_win.orderFrontRegardless();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn show_capsule_window_nonactivating(win: &WebviewWindow) {
+    let _ = win.show();
+}
+
+/// macOS 非激活面板不会触发 `Focused(false)`；仅在「展开且未固定」期间启动 35ms 轻量轮询，
+/// 检测到窗口外部鼠标按下上升沿时自动收起，收起态或固定态立即退出（零常驻开销）。
+#[cfg(target_os = "macos")]
+fn start_macos_outside_click_watcher(app: &AppHandle, gen: u64) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyClass;
+    use objc2_app_kit::NSWindow;
+    use objc2_foundation::NSPoint;
+
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let close_gen_ref = std::sync::Arc::clone(&state.capsule_close_gen);
+    let mode_ref = std::sync::Arc::clone(&state.capsule_mode);
+    let pinned_ref = std::sync::Arc::clone(&state.capsule_pinned);
+    let suppress_ref = std::sync::Arc::clone(&state.capsule_blur_suppress_until_ms);
+    let app_bg = app.clone();
+
+    tauri::async_runtime::spawn(async move {
+        let mut was_pressed = false;
+        loop {
+            tokio::time::sleep(Duration::from_millis(35)).await;
+            if close_gen_ref.load(Ordering::SeqCst) != gen
+                || mode_ref.load(Ordering::SeqCst) != MODE_EXPANDED
+                || pinned_ref.load(Ordering::SeqCst)
+            {
+                break;
+            }
+            // SAFETY: `[NSEvent pressedMouseButtons]` is a thread-safe class query returning NSUInteger.
+            let pressed = unsafe {
+                let Some(ev_cls) = AnyClass::get(c"NSEvent") else {
+                    break;
+                };
+                let buttons: usize = msg_send![ev_cls, pressedMouseButtons];
+                (buttons & 0b11) != 0
+            };
+            if now_ms() < suppress_ref.load(Ordering::SeqCst) {
+                was_pressed = pressed;
+                continue;
+            }
+            let rising_edge = !was_pressed && pressed;
+            was_pressed = pressed;
+            if !rising_edge {
+                continue;
+            }
+            let app_c = app_bg.clone();
+            let _ = app_bg.run_on_main_thread(move || {
+                let Some(st) = app_c.try_state::<AppState>() else {
+                    return;
+                };
+                if st.capsule_close_gen.load(Ordering::SeqCst) != gen
+                    || st.capsule_mode.load(Ordering::SeqCst) != MODE_EXPANDED
+                    || st.capsule_pinned.load(Ordering::SeqCst)
+                {
+                    return;
+                }
+                let Some(drawer) = app_c.get_webview_window(CAPSULE_DRAWER_LABEL) else {
+                    return;
+                };
+                let Ok(ptr) = drawer.ns_window() else {
+                    return;
+                };
+                if ptr.is_null() {
+                    return;
+                }
+                // SAFETY: Main thread access to live NSWindow frame and `[NSEvent mouseLocation]`.
+                let outside = unsafe {
+                    let Some(ev_cls) = AnyClass::get(c"NSEvent") else {
+                        return;
+                    };
+                    let pt: NSPoint = msg_send![ev_cls, mouseLocation];
+                    let ns_win: &NSWindow = &*(ptr as *const NSWindow);
+                    let frame = ns_win.frame();
+                    !point_in_rect(
+                        pt.x,
+                        pt.y,
+                        frame.origin.x,
+                        frame.origin.y,
+                        frame.size.width,
+                        frame.size.height,
+                    )
+                };
+                if outside {
+                    collapse_if_expanded(&app_c);
+                }
+            });
+        }
+    });
+}
 
 #[cfg(target_os = "macos")]
 fn macos_drawer_slide_offset(side: u8) -> f64 {
@@ -689,6 +812,11 @@ pub fn apply_capsule_pinned(app: &AppHandle, pinned: bool) {
             .unwrap_or(EXPANDED_W * area.scale_factor);
         let side = nearest_dock_side(cur_x, cur_w, &area);
         set_dock_side_flag(app, side);
+        #[cfg(target_os = "macos")]
+        if let Some(state) = app.try_state::<AppState>() {
+            let gen = state.capsule_close_gen.load(Ordering::SeqCst);
+            start_macos_outside_click_watcher(app, gen);
+        }
     }
 }
 
@@ -782,9 +910,16 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
         suppress_capsule_blur_and_save(app, RESIZE_SUPPRESS_MS);
         if mode == MODE_EXPANDED {
             #[cfg(target_os = "macos")]
-            macos_reset_drawer_alpha(&drawer, 1.0);
-            let _ = drawer.set_focusable(true);
-            let _ = drawer.show();
+            {
+                macos_reset_drawer_alpha(&drawer, 1.0);
+                let _ = drawer.set_focusable(false);
+                show_capsule_window_nonactivating(&drawer);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = drawer.set_focusable(true);
+                let _ = drawer.show();
+            }
             let _ = handle.hide();
             let _ = app.emit("capsule://mode", "expanded");
         } else {
@@ -793,7 +928,7 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
             #[cfg(target_os = "macos")]
             macos_reset_drawer_alpha(&drawer, 0.0);
             let _ = handle.set_focusable(false);
-            let _ = handle.show();
+            show_capsule_window_nonactivating(&handle);
         }
         return Ok(());
     }
@@ -901,12 +1036,19 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
     if settings.capsule_pinned {
         set_capsule_mode_flag(app, MODE_EXPANDED);
         #[cfg(target_os = "macos")]
-        macos_reset_drawer_alpha(&drawer, 1.0);
-        let _ = drawer.set_focusable(true);
-        let _ = drawer.show();
+        {
+            macos_reset_drawer_alpha(&drawer, 1.0);
+            let _ = drawer.set_focusable(false);
+            show_capsule_window_nonactivating(&drawer);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = drawer.set_focusable(true);
+            let _ = drawer.show();
+        }
         let _ = app.emit("capsule://mode", "expanded");
     } else {
-        let _ = handle.show();
+        show_capsule_window_nonactivating(&handle);
         let _ = app.emit("capsule://mode", mode_str_from_code(initial_mode));
     }
     Ok(())
@@ -1154,9 +1296,17 @@ pub fn set_capsule_mode(
         #[cfg(target_os = "macos")]
         let end_frame =
             macos_prepare_drawer_open(app, &drawer, target_pos, area.as_ref(), scale, next_side);
-        let _ = drawer.set_focusable(true);
-        let _ = drawer.show();
-        let _ = drawer.set_focus();
+        #[cfg(target_os = "macos")]
+        {
+            let _ = drawer.set_focusable(false);
+            show_capsule_window_nonactivating(&drawer);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = drawer.set_focusable(true);
+            let _ = drawer.show();
+            let _ = drawer.set_focus();
+        }
         let _ = handle.hide();
         #[cfg(target_os = "macos")]
         if let Some(frame) = end_frame {
@@ -1167,6 +1317,10 @@ pub fn set_capsule_mode(
                 MACOS_DRAWER_OPEN_MS / 1000.0,
                 (0.22_f32, 1.0_f32, 0.36_f32, 1.0_f32),
             );
+        }
+        #[cfg(target_os = "macos")]
+        if !is_capsule_pinned(app) {
+            start_macos_outside_click_watcher(app, _close_gen);
         }
 
         let mode_str = "expanded".to_string();
@@ -1281,7 +1435,7 @@ pub fn set_capsule_mode(
                             }
                         }
                         let _ = h.set_focusable(false);
-                        let _ = h.show();
+                        show_capsule_window_nonactivating(&h);
                         if moved {
                             if let Some((tx, ty)) = target_pos {
                                 persist_capsule_dock_state(
@@ -1323,7 +1477,7 @@ pub fn set_capsule_mode(
         }
     }
     let _ = handle.set_focusable(false);
-    let _ = handle.show();
+    show_capsule_window_nonactivating(&handle);
 
     if let Some((tx, ty)) = target_pos {
         persist_capsule_dock_state(
@@ -1767,5 +1921,18 @@ mod tests {
         let (x2, y2) = compute_fitted_drawer_position(1082.0, 620.0, EXPANDED_W, 420.0, &main);
         assert_eq!(x2, 1082);
         assert_eq!(y2, 900 - 420 - WORK_AREA_MARGIN_LOGICAL as i32);
+    }
+
+    #[test]
+    fn point_in_rect_handles_inside_border_and_outside() {
+        assert!(point_in_rect(100.0, 200.0, 50.0, 150.0, 100.0, 100.0));
+        // Inclusive borders
+        assert!(point_in_rect(50.0, 150.0, 50.0, 150.0, 100.0, 100.0));
+        assert!(point_in_rect(150.0, 250.0, 50.0, 150.0, 100.0, 100.0));
+        // All four outside edges
+        assert!(!point_in_rect(49.9, 200.0, 50.0, 150.0, 100.0, 100.0));
+        assert!(!point_in_rect(150.1, 200.0, 50.0, 150.0, 100.0, 100.0));
+        assert!(!point_in_rect(100.0, 149.9, 50.0, 150.0, 100.0, 100.0));
+        assert!(!point_in_rect(100.0, 250.1, 50.0, 150.0, 100.0, 100.0));
     }
 }

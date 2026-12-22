@@ -55,7 +55,7 @@ function makeAdapter(
 }
 
 describe("getEffectiveClaimStatus", () => {
-  it("每日重置型工具今日已领时覆盖服务端缓存的 Available", () => {
+  it("每日重置型工具今日已领且在宽限窗内时覆盖服务端缓存的 Available", () => {
     for (const toolId of [
       "workbuddy",
       "workbuddy_ai",
@@ -70,6 +70,28 @@ describe("getEffectiveClaimStatus", () => {
         latestQuota: { claimStatus: "available", buckets: [], fetchedAt: NOW_ISO },
       });
       expect(getEffectiveClaimStatus(acc)).toBe("claimed");
+    }
+  });
+
+  it("每日重置型工具超过 2 分钟宽限窗后仍返回 available 时以服务端真实状态为准", () => {
+    const claimedMs = Date.parse(NOW_ISO);
+    const freshFetchedIso = new Date(claimedMs + 5 * 60_000).toISOString();
+    for (const toolId of [
+      "minimax_code_cn",
+      "workbuddy",
+      "lobsterai",
+      "doubaowork",
+    ] as const) {
+      const acc = makeAcc({
+        toolId,
+        lastClaimedAt: NOW_ISO,
+        latestQuota: {
+          claimStatus: "available",
+          buckets: [],
+          fetchedAt: freshFetchedIso,
+        },
+      });
+      expect(getEffectiveClaimStatus(acc)).toBe("available");
     }
   });
 

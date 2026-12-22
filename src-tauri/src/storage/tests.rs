@@ -649,11 +649,11 @@ fn cross_day_claim_status_resets_stale_snapshot_and_keeps_same_cst_day() {
         ),
         ClaimStatus::Claimed
     );
-    // 每日重置型工具：今日已领 + 服务端缓存仍返回 Available → 权威口径 Claimed
+    // 每日重置型工具：宽限窗内（60s）今日已领 + 服务端缓存仍返回 Available → 兜底 Claimed
     assert_eq!(
         normalize_daily_claim_status_on_date(
             ClaimStatus::Available,
-            "2026-11-18T02:00:00Z",
+            "2026-11-18T01:01:00Z",
             Some("2026-11-18T01:00:00Z"),
             today_cst,
             "workbuddy"
@@ -663,7 +663,7 @@ fn cross_day_claim_status_resets_stale_snapshot_and_keeps_same_cst_day() {
     assert_eq!(
         normalize_daily_claim_status_on_date(
             ClaimStatus::Available,
-            "2026-11-18T02:00:00Z",
+            "2026-11-18T01:01:00Z",
             Some("2026-11-18T01:00:00Z"),
             today_cst,
             "minimax_code_cn"
@@ -683,7 +683,7 @@ fn cross_day_claim_status_resets_stale_snapshot_and_keeps_same_cst_day() {
     assert_eq!(
         normalize_daily_claim_status_on_date(
             ClaimStatus::Available,
-            "2026-11-18T02:00:00Z",
+            "2026-11-18T01:01:00Z",
             Some("2026-11-18T01:00:00Z"),
             today_cst,
             "lobsterai"
@@ -703,7 +703,7 @@ fn cross_day_claim_status_resets_stale_snapshot_and_keeps_same_cst_day() {
     assert_eq!(
         normalize_daily_claim_status_on_date(
             ClaimStatus::Available,
-            "2026-11-18T02:00:00Z",
+            "2026-11-18T01:01:00Z",
             Some("2026-11-18T01:00:00Z"),
             today_cst,
             "doubaowork"
@@ -720,6 +720,20 @@ fn cross_day_claim_status_resets_stale_snapshot_and_keeps_same_cst_day() {
         ),
         ClaimStatus::Claimed
     );
+    // 超过 120s 宽限窗后，服务端仍明确返回 Available → 以服务端真实状态为准
+    for tool_id in ["minimax_code_cn", "workbuddy", "lobsterai", "doubaowork"] {
+        assert_eq!(
+            normalize_daily_claim_status_on_date(
+                ClaimStatus::Available,
+                "2026-11-18T02:00:00Z",
+                Some("2026-11-18T01:00:00Z"),
+                today_cst,
+                tool_id
+            ),
+            ClaimStatus::Available,
+            "stale local last_claimed_at must not mask fresh Available for {tool_id}"
+        );
+    }
     // Qoder 活动按周期：今日已领不覆盖新出现的 Available 活动
     assert_eq!(
         normalize_daily_claim_status_on_date(

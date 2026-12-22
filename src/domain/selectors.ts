@@ -20,12 +20,26 @@ export type ClaimActionState =
   | "all_claimed"
   | "no_eligible";
 
+const CLAIM_CACHE_GRACE_MS = 120_000;
+
+function isFreshPostClaimSnapshot(
+  fetchedAt?: string,
+  lastClaimedAt?: string
+): boolean {
+  if (!fetchedAt || !lastClaimedAt) return false;
+  const fetchedMs = Date.parse(fetchedAt);
+  const claimedMs = Date.parse(lastClaimedAt);
+  if (Number.isNaN(fetchedMs) || Number.isNaN(claimedMs)) return false;
+  return fetchedMs - claimedMs > CLAIM_CACHE_GRACE_MS;
+}
+
 export function getEffectiveClaimStatus(acc: AccountSummary): ClaimStatus {
   const raw = acc.latestQuota?.claimStatus;
   if (raw === "unsupported") return "unsupported";
 
-  // 与后端 normalize_daily_claim_status 同口径：仅每日重置型工具
-  // 以 lastClaimedAt 今日为权威；Qoder 活动按周期，不做自然日覆盖
+  // 与后端 normalize_daily_claim_status 同口径：每日重置型工具在刚领完的短宽限窗内
+  // 以 lastClaimedAt 兜底屏蔽服务端缓存延迟；超过宽限窗后若服务端仍明确返回 available，
+  // 以服务端真实状态为准；Qoder 活动按周期，不做自然日覆盖。
   const dailyResetTool =
     acc.toolId === "trae_cn" ||
     acc.toolId === "trae" ||
@@ -36,6 +50,14 @@ export function getEffectiveClaimStatus(acc: AccountSummary): ClaimStatus {
     acc.toolId === "doubaowork" ||
     acc.toolId === "codearts";
   if (dailyResetTool && acc.lastClaimedAt && isSameCstDay(acc.lastClaimedAt)) {
+    if (
+      raw === "available" &&
+      acc.latestQuota &&
+      isSameCstDay(acc.latestQuota.fetchedAt) &&
+      isFreshPostClaimSnapshot(acc.latestQuota.fetchedAt, acc.lastClaimedAt)
+    ) {
+      return "available";
+    }
     return "claimed";
   }
 

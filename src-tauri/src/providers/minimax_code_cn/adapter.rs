@@ -4,6 +4,7 @@ use base64::{
     Engine as _,
 };
 use chrono::{Local, TimeZone, Utc};
+use md5::{Digest as Md5Digest, Md5};
 use rand::RngCore;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
 use serde_json::Value;
@@ -23,6 +24,8 @@ use crate::domain::{
 use crate::platform::PlatformHost;
 
 const AGENT_ORIGIN: &str = "https://agent.minimax.cn";
+const CODE_ORIGIN: &str = "https://code.minimax.cn";
+const MINIMAX_SIG_SALT: &str = "I*7Cf%WZ#S&%1RlZJ&C2";
 const CREDIT_DETAILS_PATH: &str = "/minimax-cloud/api/v1/credit/details";
 const SIGNIN_STATUS_PATH: &str = "/minimax-cloud/api/v1/signin/status";
 const SIGNIN_CLAIM_PATH: &str = "/minimax-cloud/api/v1/signin/claim";
@@ -69,6 +72,76 @@ fn ms_to_rfc3339(ms: i64) -> Option<String> {
 
 fn tz_offset_seconds() -> i64 {
     Local::now().offset().local_minus_utc() as i64
+}
+
+fn encode_uri_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        let unescaped = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
+        if unescaped {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn md5_hex(input: &str) -> String {
+    let mut hasher = Md5::new();
+    Md5Digest::update(&mut hasher, input.as_bytes());
+    hex::encode(Md5Digest::finalize(hasher))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SignedCloudRequest {
+    url: String,
+    x_timestamp: String,
+    x_signature: String,
+    yy: String,
+}
+
+fn build_signed_cloud_request_at(
+    origin: &str,
+    path: &str,
+    method: &str,
+    body_str: &str,
+    now_ms: i64,
+    tz_offset: i64,
+) -> SignedCloudRequest {
+    let query = format!(
+        "device_platform=web&biz_id=3&app_id=3001&version_code=22201&unix={now_ms}&timezone_offset={tz_offset}&is_desktop=1&sys_language=zh&lang=zh&client=desktop"
+    );
+    let path_with_query = format!("{path}?{query}");
+    let url = format!("{origin}{path_with_query}");
+    let ts_sec = now_ms / 1000;
+    let sig_body = if method.eq_ignore_ascii_case("POST") {
+        body_str
+    } else {
+        ""
+    };
+    let x_signature = md5_hex(&format!("{ts_sec}{MINIMAX_SIG_SALT}{sig_body}"));
+    let yy_body = if method.eq_ignore_ascii_case("POST") && !body_str.is_empty() {
+        body_str
+    } else {
+        "{}"
+    };
+    let yy = md5_hex(&format!(
+        "{}_{}{}ooui",
+        encode_uri_component(&path_with_query),
+        yy_body,
+        md5_hex(&now_ms.to_string())
+    ));
+    SignedCloudRequest {
+        url,
+        x_timestamp: ts_sec.to_string(),
+        x_signature,
+        yy,
+    }
 }
 
 fn non_empty_str(v: &Value) -> Option<String> {
@@ -326,17 +399,20 @@ impl MiniMaxAdapter {
         })
     }
 
-    async fn authed_get(
+    async fn authed_cloud_get(
         &self,
         token: &str,
-        url: &str,
+        signed: &SignedCloudRequest,
         context: &str,
     ) -> Result<Value, AdapterError> {
         let resp = self
             .http
-            .get(url)
+            .get(&signed.url)
             .header(ACCEPT, "application/json")
             .header(USER_AGENT, USER_AGENT_VALUE)
+            .header("x-timestamp", &signed.x_timestamp)
+            .header("x-signature", &signed.x_signature)
+            .header("yy", &signed.yy)
             .bearer_auth(token)
             .send()
             .await
@@ -358,31 +434,52 @@ impl MiniMaxAdapter {
     }
 
     async fn fetch_credit_details(&self, token: &str) -> Result<Value, AdapterError> {
-        let url = format!("{AGENT_ORIGIN}{CREDIT_DETAILS_PATH}");
-        self.authed_get(token, &url, "查询 MiniMax 积分").await
+        let signed = build_signed_cloud_request_at(
+            CODE_ORIGIN,
+            CREDIT_DETAILS_PATH,
+            "GET",
+            "",
+            Utc::now().timestamp_millis(),
+            tz_offset_seconds(),
+        );
+        self.authed_cloud_get(token, &signed, "查询 MiniMax 积分")
+            .await
     }
 
     async fn fetch_signin_status(&self, token: &str) -> Result<Value, AdapterError> {
-        let url = format!(
-            "{AGENT_ORIGIN}{SIGNIN_STATUS_PATH}?timezone_offset={}",
-            tz_offset_seconds()
+        let signed = build_signed_cloud_request_at(
+            CODE_ORIGIN,
+            SIGNIN_STATUS_PATH,
+            "GET",
+            "",
+            Utc::now().timestamp_millis(),
+            tz_offset_seconds(),
         );
-        self.authed_get(token, &url, "查询 MiniMax 签到状态").await
+        self.authed_cloud_get(token, &signed, "查询 MiniMax 签到状态")
+            .await
     }
 
     async fn post_signin_claim(&self, token: &str) -> Result<Value, AdapterError> {
-        let url = format!(
-            "{AGENT_ORIGIN}{SIGNIN_CLAIM_PATH}?timezone_offset={}",
-            tz_offset_seconds()
+        let body_str = "{}";
+        let signed = build_signed_cloud_request_at(
+            CODE_ORIGIN,
+            SIGNIN_CLAIM_PATH,
+            "POST",
+            body_str,
+            Utc::now().timestamp_millis(),
+            tz_offset_seconds(),
         );
         let resp = self
             .http
-            .post(url)
+            .post(&signed.url)
             .header(ACCEPT, "application/json")
             .header(CONTENT_TYPE, "application/json")
             .header(USER_AGENT, USER_AGENT_VALUE)
+            .header("x-timestamp", &signed.x_timestamp)
+            .header("x-signature", &signed.x_signature)
+            .header("yy", &signed.yy)
             .bearer_auth(token)
-            .json(&serde_json::json!({}))
+            .body(body_str)
             .send()
             .await
             .map_err(|e| AdapterError::Unified {
@@ -835,6 +932,40 @@ impl MiniMaxAdapter {
             buckets,
             fetched_at: Utc::now().to_rfc3339(),
         }
+    }
+
+    /// 领后真实性 Fail-Closed 校验：
+    /// 若服务端复查仍返回 `Available` 且可用积分没有明显增长，
+    /// 说明服务端并未真正入账（例如缺签名/风控静默假成功），必须报错，
+    /// 防止调用方写入 `last_claimed_at` 与成功日志。
+    fn verify_post_claim_confirmation(
+        inspected: Option<&QuotaSnapshot>,
+        precheck: Option<&QuotaSnapshot>,
+    ) -> Result<(), AdapterError> {
+        let credits_remaining = |snap: Option<&QuotaSnapshot>| -> Option<f64> {
+            snap.and_then(|s| {
+                s.buckets
+                    .iter()
+                    .find(|b| b.key == "credits")
+                    .or_else(|| s.buckets.first())
+                    .map(|b| b.remaining)
+            })
+        };
+        if let Some(post) = inspected {
+            if post.claim_status == ClaimStatus::Available {
+                let gained = match (credits_remaining(precheck), credits_remaining(Some(post))) {
+                    (Some(pre_rem), Some(post_rem)) => post_rem > pre_rem + 0.01,
+                    _ => false,
+                };
+                if !gained {
+                    return Err(AdapterError::Unified {
+                        code: UnifiedErrorCode::NetworkError,
+                        message: "ERR_MINIMAX_CLAIM_MISSING_CONFIRMATION".into(),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// 转发到共享实现（见 `adapter::common::merge_post_claim_quota`）。
@@ -1514,8 +1645,10 @@ impl ToolAdapter for MiniMaxAdapter {
             });
         }
 
+        let post_inspect = self.inspect_quota(cred).await.ok();
+        Self::verify_post_claim_confirmation(post_inspect.as_ref(), precheck)?;
         let refreshed = Self::merge_post_claim_quota(
-            self.inspect_quota(cred).await.ok(),
+            post_inspect,
             precheck,
             confirmed_claimed || already_claimed,
         );
@@ -2065,5 +2198,105 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn signed_cloud_request_matches_minimax_desktop_protocol() {
+        assert_eq!(
+            encode_uri_component("/a?b=1&c=2~!'()*"),
+            "%2Fa%3Fb%3D1%26c%3D2~!'()*"
+        );
+        let now_ms = 1_766_397_600_123_i64;
+        let tz_offset = 28_800_i64;
+        let path = "/minimax-cloud/api/v1/signin/claim";
+        let signed =
+            build_signed_cloud_request_at(CODE_ORIGIN, path, "POST", "{}", now_ms, tz_offset);
+        let expected_query = format!(
+            "device_platform=web&biz_id=3&app_id=3001&version_code=22201&unix={now_ms}&timezone_offset={tz_offset}&is_desktop=1&sys_language=zh&lang=zh&client=desktop"
+        );
+        let expected_path_with_query = format!("{path}?{expected_query}");
+        let ts_sec = now_ms / 1000;
+        assert_eq!(
+            signed.url,
+            format!("{CODE_ORIGIN}{expected_path_with_query}")
+        );
+        assert_eq!(signed.x_timestamp, ts_sec.to_string());
+        assert_eq!(
+            signed.x_signature,
+            md5_hex(&format!("{ts_sec}{MINIMAX_SIG_SALT}{{}}"))
+        );
+        assert_eq!(
+            signed.yy,
+            md5_hex(&format!(
+                "{}_{}{}ooui",
+                encode_uri_component(&expected_path_with_query),
+                "{}",
+                md5_hex(&now_ms.to_string())
+            ))
+        );
+
+        let get_signed = build_signed_cloud_request_at(
+            CODE_ORIGIN,
+            CREDIT_DETAILS_PATH,
+            "GET",
+            "",
+            now_ms,
+            tz_offset,
+        );
+        assert_eq!(
+            get_signed.x_signature,
+            md5_hex(&format!("{ts_sec}{MINIMAX_SIG_SALT}"))
+        );
+        assert!(get_signed.url.starts_with(CODE_ORIGIN));
+    }
+
+    #[test]
+    fn verify_post_claim_confirmation_rejects_still_available_without_credit_gain() {
+        let make_snap = |claim_status: ClaimStatus, remaining: f64| QuotaSnapshot {
+            plan_name: None,
+            claim_status,
+            buckets: vec![QuotaBucket {
+                key: "credits".into(),
+                label: "可用积分".into(),
+                used: 0.0,
+                total: 1000.0,
+                remaining,
+                unit: "积分".into(),
+                reset_at: None,
+                has_total: true,
+            }],
+            fetched_at: "2026-12-22T10:00:00Z".into(),
+        };
+
+        let pre = make_snap(ClaimStatus::Available, 400.0);
+        let still_available_same = make_snap(ClaimStatus::Available, 400.0);
+        assert!(MiniMaxAdapter::verify_post_claim_confirmation(
+            Some(&still_available_same),
+            Some(&pre)
+        )
+        .is_err());
+
+        let still_available_no_pre = make_snap(ClaimStatus::Available, 400.0);
+        assert!(MiniMaxAdapter::verify_post_claim_confirmation(
+            Some(&still_available_no_pre),
+            None
+        )
+        .is_err());
+
+        let still_available_gained = make_snap(ClaimStatus::Available, 800.0);
+        assert!(MiniMaxAdapter::verify_post_claim_confirmation(
+            Some(&still_available_gained),
+            Some(&pre)
+        )
+        .is_ok());
+
+        let confirmed_claimed = make_snap(ClaimStatus::Claimed, 800.0);
+        assert!(MiniMaxAdapter::verify_post_claim_confirmation(
+            Some(&confirmed_claimed),
+            Some(&pre)
+        )
+        .is_ok());
+
+        assert!(MiniMaxAdapter::verify_post_claim_confirmation(None, Some(&pre)).is_ok());
     }
 }

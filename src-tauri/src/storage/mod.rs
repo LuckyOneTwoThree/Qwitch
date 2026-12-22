@@ -2510,6 +2510,21 @@ pub fn normalize_daily_claim_status(
     )
 }
 
+const CLAIM_CACHE_GRACE_SECS: i64 = 120;
+
+fn is_fresh_post_claim_snapshot(fetched_at: &str, last_claimed_at: Option<&str>) -> bool {
+    let Some(claimed_raw) = last_claimed_at else {
+        return false;
+    };
+    let (Ok(fetched_dt), Ok(claimed_dt)) = (
+        chrono::DateTime::parse_from_rfc3339(fetched_at),
+        chrono::DateTime::parse_from_rfc3339(claimed_raw),
+    ) else {
+        return false;
+    };
+    fetched_dt.signed_duration_since(claimed_dt).num_seconds() > CLAIM_CACHE_GRACE_SECS
+}
+
 fn normalize_daily_claim_status_on_date(
     raw_status: ClaimStatus,
     fetched_at: &str,
@@ -2517,8 +2532,10 @@ fn normalize_daily_claim_status_on_date(
     today_cst: NaiveDate,
     tool_id: &str,
 ) -> ClaimStatus {
-    // 每日重置型工具（Trae/WorkBuddy/MiniMax/LobsterAI/豆包工作）以 last_claimed_at 为权威；
-    // Qoder 活动按周期而非自然日，不适用"今日已领即 Claimed"覆盖
+    // 每日重置型工具（Trae/WorkBuddy/MiniMax/LobsterAI/豆包工作）在刚领完的短宽限窗内
+    // 以 last_claimed_at 兜底屏蔽服务端缓存延迟；超过宽限窗后若服务端仍明确返回 Available，
+    // 以服务端真实状态为准，防止假成功或未入账被永久掩盖为「今日已领」。
+    // Qoder 活动按周期而非自然日，不适用"今日已领即 Claimed"覆盖。
     let daily_reset_tool = matches!(
         tool_id,
         "trae"
@@ -2550,7 +2567,10 @@ fn normalize_daily_claim_status_on_date(
             }
         }
         ClaimStatus::Available => {
-            if daily_reset_tool && claimed_today {
+            if daily_reset_tool
+                && claimed_today
+                && !is_fresh_post_claim_snapshot(fetched_at, last_claimed_at)
+            {
                 ClaimStatus::Claimed
             } else if is_same_cst_day(fetched_at, today_cst) {
                 ClaimStatus::Available

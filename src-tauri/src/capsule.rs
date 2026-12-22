@@ -948,9 +948,13 @@ pub fn apply_capsule_pinned(app: &AppHandle, pinned: bool) {
         let side = nearest_dock_side(cur_x, cur_w, &area);
         set_dock_side_flag(app, side);
         #[cfg(target_os = "macos")]
-        if let Some(state) = app.try_state::<AppState>() {
-            let gen = state.capsule_close_gen.load(Ordering::SeqCst);
-            start_macos_outside_click_watcher(app, gen);
+        {
+            // 取消固定瞬间给 200ms 抑制窗，避免点完图钉移开鼠标立刻被新启动的外部点击监听误收起。
+            suppress_capsule_blur_and_save(app, 200);
+            if let Some(state) = app.try_state::<AppState>() {
+                let gen = state.capsule_close_gen.load(Ordering::SeqCst);
+                start_macos_outside_click_watcher(app, gen);
+            }
         }
     }
 }
@@ -1332,8 +1336,8 @@ fn fit_drawer_height(app: &AppHandle, height_logical: f64) {
             let old_top = frame.origin.y + frame.size.height;
             frame.size.width = EXPANDED_W;
             frame.size.height = target_h;
-            if let (Some((tx, ty)), Some(ph)) = (target_pos, ref_h_pt) {
-                frame.origin.x = tx as f64 / scale;
+            // 仅调整高度与垂直坐标，绝不覆写 origin.x，避免打断或偏移正在进行的水平滑入动画。
+            if let (Some((_, ty)), Some(ph)) = (target_pos, ref_h_pt) {
                 frame.origin.y = ph - (ty as f64 / scale) - target_h;
             } else {
                 frame.origin.y = old_top - target_h;

@@ -220,6 +220,7 @@ export function CapsuleWindow({
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const bodyContentRef = useRef<HTMLDivElement | null>(null);
   const lastSentHeightRef = useRef<number>(0);
+  const openAnimReadyRef = useRef<boolean>(false);
   const isTauri =
     !previewMode && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -833,7 +834,7 @@ export function CapsuleWindow({
     if (!start) return;
     const dx = Math.abs(e.screenX - start.x);
     const dy = Math.abs(e.screenY - start.y);
-    if (dx > 4 || dy > 4) {
+    if (dx > 8 || dy > 8) {
       headerDragStartRef.current = null;
       if (isTauri) {
         void import("@tauri-apps/api/window")
@@ -860,7 +861,7 @@ export function CapsuleWindow({
     if (!start) return;
     const dx = Math.abs(e.screenX - start.x);
     const dy = Math.abs(e.screenY - start.y);
-    if (dx > 4 || dy > 4) {
+    if (dx > 8 || dy > 8) {
       // startDragging() 会接管并吞掉后续 pointerup，必须立即清空拖拽标记；
       // 悬浮握柄态保持到 capsule://mode 吸附事件返回再恢复耳片形态。
       dragStartRef.current = null;
@@ -951,6 +952,35 @@ export function CapsuleWindow({
     bodyScrollRef.current?.scrollTo?.({ top: 0 });
   }, [effectiveFocus]);
 
+  // macOS 原生滑入动画（240ms）期间暂缓首次贴合高度，避免中途 setFrame 打断动画；打开完成后即时贴合。
+  useEffect(() => {
+    if (!isDrawerVisible) {
+      openAnimReadyRef.current = false;
+      return;
+    }
+    if (!useNativeDrawerAnim || !isTauri) {
+      openAnimReadyRef.current = true;
+      return;
+    }
+    openAnimReadyRef.current = false;
+    const timer = window.setTimeout(() => {
+      openAnimReadyRef.current = true;
+      const surfaceEl = surfaceRef.current;
+      const bodyEl = bodyScrollRef.current;
+      const bodyContentEl = bodyContentRef.current;
+      if (isClosingRef.current || !surfaceEl || !bodyEl || !bodyContentEl) return;
+      const chromeH = Math.max(0, surfaceEl.offsetHeight - bodyEl.clientHeight);
+      const naturalCardH = chromeH + bodyContentEl.offsetHeight + 10;
+      const targetH = Math.max(120, Math.min(520, Math.ceil(naturalCardH) + 12));
+      if (Math.abs(targetH - lastSentHeightRef.current) < 2) return;
+      lastSentHeightRef.current = targetH;
+      void capsuleSetMode("expanded", targetH).catch(() => {});
+    }, 260);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [isDrawerVisible, isTauri, useNativeDrawerAnim]);
+
   // 展开态实时按内容自然高度贴合抽屉窗口（锁住顶部、仅伸缩下边），避免卡片下方透明窗口遮挡桌面或拦截右键。
   useEffect(() => {
     if (!isDrawerVisible) {
@@ -960,7 +990,7 @@ export function CapsuleWindow({
     if (windowRole !== "drawer" || !isTauri) return;
 
     const syncHeight = () => {
-      if (isClosingRef.current) return;
+      if (isClosingRef.current || !openAnimReadyRef.current) return;
       const surfaceEl = surfaceRef.current;
       const bodyEl = bodyScrollRef.current;
       const bodyContentEl = bodyContentRef.current;
@@ -1294,7 +1324,7 @@ export function CapsuleWindow({
               onClick={() => void handleTogglePin()}
               className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
                 pinned
-                  ? "bg-brand-500/15 text-brand-600 dark:text-brand-300"
+                  ? "border border-brand-400/50 bg-brand-500/15 text-brand-600 dark:border-brand-500/40 dark:text-brand-300"
                   : "text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
               }`}
             >

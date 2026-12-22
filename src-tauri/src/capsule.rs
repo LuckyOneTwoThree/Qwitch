@@ -354,8 +354,29 @@ fn show_capsule_window_nonactivating(win: &WebviewWindow) {
     let _ = win.show();
 }
 
-/// macOS 非激活面板不会触发 `Focused(false)`；仅在「展开且未固定」期间启动 35ms 轻量轮询，
-/// 检测到窗口外部鼠标按下上升沿时自动收起，收起态或固定态立即退出（零常驻开销）。
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventSourceCounterForEventType(state_id: i32, event_type: u32) -> u32;
+}
+
+#[cfg(target_os = "macos")]
+fn macos_global_mouse_down_counts() -> (u32, u32) {
+    const COMBINED_SESSION_STATE: i32 = 0;
+    const LEFT_MOUSE_DOWN: u32 = 1;
+    const RIGHT_MOUSE_DOWN: u32 = 3;
+    // SAFETY: CoreGraphics thread-safe read-only query of global session event counters.
+    unsafe {
+        (
+            CGEventSourceCounterForEventType(COMBINED_SESSION_STATE, LEFT_MOUSE_DOWN),
+            CGEventSourceCounterForEventType(COMBINED_SESSION_STATE, RIGHT_MOUSE_DOWN),
+        )
+    }
+}
+
+/// macOS 非激活面板不会触发 `Focused(false)`；仅在「展开且未固定」期间使用 CoreGraphics
+/// 单调事件计数器每 30ms 检查一次全局左/右键计数（无需辅助功能权限，触控板轻点也不漏检），
+/// 检测到窗口外部按下时自动收起，收起态或固定态立即退出（零常驻开销）。
 #[cfg(target_os = "macos")]
 fn start_macos_outside_click_watcher(app: &AppHandle, gen: u64) {
     use objc2::msg_send;
@@ -373,30 +394,25 @@ fn start_macos_outside_click_watcher(app: &AppHandle, gen: u64) {
     let app_bg = app.clone();
 
     tauri::async_runtime::spawn(async move {
-        let mut was_pressed = false;
+        let (mut last_left, mut last_right) = macos_global_mouse_down_counts();
         loop {
-            tokio::time::sleep(Duration::from_millis(35)).await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
             if close_gen_ref.load(Ordering::SeqCst) != gen
                 || mode_ref.load(Ordering::SeqCst) != MODE_EXPANDED
                 || pinned_ref.load(Ordering::SeqCst)
             {
                 break;
             }
-            // SAFETY: `[NSEvent pressedMouseButtons]` is a thread-safe class query returning NSUInteger.
-            let pressed = unsafe {
-                let Some(ev_cls) = AnyClass::get(c"NSEvent") else {
-                    break;
-                };
-                let buttons: usize = msg_send![ev_cls, pressedMouseButtons];
-                (buttons & 0b11) != 0
-            };
+            let (cur_left, cur_right) = macos_global_mouse_down_counts();
             if now_ms() < suppress_ref.load(Ordering::SeqCst) {
-                was_pressed = pressed;
+                last_left = cur_left;
+                last_right = cur_right;
                 continue;
             }
-            let rising_edge = !was_pressed && pressed;
-            was_pressed = pressed;
-            if !rising_edge {
+            let clicked = cur_left != last_left || cur_right != last_right;
+            last_left = cur_left;
+            last_right = cur_right;
+            if !clicked {
                 continue;
             }
             let app_c = app_bg.clone();
@@ -1233,7 +1249,7 @@ fn fit_drawer_height(app: &AppHandle, height_logical: f64) {
         return;
     }
 
-    suppress_capsule_blur_and_save(app, RESIZE_SUPPRESS_MS);
+    suppress_capsule_blur_and_save(app, 120);
     let (cur_x, cur_y) = drawer
         .outer_position()
         .map(|p| (p.x as f64, p.y as f64))

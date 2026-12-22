@@ -287,42 +287,69 @@ fn macos_capsule_panel_class() -> Option<&'static objc2::runtime::AnyClass> {
 }
 
 #[cfg(target_os = "macos")]
+fn apply_macos_capsule_behavior_now(win: &WebviewWindow) {
+    use objc2::ffi::{object_getClass, object_setClass};
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::{
+        NSFloatingWindowLevel, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
+    };
+
+    let Ok(ptr) = win.ns_window() else {
+        return;
+    };
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: Caller runs on the main thread for a live WebviewWindow.
+    // Switching to our NSPanel subclass (same instance size as NSWindow) and setting
+    // AppKit's panel flags + NonactivatingPanel style mask keeps clicks from activating
+    // the main desktop window.
+    unsafe {
+        let obj = ptr as *mut AnyObject;
+        if let Some(panel_cls) = macos_capsule_panel_class() {
+            let cur_cls = object_getClass(obj);
+            if !std::ptr::eq(cur_cls, panel_cls) {
+                let _ = object_setClass(obj, panel_cls);
+            }
+            let _: () = msg_send![obj, setFloatingPanel: true];
+            let _: () = msg_send![obj, setBecomesKeyOnlyIfNeeded: true];
+            let _: () = msg_send![obj, setWorksWhenModal: true];
+        }
+        let ns_win: &NSWindow = &*(ptr as *const NSWindow);
+        ns_win.setStyleMask(ns_win.styleMask() | NSWindowStyleMask::NonactivatingPanel);
+        ns_win.setLevel(NSFloatingWindowLevel);
+        ns_win.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        ns_win.setHidesOnDeactivate(false);
+        ns_win.setAcceptsMouseMovedEvents(true);
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub fn apply_macos_capsule_behavior(win: &WebviewWindow) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyClass;
+
+    // SAFETY: `[NSThread isMainThread]` is a thread-safe class query returning BOOL.
+    let is_main = unsafe {
+        AnyClass::get(c"NSThread")
+            .map(|cls| {
+                let res: bool = msg_send![cls, isMainThread];
+                res
+            })
+            .unwrap_or(false)
+    };
+    if is_main {
+        apply_macos_capsule_behavior_now(win);
+        return;
+    }
     let win_c = win.clone();
     let _ = win.run_on_main_thread(move || {
-        use objc2::ffi::{object_getClass, object_setClass};
-        use objc2::runtime::AnyObject;
-        use objc2_app_kit::{
-            NSFloatingWindowLevel, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
-        };
-
-        let Ok(ptr) = win_c.ns_window() else {
-            return;
-        };
-        if ptr.is_null() {
-            return;
-        }
-        // SAFETY: Tauri returns a valid NSWindow* on the main thread for a live WebviewWindow.
-        // Switching to our NSPanel subclass (same instance size as NSWindow) enables AppKit's
-        // NonactivatingPanel behavior so clicking the capsule/drawer never activates the main app.
-        unsafe {
-            if let Some(panel_cls) = macos_capsule_panel_class() {
-                let obj = ptr as *mut AnyObject;
-                let cur_cls = object_getClass(obj);
-                if !std::ptr::eq(cur_cls, panel_cls) {
-                    let _ = object_setClass(obj, panel_cls);
-                }
-            }
-            let ns_win: &NSWindow = &*(ptr as *const NSWindow);
-            ns_win.setStyleMask(ns_win.styleMask() | NSWindowStyleMask::NonactivatingPanel);
-            ns_win.setLevel(NSFloatingWindowLevel);
-            ns_win.setCollectionBehavior(
-                NSWindowCollectionBehavior::CanJoinAllSpaces
-                    | NSWindowCollectionBehavior::FullScreenAuxiliary,
-            );
-            ns_win.setHidesOnDeactivate(false);
-            ns_win.setAcceptsMouseMovedEvents(true);
-        }
+        apply_macos_capsule_behavior_now(&win_c);
     });
 }
 

@@ -201,6 +201,7 @@ export function CapsuleWindow({
   const dockSideRef = useRef<"left" | "right">(resolvedInitialSide);
   const onModeChangeRef = useRef(onModeChange);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const headerDragStartRef = useRef<{ x: number; y: number } | null>(null);
   const dragResetTimerRef = useRef<number | null>(null);
   const contextRetryCountRef = useRef(0);
   const contextRetryTimerRef = useRef<number | null>(null);
@@ -824,9 +825,30 @@ export function CapsuleWindow({
 
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isTauri || (e.target as HTMLElement).closest("button, a, select, input")) return;
-    void import("@tauri-apps/api/window")
-      .then(({ getCurrentWindow }) => getCurrentWindow().startDragging())
-      .catch(() => {});
+    headerDragStartRef.current = { x: e.screenX, y: e.screenY };
+  };
+
+  const handleHeaderPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = headerDragStartRef.current;
+    if (!start) return;
+    const dx = Math.abs(e.screenX - start.x);
+    const dy = Math.abs(e.screenY - start.y);
+    if (dx > 4 || dy > 4) {
+      headerDragStartRef.current = null;
+      if (isTauri) {
+        void import("@tauri-apps/api/window")
+          .then(({ getCurrentWindow }) => getCurrentWindow().startDragging())
+          .catch(() => {});
+      }
+    }
+  };
+
+  const handleHeaderPointerUp = () => {
+    headerDragStartRef.current = null;
+  };
+
+  const handleHeaderPointerCancel = () => {
+    headerDragStartRef.current = null;
   };
 
   const handleEdgePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1202,6 +1224,9 @@ export function CapsuleWindow({
         {/* Zone 1: Header (Gateway Status + Window Actions, draggable) */}
         <div
           onPointerDown={handleHeaderPointerDown}
+          onPointerMove={handleHeaderPointerMove}
+          onPointerUp={handleHeaderPointerUp}
+          onPointerCancel={handleHeaderPointerCancel}
           style={{ backgroundColor: "var(--surface-sidebar)" }}
           className="flex shrink-0 cursor-grab select-none items-center justify-between gap-2 border-b border-zinc-200/70 px-3 py-2 active:cursor-grabbing dark:border-white/[0.08]"
         >

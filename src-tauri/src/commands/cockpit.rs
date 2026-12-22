@@ -245,7 +245,10 @@ pub async fn capsule_set_pinned(
     .await
     .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))??;
 
-    crate::capsule::apply_capsule_pinned(&app, pinned);
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        crate::capsule::apply_capsule_pinned(&app_c, pinned);
+    });
     let _ = app.emit("qwitch://settings-updated", &updated);
     Ok(updated)
 }

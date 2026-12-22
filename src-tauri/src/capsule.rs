@@ -225,9 +225,73 @@ pub fn point_in_rect(px: f64, py: f64, rx: f64, ry: f64, rw: f64, rh: f64) -> bo
 }
 
 #[cfg(target_os = "macos")]
+fn macos_capsule_panel_class() -> Option<&'static objc2::runtime::AnyClass> {
+    use objc2::ffi::{class_getInstanceSize, objc_getClass};
+    use objc2::runtime::{AnyClass, Bool, ClassBuilder};
+    use objc2::sel;
+    use std::sync::OnceLock;
+
+    static PANEL_CLS: OnceLock<Option<&'static AnyClass>> = OnceLock::new();
+    *PANEL_CLS.get_or_init(|| {
+        extern "C" fn returns_no(
+            _this: *mut objc2::runtime::AnyObject,
+            _sel: objc2::runtime::Sel,
+        ) -> Bool {
+            Bool::NO
+        }
+        extern "C" fn returns_yes(
+            _this: *mut objc2::runtime::AnyObject,
+            _sel: objc2::runtime::Sel,
+        ) -> Bool {
+            Bool::YES
+        }
+        // SAFETY: Querying AppKit classes and verifying matching instance sizes before
+        // registering an NSPanel subclass with fixed Objective-C method signatures.
+        unsafe {
+            if let Some(existing) = AnyClass::get(c"QwitchCapsulePanel") {
+                return Some(existing);
+            }
+            let nspanel_ptr = objc_getClass(c"NSPanel".as_ptr());
+            let nswindow_ptr = objc_getClass(c"NSWindow".as_ptr());
+            if nspanel_ptr.is_null() || nswindow_ptr.is_null() {
+                return None;
+            }
+            if class_getInstanceSize(nspanel_ptr) != class_getInstanceSize(nswindow_ptr) {
+                return None;
+            }
+            let superclass = &*nspanel_ptr;
+            let mut builder = ClassBuilder::new(c"QwitchCapsulePanel", superclass)?;
+            builder.add_method(
+                sel!(canBecomeKeyWindow),
+                returns_no
+                    as extern "C" fn(*mut objc2::runtime::AnyObject, objc2::runtime::Sel) -> Bool,
+            );
+            builder.add_method(
+                sel!(canBecomeMainWindow),
+                returns_no
+                    as extern "C" fn(*mut objc2::runtime::AnyObject, objc2::runtime::Sel) -> Bool,
+            );
+            builder.add_method(
+                sel!(becomesKeyOnlyIfNeeded),
+                returns_yes
+                    as extern "C" fn(*mut objc2::runtime::AnyObject, objc2::runtime::Sel) -> Bool,
+            );
+            builder.add_method(
+                sel!(worksWhenModal),
+                returns_yes
+                    as extern "C" fn(*mut objc2::runtime::AnyObject, objc2::runtime::Sel) -> Bool,
+            );
+            Some(builder.register())
+        }
+    })
+}
+
+#[cfg(target_os = "macos")]
 pub fn apply_macos_capsule_behavior(win: &WebviewWindow) {
     let win_c = win.clone();
     let _ = win.run_on_main_thread(move || {
+        use objc2::ffi::{object_getClass, object_setClass};
+        use objc2::runtime::AnyObject;
         use objc2_app_kit::{
             NSFloatingWindowLevel, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
         };
@@ -239,7 +303,16 @@ pub fn apply_macos_capsule_behavior(win: &WebviewWindow) {
             return;
         }
         // SAFETY: Tauri returns a valid NSWindow* on the main thread for a live WebviewWindow.
+        // Switching to our NSPanel subclass (same instance size as NSWindow) enables AppKit's
+        // NonactivatingPanel behavior so clicking the capsule/drawer never activates the main app.
         unsafe {
+            if let Some(panel_cls) = macos_capsule_panel_class() {
+                let obj = ptr as *mut AnyObject;
+                let cur_cls = object_getClass(obj);
+                if !std::ptr::eq(cur_cls, panel_cls) {
+                    let _ = object_setClass(obj, panel_cls);
+                }
+            }
             let ns_win: &NSWindow = &*(ptr as *const NSWindow);
             ns_win.setStyleMask(ns_win.styleMask() | NSWindowStyleMask::NonactivatingPanel);
             ns_win.setLevel(NSFloatingWindowLevel);
@@ -862,6 +935,7 @@ fn build_drawer_window(
     if let Some((dx, dy)) = init_pos {
         let _ = drawer.set_position(Position::Physical(PhysicalPosition::new(dx, dy)));
     }
+    #[cfg(not(target_os = "macos"))]
     let _ = drawer.set_focusable(false);
     sync_window_common_props(&drawer, exclude_from_capture);
     Ok(drawer)
@@ -912,8 +986,13 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
             #[cfg(target_os = "macos")]
             {
                 macos_reset_drawer_alpha(&drawer, 1.0);
-                let _ = drawer.set_focusable(false);
                 show_capsule_window_nonactivating(&drawer);
+                if !is_capsule_pinned(app) {
+                    if let Some(state) = app.try_state::<AppState>() {
+                        let gen = state.capsule_close_gen.load(Ordering::SeqCst);
+                        start_macos_outside_click_watcher(app, gen);
+                    }
+                }
             }
             #[cfg(not(target_os = "macos"))]
             {
@@ -923,10 +1002,12 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
             let _ = handle.hide();
             let _ = app.emit("capsule://mode", "expanded");
         } else {
+            #[cfg(not(target_os = "macos"))]
             let _ = drawer.set_focusable(false);
             let _ = drawer.hide();
             #[cfg(target_os = "macos")]
             macos_reset_drawer_alpha(&drawer, 0.0);
+            #[cfg(not(target_os = "macos"))]
             let _ = handle.set_focusable(false);
             show_capsule_window_nonactivating(&handle);
         }
@@ -988,6 +1069,7 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
     set_capsule_mode_flag(app, initial_mode);
     suppress_capsule_blur_and_save(app, RESIZE_SUPPRESS_MS);
     let _ = handle.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+    #[cfg(not(target_os = "macos"))]
     let _ = handle.set_focusable(false);
     sync_window_common_props(&handle, settings.capsule_exclude_from_capture);
 
@@ -1020,6 +1102,7 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
         if let Some((dx, dy)) = drawer_init_pos {
             let _ = drawer.set_position(Position::Physical(PhysicalPosition::new(dx, dy)));
         }
+        #[cfg(not(target_os = "macos"))]
         let _ = drawer.set_focusable(false);
         let _ = drawer.hide();
         sync_window_common_props(&drawer, settings.capsule_exclude_from_capture);
@@ -1038,7 +1121,6 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
         #[cfg(target_os = "macos")]
         {
             macos_reset_drawer_alpha(&drawer, 1.0);
-            let _ = drawer.set_focusable(false);
             show_capsule_window_nonactivating(&drawer);
         }
         #[cfg(not(target_os = "macos"))]
@@ -1071,6 +1153,7 @@ pub fn hide_capsule(app: &AppHandle) {
     bump_close_gen(app);
     if let Some(drawer) = app.get_webview_window(CAPSULE_DRAWER_LABEL) {
         let _ = drawer.hide();
+        #[cfg(not(target_os = "macos"))]
         let _ = drawer.set_focusable(false);
         #[cfg(target_os = "macos")]
         macos_reset_drawer_alpha(&drawer, 0.0);
@@ -1220,7 +1303,6 @@ pub fn set_capsule_mode(
     let Some(raw_code) = mode_code_from_str(mode) else {
         return Err(format!("ERR_CAPSULE_INVALID_MODE|{mode}"));
     };
-    let _close_gen = bump_close_gen(app);
     let remembered_side = current_dock_side(app);
     let next_code = if raw_code == MODE_COLLAPSED {
         dock_side_mode_code(remembered_side)
@@ -1247,6 +1329,8 @@ pub fn set_capsule_mode(
         return Ok("expanded".to_string());
     }
 
+    // 仅在真正发生形态切换时递增代次，防止 fit_drawer_height 误杀 macOS 外部点击监听器。
+    let _close_gen = bump_close_gen(app);
     suppress_capsule_blur_and_save(app, RESIZE_SUPPRESS_MS);
     if matches!(next_code, MODE_DOCKED_LEFT | MODE_DOCKED_RIGHT) {
         set_dock_side_flag(app, next_side);
@@ -1298,7 +1382,6 @@ pub fn set_capsule_mode(
             macos_prepare_drawer_open(app, &drawer, target_pos, area.as_ref(), scale, next_side);
         #[cfg(target_os = "macos")]
         {
-            let _ = drawer.set_focusable(false);
             show_capsule_window_nonactivating(&drawer);
         }
         #[cfg(not(target_os = "macos"))]
@@ -1418,6 +1501,7 @@ pub fn set_capsule_mode(
                     }
                     if let Some(d) = app_c.get_webview_window(CAPSULE_DRAWER_LABEL) {
                         let _ = d.hide();
+                        #[cfg(not(target_os = "macos"))]
                         let _ = d.set_focusable(false);
                         macos_reset_drawer_state(&d, 0.0, pre_close_frame);
                     }
@@ -1434,6 +1518,7 @@ pub fn set_capsule_mode(
                                 moved = true;
                             }
                         }
+                        #[cfg(not(target_os = "macos"))]
                         let _ = h.set_focusable(false);
                         show_capsule_window_nonactivating(&h);
                         if moved {
@@ -1461,6 +1546,7 @@ pub fn set_capsule_mode(
 
     if let Some(drawer) = existing_drawer {
         let _ = drawer.hide();
+        #[cfg(not(target_os = "macos"))]
         let _ = drawer.set_focusable(false);
         #[cfg(target_os = "macos")]
         macos_reset_drawer_alpha(&drawer, 0.0);
@@ -1476,6 +1562,7 @@ pub fn set_capsule_mode(
             let _ = handle.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
         }
     }
+    #[cfg(not(target_os = "macos"))]
     let _ = handle.set_focusable(false);
     show_capsule_window_nonactivating(&handle);
 

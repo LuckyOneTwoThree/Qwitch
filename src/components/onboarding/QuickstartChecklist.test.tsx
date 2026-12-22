@@ -79,7 +79,7 @@ describe("QuickstartChecklist", () => {
     expect(props.onDismiss).toHaveBeenCalledTimes(1);
   });
 
-  it("supports collapsed sidebar rail trigger, Escape close, and dismiss", () => {
+  it("supports collapsed sidebar rail trigger, backdrop click, Escape close, and dismiss", () => {
     const props = { ...baseProps(), sidebarCollapsed: true };
     render(<QuickstartChecklist {...props} />);
 
@@ -87,6 +87,10 @@ describe("QuickstartChecklist", () => {
     fireEvent.click(trigger);
     expect(screen.getByRole("dialog")).toBeTruthy();
 
+    fireEvent.click(screen.getByTestId("quickstart-backdrop"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(trigger);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
 

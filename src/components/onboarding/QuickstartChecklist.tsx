@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowRight,
@@ -46,12 +46,7 @@ interface QuickstartStepItem {
   onAction: () => void;
 }
 
-interface PopoverPos {
-  left: number;
-  bottom: number;
-}
-
-/** 左侧栏迷你进度卡 + 向右弹出浮层的新用户 4 步上手清单（主工作区零空间占用）。 */
+/** 左侧栏迷你进度卡 + 居中聚焦弹窗的新用户 4 步上手清单（主工作区零空间占用）。 */
 export function QuickstartChecklist({
   hasAccounts,
   hasBoundAgents,
@@ -72,9 +67,6 @@ export function QuickstartChecklist({
 }: QuickstartChecklistProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(defaultOpen);
-  const [popoverPos, setPopoverPos] = useState<PopoverPos>({ left: 224, bottom: 96 });
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const popoverRef = useRef<HTMLDivElement | null>(null);
 
   const steps: QuickstartStepItem[] = [
     {
@@ -133,44 +125,18 @@ export function QuickstartChecklist({
   const progressRatio = totalCount > 0 ? completedCount / totalCount : 0;
   const nextStep = steps.find((s) => !s.done) ?? null;
 
-  const updatePopoverPosition = useCallback(() => {
-    const el = triggerRef.current;
-    if (!el || typeof window === "undefined") return;
-    const rect = el.getBoundingClientRect();
-    setPopoverPos({
-      left: Math.max(12, Math.round(rect.right + 10)),
-      bottom: Math.max(12, Math.round(window.innerHeight - rect.bottom)),
-    });
-  }, []);
-
   useEffect(() => {
     if (!open) return;
-    updatePopoverPosition();
-
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as Node | null;
-      if (!target) return;
-      if (triggerRef.current?.contains(target) || popoverRef.current?.contains(target)) {
-        return;
-      }
-      setOpen(false);
-    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setOpen(false);
       }
     };
-    const onResize = () => updatePopoverPosition();
-
-    document.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("resize", onResize);
     return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("resize", onResize);
     };
-  }, [open, updatePopoverPosition]);
+  }, [open]);
 
   const progressText = t("onboarding.quickstart.progress", {
     done: completedCount,
@@ -185,132 +151,136 @@ export function QuickstartChecklist({
     fn();
   };
 
-  const popoverNode =
+  const modalNode =
     open && typeof document !== "undefined"
       ? createPortal(
           <div
-            ref={popoverRef}
-            role="dialog"
-            aria-label={t("onboarding.quickstart.title")}
-            style={{
-              left: `${popoverPos.left}px`,
-              bottom: `${popoverPos.bottom}px`,
+            data-testid="quickstart-backdrop"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setOpen(false);
             }}
-            className="surface-card shadow-float fixed z-50 w-[340px] max-w-[calc(100vw-80px)] overflow-hidden rounded-xl"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/35 p-4 dark:bg-black/50"
           >
-            <div className="flex items-start justify-between gap-2 border-b border-zinc-200/70 px-3.5 py-2.5 dark:border-white/[0.06]">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                    {cardTitle}
-                  </span>
-                  <span className="badge badge-neutral shrink-0 font-mono tabular-nums">
-                    {progressText}
-                  </span>
-                </div>
-                <p className="mt-0.5 text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">
-                  {allDone
-                    ? t("onboarding.quickstart.allDoneDesc")
-                    : t("onboarding.quickstart.subtitle")}
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label={t("onboarding.quickstart.collapseAria")}
-                onClick={() => setOpen(false)}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </div>
-
-            <div className="space-y-1.5 p-2.5">
-              {steps.map((step) => (
-                <div
-                  key={step.id}
-                  data-testid={`quickstart-step-${step.id}`}
-                  data-done={step.done ? "true" : "false"}
-                  className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 transition-colors ${
-                    step.done
-                      ? "border-emerald-200/70 bg-emerald-50/40 dark:border-emerald-900/40 dark:bg-emerald-950/20"
-                      : "border-zinc-200/80 bg-zinc-50/50 dark:border-white/[0.07] dark:bg-white/[0.02]"
-                  }`}
-                >
-                  <div className="flex min-w-0 flex-1 items-start gap-2">
-                    <span
-                      className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${
-                        step.done
-                          ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                          : "bg-zinc-200/70 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
-                      }`}
-                    >
-                      {step.done ? (
-                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      ) : (
-                        step.icon
-                      )}
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={t("onboarding.quickstart.title")}
+              className="surface-card shadow-float capsule-tab-panel-in w-full max-w-[440px] overflow-hidden rounded-2xl"
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-zinc-200/70 px-5 py-4 dark:border-white/[0.06]">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                      {cardTitle}
                     </span>
-                    <div className="min-w-0 flex-1">
-                      <div
-                        className={`truncate text-xs font-medium ${
+                    <span className="badge badge-neutral shrink-0 font-mono tabular-nums">
+                      {progressText}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                    {allDone
+                      ? t("onboarding.quickstart.allDoneDesc")
+                      : t("onboarding.quickstart.subtitle")}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label={t("onboarding.quickstart.collapseAria")}
+                  onClick={() => setOpen(false)}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="space-y-2 p-4">
+                {steps.map((step) => (
+                  <div
+                    key={step.id}
+                    data-testid={`quickstart-step-${step.id}`}
+                    data-done={step.done ? "true" : "false"}
+                    className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition-colors ${
+                      step.done
+                        ? "border-emerald-200/70 bg-emerald-50/40 dark:border-emerald-900/40 dark:bg-emerald-950/20"
+                        : "border-zinc-200/80 bg-zinc-50/60 dark:border-white/[0.07] dark:bg-white/[0.02]"
+                    }`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                      <span
+                        className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${
                           step.done
-                            ? "text-zinc-500 line-through decoration-zinc-300 dark:text-zinc-400 dark:decoration-zinc-600"
-                            : "text-zinc-900 dark:text-zinc-100"
+                            ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                            : "bg-zinc-200/70 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
                         }`}
                       >
-                        {step.title}
+                        {step.done ? (
+                          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          step.icon
+                        )}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={`truncate text-xs font-medium ${
+                            step.done
+                              ? "text-zinc-500 line-through decoration-zinc-300 dark:text-zinc-400 dark:decoration-zinc-600"
+                              : "text-zinc-900 dark:text-zinc-100"
+                          }`}
+                        >
+                          {step.title}
+                        </div>
+                        <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">
+                          {step.desc}
+                        </p>
                       </div>
-                      <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">
-                        {step.desc}
-                      </p>
                     </div>
+                    {!step.done && (
+                      <button
+                        type="button"
+                        disabled={step.busy}
+                        onClick={() => runAndClose(step.onAction)}
+                        className="btn btn-sm btn-secondary shrink-0 gap-1 whitespace-nowrap text-[11px]"
+                      >
+                        {step.busy ? (
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        ) : null}
+                        {step.actionLabel}
+                      </button>
+                    )}
                   </div>
-                  {!step.done && (
+                ))}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 border-t border-zinc-200/70 px-5 py-3 dark:border-white/[0.06]">
+                <button
+                  type="button"
+                  aria-label={t("onboarding.quickstart.dismissAria")}
+                  onClick={() => runAndClose(onDismiss)}
+                  className="text-xs font-medium text-zinc-500 transition-colors hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                >
+                  {t("onboarding.quickstart.dismissAria")}
+                </button>
+                {allDone && (
+                  <div className="flex shrink-0 items-center gap-2">
                     <button
                       type="button"
-                      disabled={step.busy}
-                      onClick={() => runAndClose(step.onAction)}
-                      className="btn btn-sm btn-secondary shrink-0 gap-1 whitespace-nowrap text-[11px]"
+                      onClick={() => runAndClose(onOpenRouting)}
+                      className="btn btn-sm btn-secondary gap-1 text-[11px]"
                     >
-                      {step.busy ? (
-                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                      ) : null}
-                      {step.actionLabel}
+                      <Route className="h-3 w-3" aria-hidden="true" />
+                      {t("onboarding.quickstart.viewRoutingAction")}
                     </button>
-                  )}
-                </div>
-              ))}
-            </div>
-
-            <div className="flex items-center justify-between gap-2 border-t border-zinc-200/70 px-3 py-2 dark:border-white/[0.06]">
-              <button
-                type="button"
-                aria-label={t("onboarding.quickstart.dismissAria")}
-                onClick={() => runAndClose(onDismiss)}
-                className="text-[11px] font-medium text-zinc-500 transition-colors hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
-              >
-                {t("onboarding.quickstart.dismissAria")}
-              </button>
-              {allDone && (
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => runAndClose(onOpenRouting)}
-                    className="btn btn-xs btn-secondary gap-1 text-[11px]"
-                  >
-                    <Route className="h-3 w-3" aria-hidden="true" />
-                    {t("onboarding.quickstart.viewRoutingAction")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => runAndClose(onDismiss)}
-                    className="btn btn-xs btn-primary gap-1 text-[11px]"
-                  >
-                    {t("onboarding.quickstart.finishAction")}
-                    <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                  </button>
-                </div>
-              )}
+                    <button
+                      type="button"
+                      onClick={() => runAndClose(onDismiss)}
+                      className="btn btn-sm btn-primary gap-1 text-[11px]"
+                    >
+                      {t("onboarding.quickstart.finishAction")}
+                      <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>,
           document.body
@@ -327,7 +297,6 @@ export function QuickstartChecklist({
           statusDotClass={allDone ? "bg-emerald-500" : "bg-brand-500"}
         >
           <button
-            ref={triggerRef}
             type="button"
             aria-expanded={open}
             aria-label={t("onboarding.quickstart.title")}
@@ -340,7 +309,10 @@ export function QuickstartChecklist({
                 aria-hidden="true"
               />
             ) : (
-              <Compass className="h-4 w-4 shrink-0 text-brand-600 dark:text-brand-400" aria-hidden="true" />
+              <Compass
+                className="h-4 w-4 shrink-0 text-brand-600 dark:text-brand-400"
+                aria-hidden="true"
+              />
             )}
             {!allDone && (
               <span
@@ -350,7 +322,7 @@ export function QuickstartChecklist({
             )}
           </button>
         </Tooltip>
-        {popoverNode}
+        {modalNode}
       </div>
     );
   }
@@ -358,7 +330,6 @@ export function QuickstartChecklist({
   return (
     <div className="shrink-0 pt-2.5">
       <button
-        ref={triggerRef}
         type="button"
         aria-expanded={open}
         aria-label={t("onboarding.quickstart.title")}
@@ -390,7 +361,9 @@ export function QuickstartChecklist({
             </span>
             <ChevronRight
               className={`h-3 w-3 text-zinc-400 transition-transform duration-150 ${
-                open ? "translate-x-0.5 text-brand-600 dark:text-brand-400" : "group-hover:translate-x-0.5"
+                open
+                  ? "translate-x-0.5 text-brand-600 dark:text-brand-400"
+                  : "group-hover:translate-x-0.5"
               }`}
               aria-hidden="true"
             />
@@ -422,7 +395,7 @@ export function QuickstartChecklist({
           />
         </div>
       </button>
-      {popoverNode}
+      {modalNode}
     </div>
   );
 }

@@ -31,6 +31,7 @@ pub const DOCKED_W: f64 = 28.0;
 pub const DOCKED_H: f64 = 88.0;
 pub const EXPANDED_W: f64 = 352.0;
 pub const EXPANDED_DEFAULT_H: f64 = 480.0;
+pub const EXPANDED_FIT_MIN_H: f64 = 120.0;
 pub const EXPANDED_MIN_H: f64 = 220.0;
 pub const EXPANDED_MAX_H: f64 = 520.0;
 
@@ -970,12 +971,109 @@ pub fn apply_capsule_content_protection(app: &AppHandle, exclude: bool) {
     }
 }
 
+/// 计算展开态按内容高度贴合后的抽屉位置：锁住当前顶部坐标 `(cur_x, cur_y)`，
+/// 仅在底部将超出显示器工作区时向上钳制。
+pub fn compute_fitted_drawer_position(
+    cur_x: f64,
+    cur_y: f64,
+    win_w_px: f64,
+    new_h_px: f64,
+    area: &WorkArea,
+) -> (i32, i32) {
+    clamp_position_in_area(area, cur_x, cur_y, win_w_px, new_h_px)
+}
+
+fn fit_drawer_height(app: &AppHandle, height_logical: f64) {
+    if current_capsule_mode(app) != MODE_EXPANDED || !height_logical.is_finite() {
+        return;
+    }
+    let Some(drawer) = app.get_webview_window(CAPSULE_DRAWER_LABEL) else {
+        return;
+    };
+    let target_h = height_logical
+        .clamp(EXPANDED_FIT_MIN_H, EXPANDED_MAX_H)
+        .round();
+    let area = find_monitor_area_for_window(app, &drawer);
+    let scale = area
+        .as_ref()
+        .map(|a| a.scale_factor)
+        .or_else(|| drawer.scale_factor().ok())
+        .unwrap_or(1.0)
+        .max(0.5);
+    let cur_h_logical = drawer
+        .outer_size()
+        .map(|s| s.height as f64 / scale)
+        .unwrap_or(EXPANDED_DEFAULT_H);
+    if (target_h - cur_h_logical).abs() < 1.5 {
+        return;
+    }
+
+    suppress_capsule_blur_and_save(app, RESIZE_SUPPRESS_MS);
+    let (cur_x, cur_y) = drawer
+        .outer_position()
+        .map(|p| (p.x as f64, p.y as f64))
+        .unwrap_or((0.0, 0.0));
+    let new_w_px = EXPANDED_W * scale;
+    let new_h_px = target_h * scale;
+    let target_pos = area
+        .as_ref()
+        .map(|a| compute_fitted_drawer_position(cur_x, cur_y, new_w_px, new_h_px, a));
+
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::NSWindow;
+
+        let Ok(ptr) = drawer.ns_window() else {
+            return;
+        };
+        if ptr.is_null() {
+            return;
+        }
+        let ref_h_pt = app
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .map(|m| m.size().height as f64 / m.scale_factor().max(0.5))
+            .or_else(|| {
+                area.as_ref()
+                    .map(|a| (a.y + a.height) / a.scale_factor.max(0.5))
+            });
+        // SAFETY: `capsule_set_mode` dispatches onto the main thread for a live WebviewWindow.
+        unsafe {
+            let ns_win: &NSWindow = &*(ptr as *const NSWindow);
+            let mut frame = ns_win.frame();
+            let old_top = frame.origin.y + frame.size.height;
+            frame.size.width = EXPANDED_W;
+            frame.size.height = target_h;
+            if let (Some((tx, ty)), Some(ph)) = (target_pos, ref_h_pt) {
+                frame.origin.x = tx as f64 / scale;
+                frame.origin.y = ph - (ty as f64 / scale) - target_h;
+            } else {
+                frame.origin.y = old_top - target_h;
+            }
+            ns_win.setFrame_display(frame, true);
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = drawer.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+            EXPANDED_W, target_h,
+        )));
+        if let Some((tx, ty)) = target_pos {
+            if (ty as f64 - cur_y).abs() >= 1.0 || (tx as f64 - cur_x).abs() >= 1.0 {
+                let _ = drawer.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
+            }
+        }
+    }
+}
+
 /// 切换胶囊窗口形态：`docked_left` | `docked_right` | `expanded`（`collapsed` 映射为当前记忆侧贴边）。
-/// 双窗口预热架构下全程零 `set_size`，仅执行 `set_position` + `show` / `hide`。
+/// 展开/收起动画期间零 `set_size`；展开态内容高度变化时由 `expanded_height` 贴身同步抽屉高度。
 pub fn set_capsule_mode(
     app: &AppHandle,
     mode: &str,
-    _expanded_height: Option<f64>,
+    expanded_height: Option<f64>,
 ) -> Result<String, String> {
     let Some(raw_code) = mode_code_from_str(mode) else {
         return Err(format!("ERR_CAPSULE_INVALID_MODE|{mode}"));
@@ -1001,6 +1099,9 @@ pub fn set_capsule_mode(
 
     let prev_code = current_capsule_mode(app);
     if prev_code == MODE_EXPANDED && next_code == MODE_EXPANDED {
+        if let Some(h) = expanded_height {
+            fit_drawer_height(app, h);
+        }
         return Ok("expanded".to_string());
     }
 
@@ -1024,17 +1125,24 @@ pub fn set_capsule_mode(
             .map(|s| s.height as f64)
             .unwrap_or(DOCKED_H * scale);
         let anchor_center_y = cur_y + cur_h / 2.0;
+        let existing_drawer = app.get_webview_window(CAPSULE_DRAWER_LABEL);
+        let drawer_h_px = existing_drawer
+            .as_ref()
+            .and_then(|d| d.outer_size().ok())
+            .map(|s| s.height as f64)
+            .filter(|h| *h > 0.0)
+            .unwrap_or(EXPANDED_DEFAULT_H * scale);
         let target_pos = area.as_ref().map(|a| {
             compute_expanded_drawer_position(
                 a,
                 anchor_center_y,
                 EXPANDED_W * scale,
-                EXPANDED_DEFAULT_H * scale,
+                drawer_h_px,
                 next_side,
             )
         });
 
-        let drawer = match app.get_webview_window(CAPSULE_DRAWER_LABEL) {
+        let drawer = match existing_drawer {
             Some(d) => d,
             None => build_drawer_window(app, cached_exclude_capture(app), next_side, target_pos)?,
         };
@@ -1645,5 +1753,19 @@ mod tests {
             fy,
             (1080.0 * DEFAULT_DOCK_Y_RATIO - DOCKED_H / 2.0).round() as i32
         );
+    }
+
+    #[test]
+    fn compute_fitted_drawer_position_keeps_top_and_clamps_bottom() {
+        let main = area("Main", 0.0, 0.0, 1440.0, 900.0, 1.0);
+        // Normal growth keeps top (cur_x, cur_y) pinned.
+        let (x1, y1) = compute_fitted_drawer_position(1082.0, 200.0, EXPANDED_W, 380.0, &main);
+        assert_eq!(x1, 1082);
+        assert_eq!(y1, 200);
+
+        // Near bottom growth clamps upward so bottom margin stays inside work area.
+        let (x2, y2) = compute_fitted_drawer_position(1082.0, 620.0, EXPANDED_W, 420.0, &main);
+        assert_eq!(x2, 1082);
+        assert_eq!(y2, 900 - 420 - WORK_AREA_MARGIN_LOGICAL as i32);
     }
 }

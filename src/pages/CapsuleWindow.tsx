@@ -208,7 +208,10 @@ export function CapsuleWindow({
   const captureSeqRef = useRef<number>(0);
   const pinSeqRef = useRef<number>(0);
   const isClosingRef = useRef<boolean>(false);
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
+  const bodyContentRef = useRef<HTMLDivElement | null>(null);
+  const lastSentHeightRef = useRef<number>(0);
   const isTauri =
     !previewMode && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -919,6 +922,51 @@ export function CapsuleWindow({
     bodyScrollRef.current?.scrollTo?.({ top: 0 });
   }, [effectiveFocus]);
 
+  // 展开态实时按内容自然高度贴合抽屉窗口（锁住顶部、仅伸缩下边），避免卡片下方透明窗口遮挡桌面或拦截右键。
+  useEffect(() => {
+    if (!isDrawerVisible) {
+      lastSentHeightRef.current = 0;
+      return;
+    }
+    if (windowRole !== "drawer" || !isTauri) return;
+
+    const syncHeight = () => {
+      if (isClosingRef.current) return;
+      const surfaceEl = surfaceRef.current;
+      const bodyEl = bodyScrollRef.current;
+      const bodyContentEl = bodyContentRef.current;
+      if (!surfaceEl || !bodyEl || !bodyContentEl) return;
+      const chromeH = Math.max(0, surfaceEl.offsetHeight - bodyEl.clientHeight);
+      const naturalCardH = chromeH + bodyContentEl.offsetHeight + 10;
+      const targetH = Math.max(120, Math.min(520, Math.ceil(naturalCardH) + 12));
+      if (Math.abs(targetH - lastSentHeightRef.current) < 2) return;
+      lastSentHeightRef.current = targetH;
+      void capsuleSetMode("expanded", targetH).catch(() => {});
+    };
+
+    const rafId = window.requestAnimationFrame(syncHeight);
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(syncHeight);
+      if (bodyContentRef.current) ro.observe(bodyContentRef.current);
+      if (surfaceRef.current) ro.observe(surfaceRef.current);
+    }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
+  }, [
+    isDrawerVisible,
+    isTauri,
+    windowRole,
+    effectiveFocus,
+    showAllAccounts,
+    showOfflineAgents,
+    snapshot,
+    errorMsg,
+    feedbackMsg,
+  ]);
+
   const scopedAccounts = useMemo(() => {
     if (!activePoolId) return [];
     const all = snapshot?.miniAccounts ?? [];
@@ -1044,6 +1092,7 @@ export function CapsuleWindow({
         : dotClass;
     return (
       <div
+        onContextMenu={(e) => e.preventDefault()}
         className={`flex h-screen w-screen items-center bg-transparent py-2 ${
           isDraggingHandle
             ? "justify-center px-1"
@@ -1120,15 +1169,17 @@ export function CapsuleWindow({
       ? drawerRevealed
       : drawerRevealed && !isTransitioning;
 
-  // 展开驾驶舱态（窗口固定高度防缩放卡顿，面板自身自适应内容高度不留底空；点击面板外透明区自动收起）
+  // 展开驾驶舱态（窗口高度随内容贴合，顶部锚定、底部无多余透明遮挡区；点击面板外透明区自动收起）
   return (
     <div
+      onContextMenu={(e) => e.preventDefault()}
       className="flex h-screen w-screen flex-col justify-start bg-transparent p-1.5"
       onClick={(e) => {
         if (e.target === e.currentTarget && !pinned) void collapseToEdge();
       }}
     >
       <div
+        ref={surfaceRef}
         className={`capsule-surface flex max-h-full w-full flex-col overflow-hidden rounded-2xl text-xs text-zinc-900 dark:text-zinc-100 ${
           useNativeDrawerAnim
             ? ""
@@ -1315,8 +1366,9 @@ export function CapsuleWindow({
         {/* Body */}
         <div
           ref={bodyScrollRef}
-          className="capsule-scroll min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-2.5 pt-0"
+          className="capsule-scroll min-h-0 flex-1 overflow-y-auto px-3 pb-2.5 pt-0"
         >
+          <div ref={bodyContentRef} className="space-y-2">
           {/* 顶部留白占位（配合 space-y-2 维持初始 10px 呼吸距，同时让 sticky top-0 严丝合缝贴齐顶栏无漏缝） */}
           <div className="h-0.5 shrink-0" aria-hidden="true" />
           {/* Transient action feedback */}
@@ -2207,6 +2259,7 @@ export function CapsuleWindow({
           )}
           </div>
           )}
+          </div>
         </div>
       </div>
     </div>

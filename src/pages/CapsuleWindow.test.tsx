@@ -558,6 +558,16 @@ describe("CapsuleWindow", () => {
     expect(screen.queryByText("OtherPlan-Acc")).toBeNull();
   });
 
+  it("prevents default webview context menu on drawer root", () => {
+    const { container } = render(
+      <CapsuleWindow initialSnapshot={singleAgentSnapshot()} initialMode="expanded" previewMode />
+    );
+    const root = container.firstElementChild as HTMLElement;
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    root.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
   it("does not expand on hover, only on click, and shows speed and timestamps in hero card", () => {
     vi.useFakeTimers();
     const onModeChange = vi.fn();

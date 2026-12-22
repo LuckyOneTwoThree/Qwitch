@@ -1198,14 +1198,11 @@ export function CapsuleWindow({
       ? drawerRevealed
       : drawerRevealed && !isTransitioning;
 
-  // 展开驾驶舱态（窗口高度随内容贴合，顶部锚定、底部无多余透明遮挡区；点击面板外透明区自动收起）
+  // 展开驾驶舱态（窗口高度随内容贴合，顶部锚定、底部无多余透明遮挡区；由外部点击监听与收起按钮控制收起）
   return (
     <div
       onContextMenu={(e) => e.preventDefault()}
       className={`flex ${previewMode ? "h-full w-full" : "h-screen w-screen"} flex-col justify-start bg-transparent p-1.5`}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !pinned) void collapseToEdge();
-      }}
     >
       <div
         ref={surfaceRef}

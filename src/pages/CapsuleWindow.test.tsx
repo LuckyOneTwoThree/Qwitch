@@ -769,7 +769,7 @@ describe("CapsuleWindow", () => {
     expect(onModeChange).toHaveBeenCalledWith("docked_right");
   });
 
-  it("supports left-docked drawer closed state and backdrop click collapse", () => {
+  it("supports left-docked drawer closed state and ignores accidental clicks on outer 6px padding", () => {
     const onModeChange = vi.fn();
     const { container } = render(
       <CapsuleWindow
@@ -784,7 +784,7 @@ describe("CapsuleWindow", () => {
     const surface = container.querySelector(".capsule-surface");
     expect(surface?.className).toContain("capsule-drawer-closed-l");
     fireEvent.click(surface!.parentElement!);
-    expect(onModeChange).toHaveBeenCalledWith("docked_left");
+    expect(onModeChange).not.toHaveBeenCalled();
   });
 
   it("displays and dismisses inline error banner when an action fails", async () => {

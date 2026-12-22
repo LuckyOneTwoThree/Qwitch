@@ -225,25 +225,39 @@ pub fn point_in_rect(px: f64, py: f64, rx: f64, ry: f64, rw: f64, rh: f64) -> bo
 }
 
 #[cfg(target_os = "macos")]
+static LAST_PANEL_MOUSEDOWN_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(target_os = "macos")]
 fn macos_capsule_panel_class() -> Option<&'static objc2::runtime::AnyClass> {
     use objc2::ffi::{class_getInstanceSize, objc_getClass};
-    use objc2::runtime::{AnyClass, Bool, ClassBuilder};
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
     use objc2::sel;
     use std::sync::OnceLock;
 
     static PANEL_CLS: OnceLock<Option<&'static AnyClass>> = OnceLock::new();
     *PANEL_CLS.get_or_init(|| {
-        extern "C" fn returns_no(
-            _this: *mut objc2::runtime::AnyObject,
-            _sel: objc2::runtime::Sel,
-        ) -> Bool {
+        extern "C" fn returns_no(_this: *mut AnyObject, _sel: Sel) -> Bool {
             Bool::NO
         }
-        extern "C" fn returns_yes(
-            _this: *mut objc2::runtime::AnyObject,
-            _sel: objc2::runtime::Sel,
-        ) -> Bool {
+        extern "C" fn returns_yes(_this: *mut AnyObject, _sel: Sel) -> Bool {
             Bool::YES
+        }
+        extern "C" fn panel_send_event(this: *mut AnyObject, _sel: Sel, event: *mut AnyObject) {
+            // SAFETY: AppKit invokes `sendEvent:` on the main thread with a live panel and event.
+            unsafe {
+                if !event.is_null() {
+                    let ev_type: usize = msg_send![event, type];
+                    // NSEventTypeLeftMouseDown = 1, NSEventTypeRightMouseDown = 3
+                    if ev_type == 1 || ev_type == 3 {
+                        LAST_PANEL_MOUSEDOWN_MS.store(now_ms(), Ordering::SeqCst);
+                    }
+                }
+                if let Some(super_cls) = AnyClass::get(c"NSPanel") {
+                    let this_ref = &*this;
+                    let _: () = msg_send![super(this_ref, super_cls), sendEvent: event];
+                }
+            }
         }
         // SAFETY: Querying AppKit classes and verifying matching instance sizes before
         // registering an NSPanel subclass with fixed Objective-C method signatures.
@@ -263,23 +277,23 @@ fn macos_capsule_panel_class() -> Option<&'static objc2::runtime::AnyClass> {
             let mut builder = ClassBuilder::new(c"QwitchCapsulePanel", superclass)?;
             builder.add_method(
                 sel!(canBecomeKeyWindow),
-                returns_no
-                    as extern "C" fn(*mut objc2::runtime::AnyObject, objc2::runtime::Sel) -> Bool,
+                returns_no as extern "C" fn(*mut AnyObject, Sel) -> Bool,
             );
             builder.add_method(
                 sel!(canBecomeMainWindow),
-                returns_no
-                    as extern "C" fn(*mut objc2::runtime::AnyObject, objc2::runtime::Sel) -> Bool,
+                returns_no as extern "C" fn(*mut AnyObject, Sel) -> Bool,
             );
             builder.add_method(
                 sel!(becomesKeyOnlyIfNeeded),
-                returns_yes
-                    as extern "C" fn(*mut objc2::runtime::AnyObject, objc2::runtime::Sel) -> Bool,
+                returns_yes as extern "C" fn(*mut AnyObject, Sel) -> Bool,
             );
             builder.add_method(
                 sel!(worksWhenModal),
-                returns_yes
-                    as extern "C" fn(*mut objc2::runtime::AnyObject, objc2::runtime::Sel) -> Bool,
+                returns_yes as extern "C" fn(*mut AnyObject, Sel) -> Bool,
+            );
+            builder.add_method(
+                sel!(sendEvent:),
+                panel_send_event as extern "C" fn(*mut AnyObject, Sel, *mut AnyObject),
             );
             Some(builder.register())
         }
@@ -451,6 +465,10 @@ fn start_macos_outside_click_watcher(app: &AppHandle, gen: u64) {
                     || st.capsule_mode.load(Ordering::SeqCst) != MODE_EXPANDED
                     || st.capsule_pinned.load(Ordering::SeqCst)
                 {
+                    return;
+                }
+                // 防止用户在抽屉内部按下按钮后迅速移开鼠标，30ms 延迟采样误判为外部点击。
+                if now_ms().saturating_sub(LAST_PANEL_MOUSEDOWN_MS.load(Ordering::SeqCst)) < 150 {
                     return;
                 }
                 let Some(drawer) = app_c.get_webview_window(CAPSULE_DRAWER_LABEL) else {
@@ -710,9 +728,10 @@ fn find_monitor_area_for_window(app: &AppHandle, win: &WebviewWindow) -> Option<
 
 fn suppress_capsule_blur_and_save(app: &AppHandle, ms: u64) {
     if let Some(state) = app.try_state::<AppState>() {
+        // 单调递增取最大值，防止短窗口覆盖缩短正在进行的长保护窗（如展开动画期间被 fit_drawer_height 截短）。
         state
             .capsule_blur_suppress_until_ms
-            .store(now_ms().saturating_add(ms), Ordering::SeqCst);
+            .fetch_max(now_ms().saturating_add(ms), Ordering::SeqCst);
     }
 }
 

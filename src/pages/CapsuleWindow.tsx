@@ -25,6 +25,10 @@ import {
 import { useI18n } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
 import { getToolBrandMeta, getToolDisplayOrder } from "../domain/toolRegistry";
+import {
+  isCockpitTipDismissed,
+  setCockpitTipDismissed,
+} from "../components/onboarding/quickstartState";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../components/AgentBrandIcon";
 import {
   capsuleOpenMainTarget,
@@ -139,6 +143,7 @@ export interface CapsuleWindowProps {
   initialPinned?: boolean;
   nativeAnim?: boolean;
   previewMode?: boolean;
+  showFirstUseTip?: boolean;
   onModeChange?: (mode: CapsuleMode) => void;
   onOpenMainPreview?: (target?: { nav?: string; agentId?: string }) => void;
 }
@@ -152,6 +157,7 @@ export function CapsuleWindow({
   initialPinned = false,
   nativeAnim = false,
   previewMode = false,
+  showFirstUseTip,
   onModeChange,
   onOpenMainPreview,
 }: CapsuleWindowProps) {
@@ -187,6 +193,9 @@ export function CapsuleWindow({
   const [showAllAccounts, setShowAllAccounts] = useState(false);
   const [showOfflineAgents, setShowOfflineAgents] = useState(false);
   const [isDraggingHandle, setIsDraggingHandle] = useState(false);
+  const [tipDismissed, setTipDismissed] = useState(() =>
+    showFirstUseTip !== undefined ? !showFirstUseTip : isCockpitTipDismissed()
+  );
   const [contextRetryTick, setContextRetryTick] = useState(0);
 
   const dockSideRef = useRef<"left" | "right">(resolvedInitialSide);
@@ -1360,6 +1369,28 @@ export function CapsuleWindow({
             >
               <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span className="truncate">{feedbackMsg}</span>
+            </div>
+          )}
+
+          {/* First-use compact tip (shown once until dismissed) */}
+          {!tipDismissed && connectedAgents.length > 0 && (
+            <div
+              role="note"
+              data-testid="cockpit-first-use-tip"
+              className="flex items-start justify-between gap-2 rounded-lg border border-brand-200/70 bg-brand-50/75 px-2.5 py-1.5 text-[10px] leading-snug text-brand-900 dark:border-brand-800/50 dark:bg-brand-950/35 dark:text-brand-200"
+            >
+              <span className="min-w-0 flex-1">{t("cockpit.capsule.firstUseTip")}</span>
+              <button
+                type="button"
+                aria-label={t("cockpit.capsule.dismissTip")}
+                onClick={() => {
+                  setCockpitTipDismissed(true);
+                  setTipDismissed(true);
+                }}
+                className="shrink-0 rounded p-0.5 text-brand-700/80 transition-colors hover:bg-brand-200/60 hover:text-brand-900 dark:text-brand-300/80 dark:hover:bg-brand-900/60 dark:hover:text-brand-100"
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
             </div>
           )}
 

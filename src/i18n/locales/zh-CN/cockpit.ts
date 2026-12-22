@@ -81,4 +81,6 @@ export const cockpitMessages = {
   "cockpit.capsule.pinOff": "取消固定（恢复贴边自动收起）",
   "cockpit.capsule.actionPinned": "已固定置顶",
   "cockpit.capsule.actionUnpinned": "已取消固定",
+  "cockpit.capsule.firstUseTip": "贴边图标可拖拽并自动吸附左右边；点右上角图钉可置顶常驻；临时切号不改默认调度规则。",
+  "cockpit.capsule.dismissTip": "关闭提示",
 } as const;

@@ -36,6 +36,13 @@ import { accountDisplayLabel } from "../domain/accountLabel";
 import { BatchClaimBanner } from "../components/BatchClaimBanner";
 import { ColdSwitchModal } from "../components/ColdSwitchModal";
 import { OnboardingWizard } from "../components/onboarding/OnboardingWizard";
+import { QuickstartChecklist } from "../components/onboarding/QuickstartChecklist";
+import {
+  isQuickstartCollapsed,
+  isQuickstartDismissed,
+  setQuickstartCollapsed as persistQuickstartCollapsed,
+  setQuickstartDismissed as persistQuickstartDismissed,
+} from "../components/onboarding/quickstartState";
 import {
   isOnboardingCompleted,
   markOnboardingCompleted,
@@ -244,6 +251,15 @@ export function Dashboard({
   const [importBackupOpen, setImportBackupOpen] = useState(false);
   const backupRestoredRef = useRef(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [quickstartDismissed, setQuickstartDismissed] = useState(() =>
+    isQuickstartDismissed()
+  );
+  const [quickstartCollapsed, setQuickstartCollapsed] = useState(() =>
+    isQuickstartCollapsed()
+  );
+  const [quickstartForcedOpen, setQuickstartForcedOpen] = useState(false);
+  const [capsuleEnabling, setCapsuleEnabling] = useState(false);
+  const quickstartAutoDismissedRef = useRef(false);
   const [onboardingResolved, setOnboardingResolved] = useState(
     () => !isTauriRuntime || isOnboardingCompleted()
   );
@@ -1352,6 +1368,83 @@ export function Dashboard({
         ? "agents"
         : nav;
 
+  const handleDismissQuickstart = useCallback(() => {
+    persistQuickstartDismissed(true);
+    setQuickstartDismissed(true);
+    setQuickstartForcedOpen(false);
+  }, []);
+
+  const handleQuickstartCollapsedChange = useCallback((collapsed: boolean) => {
+    persistQuickstartCollapsed(collapsed);
+    setQuickstartCollapsed(collapsed);
+  }, []);
+
+  const handleReopenQuickstart = useCallback(() => {
+    persistQuickstartDismissed(false);
+    persistQuickstartCollapsed(false);
+    setQuickstartDismissed(false);
+    setQuickstartCollapsed(false);
+    setQuickstartForcedOpen(true);
+    setNav("all");
+  }, []);
+
+  const hasQuickstartAccounts = accounts.length > 0;
+  const hasQuickstartBoundAgents = useMemo(
+    () =>
+      agentBindings.some(
+        (b) => b.status === "bound" && b.mountedPoolIds.length > 0
+      ),
+    [agentBindings]
+  );
+  const detectedAgentCount = useMemo(
+    () => agentBindings.filter((b) => b.installed).length,
+    [agentBindings]
+  );
+  const quickstartCapsuleEnabled = Boolean(appSettings.capsuleEnabled);
+  const allQuickstartDone =
+    hasQuickstartAccounts &&
+    hasQuickstartBoundAgents &&
+    gateway.running &&
+    quickstartCapsuleEnabled;
+
+  // 若挂载时四项核心步骤均已完成且用户未手动重新打开，静默视为已收起，不打扰老用户。
+  useEffect(() => {
+    if (
+      quickstartAutoDismissedRef.current ||
+      quickstartForcedOpen ||
+      quickstartDismissed ||
+      !isWorkspaceReady ||
+      isInitializing
+    ) {
+      return;
+    }
+    quickstartAutoDismissedRef.current = true;
+    if (allQuickstartDone) {
+      persistQuickstartDismissed(true);
+      setQuickstartDismissed(true);
+    }
+  }, [
+    allQuickstartDone,
+    isInitializing,
+    isWorkspaceReady,
+    quickstartDismissed,
+    quickstartForcedOpen,
+  ]);
+
+  const handleEnableCapsuleFromQuickstart = useCallback(() => {
+    if (capsuleEnabling || quickstartCapsuleEnabled) return;
+    setCapsuleEnabling(true);
+    void Promise.resolve(saveAppSettings({ capsuleEnabled: true }, true)).finally(() => {
+      setCapsuleEnabling(false);
+    });
+  }, [capsuleEnabling, quickstartCapsuleEnabled, saveAppSettings]);
+
+  const showQuickstart =
+    onboardingResolved &&
+    !onboardingOpen &&
+    !quickstartDismissed &&
+    nav !== "settings";
+
   const { isPaneMounted } = useKeepAliveViews(viewKey, mainScrollRef, !onboardingOpen);
 
   useViewScene(mainScrollRef, viewKey);
@@ -1854,6 +1947,29 @@ export function Dashboard({
 
         <CockpitActionBanner />
 
+        {showQuickstart && (
+          <QuickstartChecklist
+            hasAccounts={hasQuickstartAccounts}
+            hasBoundAgents={hasQuickstartBoundAgents}
+            detectedAgentCount={detectedAgentCount}
+            gatewayRunning={gateway.running}
+            gatewayAddr={`${gateway.host}:${gateway.port}`}
+            gatewayBusy={gatewayBusy}
+            capsuleEnabled={quickstartCapsuleEnabled}
+            capsuleBusy={capsuleEnabling}
+            initialCollapsed={quickstartCollapsed}
+            onCollapsedChange={handleQuickstartCollapsedChange}
+            onAddAccount={() => openImportModal()}
+            onOpenAgents={() => setNav("agents")}
+            onStartGateway={() => {
+              if (!gateway.running) void toggleGateway();
+            }}
+            onEnableCapsule={handleEnableCapsuleFromQuickstart}
+            onOpenRouting={() => setNav("routing")}
+            onDismiss={handleDismissQuickstart}
+          />
+        )}
+
         {nav === "logs" && (
           <LogsToolbar
             allVisibleLogsSelected={allVisibleLogsSelected}
@@ -2067,6 +2183,7 @@ export function Dashboard({
                     initialTab={settingsInitialTab}
                     onInitialTabConsumed={handleInitialTabConsumed}
                     onOpenOnboarding={handleOpenOnboarding}
+                    onReopenQuickstart={handleReopenQuickstart}
                   />
                 </Suspense>
               </ErrorBoundary>

@@ -311,6 +311,7 @@ export interface SettingsViewProps {
   initialTab?: SettingsTabId;
   onInitialTabConsumed?: () => void;
   onOpenOnboarding?: () => void;
+  onReopenQuickstart?: () => void;
 }
 
 /** Windows `canonicalize` 返回 `\\?\` 扩展长度前缀，仅用于内部比较，展示时剥掉。 */
@@ -331,6 +332,7 @@ export function SettingsView({
   initialTab,
   onInitialTabConsumed,
   onOpenOnboarding,
+  onReopenQuickstart,
 }: SettingsViewProps) {
   const {
     adapters,
@@ -1605,7 +1607,7 @@ export function SettingsView({
             className="space-y-3"
           >
             {/* 引导入口：压成一行，不再单独占一张大卡 */}
-            {onOpenOnboarding && (
+            {(onOpenOnboarding || onReopenQuickstart) && (
               <div className="surface-card flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
                 <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control bg-brand-500/10 text-brand-600 dark:text-brand-400">
                   <Compass className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1614,13 +1616,26 @@ export function SettingsView({
                   <div className="card-title truncate">{t("onboarding.settingsBannerTitle")}</div>
                   <p className="hint-text truncate">{t("onboarding.settingsBannerDesc")}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={onOpenOnboarding}
-                  className="btn btn-sm btn-secondary shrink-0"
-                >
-                  {t("onboarding.settingsBannerAction")}
-                </button>
+                <div className="flex shrink-0 items-center gap-2">
+                  {onReopenQuickstart && (
+                    <button
+                      type="button"
+                      onClick={onReopenQuickstart}
+                      className="btn btn-sm btn-secondary shrink-0"
+                    >
+                      {t("onboarding.quickstart.reopenAction")}
+                    </button>
+                  )}
+                  {onOpenOnboarding && (
+                    <button
+                      type="button"
+                      onClick={onOpenOnboarding}
+                      className="btn btn-sm btn-secondary shrink-0"
+                    >
+                      {t("onboarding.settingsBannerAction")}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 

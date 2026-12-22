@@ -81,4 +81,6 @@ export const cockpitMessages = {
   "cockpit.capsule.pinOff": "Unpin panel (auto-collapse on blur)",
   "cockpit.capsule.actionPinned": "Panel pinned on top",
   "cockpit.capsule.actionUnpinned": "Panel unpinned",
+  "cockpit.capsule.firstUseTip": "Drag the edge handle to snap left or right; pin the panel to keep it on top; quick-switching never alters your default routing rules.",
+  "cockpit.capsule.dismissTip": "Dismiss tip",
 } as const;

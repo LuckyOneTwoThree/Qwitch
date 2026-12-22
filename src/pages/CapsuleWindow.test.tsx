@@ -568,6 +568,21 @@ describe("CapsuleWindow", () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
+  it("shows first-use tip when requested and dismisses it persistently", () => {
+    render(
+      <CapsuleWindow
+        initialSnapshot={singleAgentSnapshot()}
+        initialMode="expanded"
+        previewMode
+        showFirstUseTip
+      />
+    );
+    const tip = screen.getByTestId("cockpit-first-use-tip");
+    expect(tip.textContent).toContain("贴边图标可拖拽");
+    fireEvent.click(screen.getByRole("button", { name: "关闭提示" }));
+    expect(screen.queryByTestId("cockpit-first-use-tip")).toBeNull();
+  });
+
   it("does not expand on hover, only on click, and shows speed and timestamps in hero card", () => {
     vi.useFakeTimers();
     const onModeChange = vi.fn();

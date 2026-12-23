@@ -453,7 +453,10 @@ pub(crate) async fn send_workbuddy_stream(
             .post(&url)
             .json(&body)
             .bearer_auth(&token)
-            .header("X-Conversation-ID", Uuid::new_v4().simple().to_string())
+            .header(
+                "X-Conversation-ID",
+                workbuddy_conversation_id(ir_req.session.as_deref()),
+            )
             .header(
                 "X-Conversation-Request-ID",
                 Uuid::new_v4().simple().to_string(),
@@ -492,6 +495,20 @@ pub(crate) async fn send_workbuddy_stream(
     unreachable!()
 }
 
+pub(super) fn workbuddy_conversation_id(session: Option<&str>) -> String {
+    if let Some(s) = session.map(str::trim).filter(|s| !s.is_empty()) {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(format!("qwitch-workbuddy-conv:{s}").as_bytes());
+        let mut out = String::with_capacity(32);
+        for b in &digest[..16] {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        return out;
+    }
+    Uuid::new_v4().simple().to_string()
+}
+
 pub(crate) async fn call_workbuddy_buffered(
     member: &PoolMember,
     cred: &CredentialEnvelope,
@@ -526,7 +543,10 @@ pub(crate) async fn call_workbuddy_buffered(
             .post(&url)
             .json(&body)
             .bearer_auth(&token)
-            .header("X-Conversation-ID", Uuid::new_v4().simple().to_string())
+            .header(
+                "X-Conversation-ID",
+                workbuddy_conversation_id(ir_req.session.as_deref()),
+            )
             .header(
                 "X-Conversation-Request-ID",
                 Uuid::new_v4().simple().to_string(),

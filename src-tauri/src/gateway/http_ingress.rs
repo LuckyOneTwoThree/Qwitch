@@ -19,7 +19,7 @@ use super::ir::{
     declared_tool_names, parse_anthropic_messages_request, parse_openai_chat_request,
     parse_openai_responses_request, to_anthropic_messages_response, to_anthropic_messages_sse,
     to_openai_chat_response, to_openai_chat_sse, to_openai_responses_response,
-    to_openai_responses_sse, tool_calls_disabled, IrResponse,
+    to_openai_responses_sse, tool_calls_disabled, IrPart, IrRequest, IrResponse, IrRole,
 };
 use super::relay::{
     relay_anthropic_to_openai_chat, relay_anthropic_to_responses, relay_openai_chat_to_anthropic,
@@ -110,6 +110,51 @@ pub(super) fn extract_session_key(
         return Some(uid);
     }
     None
+}
+
+/// 当客户端未携带任何显式会话头/标识时，基于稳定对话前缀派生确定性指纹。
+/// 同一对话的多轮请求（含工具回传）首条用户消息与系统提示保持不变，指纹稳定；
+/// 不同 Agent 或不同对话得到不同指纹，避免 Trae / WorkBuddy 每轮随机换会话丢上下文。
+/// 极短的单轮问候（消息数 <= 1 且首条用户文本 < 12 字符）返回 `None`，避免无关短句误撞车。
+pub(super) fn derive_conversation_fingerprint(
+    caller_agent_id: &str,
+    ir_req: &IrRequest,
+) -> Option<String> {
+    let first_user_text = ir_req
+        .messages
+        .iter()
+        .find(|m| m.role == IrRole::User)
+        .map(|m| {
+            m.parts
+                .iter()
+                .filter_map(|p| match p {
+                    IrPart::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("")
+                .trim()
+                .to_string()
+        })
+        .filter(|s| !s.is_empty())?;
+    if ir_req.messages.len() <= 1 && first_user_text.chars().count() < 12 {
+        return None;
+    }
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(caller_agent_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(ir_req.system_prompt.as_deref().unwrap_or("").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(first_user_text.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(19);
+    out.push_str("fp_");
+    for b in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    Some(out)
 }
 
 pub(super) fn conn_read_timeout() -> std::time::Duration {
@@ -985,8 +1030,9 @@ pub(super) async fn handle_http_connection(
         pool.today_requests = runtime.next_round_robin(&pool.id);
     }
 
-    let session_key = extract_session_key(&headers, &body_json);
-    // 把会话标识带进 IR，供 Trae 等需要会话粘性的上游生成稳定 session_id。
+    let session_key = extract_session_key(&headers, &body_json)
+        .or_else(|| derive_conversation_fingerprint(&caller_agent_id, &ir_req));
+    // 把会话标识带进 IR，供 Trae / WorkBuddy 等需要会话粘性的上游生成稳定会话 ID。
     // 必须在 with_pool_default 之后（ir_req 已是最终形态），单处赋值即可。
     let ir_req = {
         let mut r = ir_req;

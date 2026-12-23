@@ -504,6 +504,18 @@ pub fn parse_openai_chat_request(body: &Value) -> Result<IrRequest, String> {
                 }
                 "assistant" => {
                     let mut parts = Vec::new();
+                    if let Some(r) = msg
+                        .get("reasoning_content")
+                        .or_else(|| msg.get("reasoning"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        parts.push(IrPart::Thinking {
+                            text: r.to_string(),
+                            signature: None,
+                            sealed_by: Some(WireProtocolKind::OpenaiChat),
+                        });
+                    }
                     if !text.is_empty() {
                         parts.push(IrPart::Text(text));
                     }
@@ -1279,10 +1291,24 @@ pub fn to_upstream_openai_chat_body(
                         _ => None,
                     })
                     .collect();
+                let thinking: String = msg
+                    .parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        IrPart::Thinking { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("");
                 let mut obj = json!({
                     "role": "assistant",
                     "content": if text.is_empty() && !tool_calls.is_empty() { Value::Null } else { Value::String(text) }
                 });
+                if !thinking.is_empty() {
+                    obj.as_object_mut()
+                        .unwrap()
+                        .insert("reasoning_content".into(), Value::String(thinking));
+                }
                 if !tool_calls.is_empty() {
                     obj.as_object_mut()
                         .unwrap()

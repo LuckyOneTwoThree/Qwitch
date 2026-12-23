@@ -5335,6 +5335,179 @@ fn extract_session_key_covers_headers_and_body_fallbacks() {
     assert_eq!(extract_session_key(&hdrs, &json!({})), None);
 }
 
+#[test]
+fn derive_conversation_fingerprint_is_stable_and_guards_short_greetings() {
+    use super::http_ingress::derive_conversation_fingerprint;
+    use super::ir::{IrMessage, IrPart, IrRequest, IrRole};
+
+    let base_req = |messages: Vec<IrMessage>| IrRequest {
+        incoming_protocol: WireProtocolKind::OpenaiChat,
+        model: "trae_cn/deepseek-v4".into(),
+        stream: true,
+        system_prompt: Some("You are a coding assistant.".into()),
+        messages,
+        tools: vec![],
+        tool_choice: None,
+        max_tokens: None,
+        temperature: None,
+        thinking: None,
+        session: None,
+        raw_body: None,
+        is_compact: false,
+    };
+
+    // Single-turn trivial greeting returns None to avoid cross-user collision.
+    let greeting = base_req(vec![IrMessage {
+        role: IrRole::User,
+        parts: vec![IrPart::Text("你好".into())],
+    }]);
+    assert_eq!(derive_conversation_fingerprint("zcode", &greeting), None);
+
+    // Substantive single-turn prompt yields a stable fp_<16hex> fingerprint.
+    let turn1 = base_req(vec![IrMessage {
+        role: IrRole::User,
+        parts: vec![IrPart::Text(
+            "Please refactor the router module to support fallback retries.".into(),
+        )],
+    }]);
+    let fp1 = derive_conversation_fingerprint("zcode", &turn1).expect("fp1");
+    assert!(fp1.starts_with("fp_") && fp1.len() == 19, "got {fp1}");
+
+    // Multi-turn expansion with assistant + tool messages preserves the same fingerprint.
+    let turn2 = base_req(vec![
+        IrMessage {
+            role: IrRole::User,
+            parts: vec![IrPart::Text(
+                "Please refactor the router module to support fallback retries.".into(),
+            )],
+        },
+        IrMessage {
+            role: IrRole::Assistant,
+            parts: vec![IrPart::ToolCall {
+                id: "call_1".into(),
+                name: "read_file".into(),
+                args_json: "{}".into(),
+            }],
+        },
+        IrMessage {
+            role: IrRole::Tool,
+            parts: vec![IrPart::ToolResult {
+                call_id: "call_1".into(),
+                content: "fn route() {}".into(),
+                is_error: false,
+            }],
+        },
+    ]);
+    assert_eq!(
+        derive_conversation_fingerprint("zcode", &turn2).as_deref(),
+        Some(fp1.as_str())
+    );
+
+    // Different agent or different first user message yields a different fingerprint.
+    assert_ne!(
+        derive_conversation_fingerprint("opencode", &turn1).as_deref(),
+        Some(fp1.as_str())
+    );
+    let other_conv = base_req(vec![IrMessage {
+        role: IrRole::User,
+        parts: vec![IrPart::Text(
+            "Write a unit test for the billing quota calculator.".into(),
+        )],
+    }]);
+    assert_ne!(
+        derive_conversation_fingerprint("zcode", &other_conv).as_deref(),
+        Some(fp1.as_str())
+    );
+}
+
+#[test]
+fn workbuddy_conversation_id_is_deterministic_32_hex_when_session_present() {
+    use super::upstream_call::workbuddy_conversation_id;
+
+    let a1 = workbuddy_conversation_id(Some("fp_0123456789abcdef"));
+    let a2 = workbuddy_conversation_id(Some("fp_0123456789abcdef"));
+    let b = workbuddy_conversation_id(Some("fp_fedcba9876543210"));
+    assert_eq!(a1, a2);
+    assert_ne!(a1, b);
+    assert_eq!(a1.len(), 32);
+    assert!(a1
+        .chars()
+        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+
+    let fallback = workbuddy_conversation_id(None);
+    assert_eq!(fallback.len(), 32);
+    assert!(fallback
+        .chars()
+        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+}
+
+#[test]
+fn cross_protocol_thinking_and_reasoning_content_are_preserved() {
+    use super::ir::{
+        parse_anthropic_messages_request, parse_openai_chat_request, to_upstream_openai_chat_body,
+        IrPart,
+    };
+
+    // OpenAI Chat assistant reasoning_content is parsed into IrPart::Thinking.
+    let chat_req = json!({
+        "model": "deepseek-reasoner",
+        "messages": [
+            { "role": "user", "content": "Solve this." },
+            {
+                "role": "assistant",
+                "reasoning_content": "Step 1: check invariants.",
+                "content": null,
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": { "name": "read", "arguments": "{}" }
+                }]
+            }
+        ]
+    });
+    let ir_chat = parse_openai_chat_request(&chat_req).unwrap();
+    let has_thinking = ir_chat.messages[1].parts.iter().any(|p| {
+        matches!(
+            p,
+            IrPart::Thinking { text, sealed_by: Some(WireProtocolKind::OpenaiChat), .. }
+            if text == "Step 1: check invariants."
+        )
+    });
+    assert!(
+        has_thinking,
+        "expected IrPart::Thinking in parsed chat assistant message"
+    );
+
+    // Round-trip back to OpenAI Chat preserves reasoning_content.
+    let out_chat = to_upstream_openai_chat_body(&ir_chat, "deepseek-reasoner", false, None);
+    assert_eq!(
+        out_chat["messages"][1]["reasoning_content"],
+        "Step 1: check invariants."
+    );
+
+    // Anthropic thinking block translated to OpenAI Chat preserves reasoning_content.
+    let anth_req = json!({
+        "model": "claude-sonnet-4",
+        "max_tokens": 1024,
+        "messages": [
+            { "role": "user", "content": "Inspect code." },
+            {
+                "role": "assistant",
+                "content": [
+                    { "type": "thinking", "thinking": "Need to inspect main.rs first.", "signature": "sig_1" },
+                    { "type": "tool_use", "id": "toolu_1", "name": "read_file", "input": { "path": "src/main.rs" } }
+                ]
+            }
+        ]
+    });
+    let ir_anth = parse_anthropic_messages_request(&anth_req).unwrap();
+    let out_from_anth = to_upstream_openai_chat_body(&ir_anth, "deepseek-v4", false, None);
+    assert_eq!(
+        out_from_anth["messages"][1]["reasoning_content"],
+        "Need to inspect main.rs first."
+    );
+}
+
 #[tokio::test]
 async fn codex_sub_responses_stream_uses_passthrough_preserving_events_and_usage() {
     let root = std::env::temp_dir().join(format!("qwitch-codex-sub-rt-{}", Uuid::new_v4()));

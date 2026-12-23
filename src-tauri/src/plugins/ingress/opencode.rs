@@ -6,9 +6,9 @@ use crate::adapter::write_private_file_atomic;
 use crate::domain::{AgentBindingOptions, AgentExposedModel, TargetAgentId, WireProtocolKind};
 
 use super::common::{
-    client_reasoning_levels, effective_agent_limits, has_port_ref, home_dir, parse_jsonc_lenient,
-    remove_qwitch_from_opencode_like, verify_opencode_like_provider, AgentPaths, BuiltinAgentLogic,
-    WriteCtx,
+    client_reasoning_levels, effective_agent_limits, exposed_model_supports_vision, has_port_ref,
+    home_dir, parse_jsonc_lenient, remove_qwitch_from_opencode_like, verify_opencode_like_provider,
+    AgentPaths, BuiltinAgentLogic, WriteCtx,
 };
 use super::IngressPlugin;
 
@@ -112,17 +112,22 @@ fn opencode_model_label(m: &AgentExposedModel, vendor_label: &str) -> String {
 fn opencode_model_entry(m: &AgentExposedModel, vendor_label: &str, v1: bool) -> Value {
     let (ctx_win, out) = effective_agent_limits(m, 200_000, 64_000);
     let name = opencode_model_label(m, vendor_label);
+    let input_modalities = if exposed_model_supports_vision(m) {
+        json!(["text", "image"])
+    } else {
+        json!(["text"])
+    };
     if v1 {
         json!({
             "name": name,
             "limit": { "context": ctx_win, "output": out },
-            "modalities": { "input": ["text", "image"], "output": ["text"] },
+            "modalities": { "input": input_modalities, "output": ["text"] },
             "tool_call": true
         })
     } else {
         let mut entry = json!({
             "name": name,
-            "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+            "capabilities": { "tools": true, "input": input_modalities, "output": ["text"] },
             "limit": { "context": ctx_win, "output": out }
         });
         if let Some(variants) = opencode_reasoning_variants(m) {

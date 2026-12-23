@@ -8,9 +8,9 @@ use crate::domain::{
 };
 
 use super::common::{
-    effective_agent_limits, escape_toml_basic_string, extract_toml_section_block,
-    has_cli_binary_on_path, has_port_ref, home_dir, strip_toml_section, upsert_toml_key_line,
-    AgentPaths, BuiltinAgentLogic, WriteCtx,
+    effective_agent_limits, escape_toml_basic_string, exposed_model_supports_vision,
+    extract_toml_section_block, has_cli_binary_on_path, has_port_ref, home_dir, strip_toml_section,
+    upsert_toml_key_line, AgentPaths, BuiltinAgentLogic, WriteCtx,
 };
 use super::IngressPlugin;
 
@@ -280,6 +280,11 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
                 } else {
                     Value::Null
                 };
+                let input_modalities = if exposed_model_supports_vision(m) {
+                    json!(["text", "image"])
+                } else {
+                    json!(["text"])
+                };
                 json!({
                     "slug": m.wire_model_id,
                     "display_name": m.display_name,
@@ -302,7 +307,7 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
                     "truncation_policy": { "mode": "tokens", "limit": 10000 },
                     "supports_parallel_tool_calls": true,
                     "experimental_supported_tools": [],
-                    "input_modalities": ["text", "image"],
+                    "input_modalities": input_modalities,
                     "prefer_websockets": false
                 })
             })

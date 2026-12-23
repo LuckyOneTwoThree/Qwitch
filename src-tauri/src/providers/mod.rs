@@ -144,6 +144,7 @@ pub(crate) fn egress_manifest(
             "medium".into(),
             "high".into(),
             "xhigh".into(),
+            "max".into(),
         ]),
         entry: None,
         egress_profile: Some(profile),

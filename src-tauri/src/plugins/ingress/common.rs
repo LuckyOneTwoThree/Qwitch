@@ -93,14 +93,40 @@ pub(crate) fn client_reasoning_levels(m: &AgentExposedModel) -> Vec<&'static str
             if has(&["high"]) {
                 levels.push("high");
             }
-            if has(&["xhigh", "x_high", "extra_high"]) || (tool_id == "doubaowork" && has(&["max"]))
-            {
+            if has(&["xhigh", "x_high", "extra_high"]) {
                 levels.push("xhigh");
+            }
+            if has(&["max", "ultra"]) {
+                levels.push("max");
             }
             return levels;
         }
     }
-    vec!["low", "medium", "high", "xhigh"]
+    vec!["low", "medium", "high", "xhigh", "max"]
+}
+
+/// 判断对外暴露模型是否真实支持视觉（图片输入）模态。
+///
+/// 私有协议且上游序列化器会丢弃 `IrPart::Image` 的出口（`trae_cn` / `qoder_cn` / `doubaowork`）
+/// 诚实声明为纯文本；内置标准协议与 `api_*` 出口默认支持图片输入；
+/// 外部插件按 manifest 声明的 `provides.vision` 判定。
+pub(crate) fn exposed_model_supports_vision(m: &AgentExposedModel) -> bool {
+    let tool_id = crate::domain::split_scoped_model_id(&m.wire_model_id)
+        .0
+        .or_else(|| m.model_id.split_once('/').map(|(tid, _)| tid));
+    if let Some(tid) = tool_id {
+        if matches!(tid, "trae_cn" | "qoder_cn" | "doubaowork") {
+            return false;
+        }
+        let is_builtin_or_api =
+            tid.starts_with("api_") || crate::providers::all().iter().any(|p| p.id == tid);
+        if !is_builtin_or_api {
+            if let Some(profile) = crate::plugins::registry::global_egress_profile(tid) {
+                return profile.provides.vision;
+            }
+        }
+    }
+    true
 }
 
 /// 每装机随机网关绑定令牌后缀。由启动期以主密钥派生后注入；未注入时（单元测试/开发）

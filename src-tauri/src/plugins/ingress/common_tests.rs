@@ -708,7 +708,7 @@ fn dsh_models_yaml_declares_reasoning_levels_only_for_supported_models() {
     };
     let yaml = build_dsh_models_yaml(std::slice::from_ref(&supported), "codearts/x");
     assert!(yaml.contains("reasoningEfforts:"), "got:\n{yaml}");
-    for level in ["low", "medium", "high", "xhigh"] {
+    for level in ["low", "medium", "high", "xhigh", "max"] {
         assert!(
             yaml.contains(&format!("              {level}: \"{level}\"")),
             "missing {level} in:\n{yaml}"
@@ -717,9 +717,11 @@ fn dsh_models_yaml_declares_reasoning_levels_only_for_supported_models() {
 
     let variants = opencode_reasoning_variants(&supported).expect("variants");
     let variants = variants.as_array().expect("variant array");
-    assert_eq!(variants.len(), 4);
+    assert_eq!(variants.len(), 5);
     assert_eq!(variants[0]["id"], "low");
     assert_eq!(variants[0]["body"]["reasoning_effort"], "low");
+    assert_eq!(variants[4]["id"], "max");
+    assert_eq!(variants[4]["body"]["reasoning_effort"], "max");
 
     let unsupported = AgentExposedModel {
         supports_reasoning: false,
@@ -728,6 +730,56 @@ fn dsh_models_yaml_declares_reasoning_levels_only_for_supported_models() {
     assert!(opencode_reasoning_variants(&unsupported).is_none());
     let plain = build_dsh_models_yaml(&[unsupported], "codearts/x");
     assert!(!plain.contains("reasoningEfforts"), "got:\n{plain}");
+}
+
+#[test]
+fn exposed_model_vision_modality_matches_egress_capability() {
+    let make = |model_id: &str| AgentExposedModel {
+        key: format!("pool/{model_id}"),
+        pool_id: "pool".into(),
+        pool_name: "Pool".into(),
+        model_id: model_id.into(),
+        display_name: model_id.into(),
+        wire_model_id: model_id.into(),
+        is_claude_disguised: false,
+        account_count: 1,
+        healthy_account_count: 1,
+        tier_summary: "T1×1".into(),
+        is_default: false,
+        collision: false,
+        context_window: Some(200_000),
+        max_output_tokens: None,
+        supports_reasoning: true,
+    };
+
+    for text_only in [
+        "trae_cn/deepseek-v4",
+        "qoder_cn/claude-sonnet-4",
+        "doubaowork/doubao-seed",
+    ] {
+        let m = make(text_only);
+        assert!(
+            !exposed_model_supports_vision(&m),
+            "expected text-only for {text_only}"
+        );
+    }
+    for vision_capable in [
+        "codex_sub/gpt-5",
+        "workbuddy/claude-sonnet-4",
+        "minimax_code_cn/minimax-m2",
+        "codearts/deepseek-v4.1-flash",
+        "api_openai/gpt-4o",
+    ] {
+        let m = make(vision_capable);
+        assert!(
+            exposed_model_supports_vision(&m),
+            "expected vision support for {vision_capable}"
+        );
+    }
+    // Unscoped model id stays backward-compatible (true).
+    assert!(exposed_model_supports_vision(&make(
+        "pool-phase0/deepseek-v4-pro"
+    )));
 }
 
 #[test]

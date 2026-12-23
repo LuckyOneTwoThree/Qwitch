@@ -5,8 +5,8 @@ use crate::adapter::write_private_file_atomic;
 use crate::domain::{AgentBindingOptions, AgentExposedModel, TargetAgentId, WireProtocolKind};
 
 use super::common::{
-    client_reasoning_levels, effective_agent_limits, has_port_ref, home_dir, AgentPaths,
-    BuiltinAgentLogic, WriteCtx,
+    client_reasoning_levels, effective_agent_limits, exposed_model_supports_vision, has_port_ref,
+    home_dir, AgentPaths, BuiltinAgentLogic, WriteCtx,
 };
 use super::IngressPlugin;
 
@@ -32,9 +32,14 @@ fn write_zcode_provider(
     let mut models = serde_json::Map::new();
     for m in exposed {
         let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
+        let input_modalities = if exposed_model_supports_vision(m) {
+            json!(["text", "image"])
+        } else {
+            json!(["text"])
+        };
         models.insert(
             m.wire_model_id.clone(),
-            json!({"name": m.display_name, "limit": {"context": ctx, "output": out}, "modalities": {"input": ["text"], "output": ["text"]}}),
+            json!({"name": m.display_name, "limit": {"context": ctx, "output": out}, "modalities": {"input": input_modalities, "output": ["text"]}}),
         );
     }
     if let Some(obj) = doc.as_object_mut() {

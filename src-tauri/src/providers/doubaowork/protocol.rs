@@ -3042,6 +3042,8 @@ mod tests {
             max_tokens: None,
             thinking: None,
             session: None,
+            raw_body: None,
+            is_compact: false,
         };
         let prompt = build_doubao_prompt(&ir);
         assert!(prompt.len() <= MAX_PROMPT_BYTES);
@@ -3149,6 +3151,8 @@ mod tests {
             max_tokens: None,
             thinking: None,
             session: None,
+            raw_body: None,
+            is_compact: false,
         }
     }
 
@@ -3388,6 +3392,8 @@ mod tests {
             temperature: None,
             thinking: None,
             session: Some(format!("probe-raw-{}", Uuid::new_v4())),
+            raw_body: None,
+            is_compact: false,
         };
         let prompt = build_doubao_prompt(&ir);
         let local_conv_id = format!("local_{}", Uuid::new_v4().simple());
@@ -3502,6 +3508,8 @@ mod tests {
             temperature: None,
             thinking: None,
             session: Some(format!("probe-egress-{}", Uuid::new_v4())),
+            raw_body: None,
+            is_compact: false,
         };
         let started = std::time::Instant::now();
         let mut resp = send_doubao_stream(client, &member, &cred, &ir, "deepseek-v4.1-flash")

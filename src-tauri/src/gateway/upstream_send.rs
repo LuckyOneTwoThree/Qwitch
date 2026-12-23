@@ -221,19 +221,49 @@ pub(crate) async fn send_standard_http_stream(
         crate::domain::resolve_model_limits(Some(member.tool_id.as_str()), &wire_model).1;
     let thinking = plan_thinking(ir_req.thinking, &member.tool_id, protocol, max_output);
     let url = crate::domain::build_upstream_endpoint(&base_url, protocol);
-    let body = match protocol {
-        WireProtocolKind::AnthropicMessages => {
-            to_upstream_anthropic_body(ir_req, &wire_model, true, thinking.anthropic_budget)
+    let body = if ir_req.incoming_protocol == protocol {
+        if let Some(raw) = ir_req.raw_body.as_ref().filter(|v| v.is_object()) {
+            crate::gateway::ir::build_passthrough_upstream_body(
+                raw,
+                protocol,
+                &wire_model,
+                true,
+                ir_req.is_compact,
+                constraints.as_ref(),
+                &thinking,
+            )
+        } else {
+            match protocol {
+                WireProtocolKind::AnthropicMessages => {
+                    to_upstream_anthropic_body(ir_req, &wire_model, true, thinking.anthropic_budget)
+                }
+                WireProtocolKind::OpenaiResponses => to_upstream_openai_responses_body(
+                    ir_req,
+                    &wire_model,
+                    true,
+                    constraints.as_ref(),
+                    thinking.responses_effort,
+                ),
+                WireProtocolKind::OpenaiChat => {
+                    to_upstream_openai_chat_body(ir_req, &wire_model, true, thinking.chat_effort)
+                }
+            }
         }
-        WireProtocolKind::OpenaiResponses => to_upstream_openai_responses_body(
-            ir_req,
-            &wire_model,
-            true,
-            constraints.as_ref(),
-            thinking.responses_effort,
-        ),
-        WireProtocolKind::OpenaiChat => {
-            to_upstream_openai_chat_body(ir_req, &wire_model, true, thinking.chat_effort)
+    } else {
+        match protocol {
+            WireProtocolKind::AnthropicMessages => {
+                to_upstream_anthropic_body(ir_req, &wire_model, true, thinking.anthropic_budget)
+            }
+            WireProtocolKind::OpenaiResponses => to_upstream_openai_responses_body(
+                ir_req,
+                &wire_model,
+                true,
+                constraints.as_ref(),
+                thinking.responses_effort,
+            ),
+            WireProtocolKind::OpenaiChat => {
+                to_upstream_openai_chat_body(ir_req, &wire_model, true, thinking.chat_effort)
+            }
         }
     };
     let mut req = client

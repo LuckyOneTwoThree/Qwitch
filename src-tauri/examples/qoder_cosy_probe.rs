@@ -112,6 +112,8 @@ fn main() {
         temperature: None,
         thinking: None,
         session: None,
+        raw_body: None,
+        is_compact: false,
     };
 
     let model_key = "dfmodel";

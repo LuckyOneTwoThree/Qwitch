@@ -193,6 +193,8 @@ fn build_trae_body_keeps_tools_and_native_tool_turns() {
         temperature: None,
         thinking: None,
         session: None,
+        raw_body: None,
+        is_compact: false,
     };
     let body = build_trae_body(&ir, "deepseek-v4.1-flash").expect("应能构造请求体");
     // Trae 只认字符串形态的 parameters，传对象会被判 4001
@@ -242,6 +244,8 @@ fn build_trae_body_always_sends_max_tokens_default() {
         temperature: None,
         thinking: None,
         session: None,
+        raw_body: None,
+        is_compact: false,
     };
     let route = TraeRouteMeta {
         config_name: "deepseek-v4.1-flash".to_string(),
@@ -273,6 +277,8 @@ fn build_trae_body_session_id_stable_per_session() {
             temperature: None,
             thinking: None,
             session: session.map(str::to_string),
+            raw_body: None,
+            is_compact: false,
         };
         let route = TraeRouteMeta {
             config_name: "deepseek-v4.1-flash".to_string(),
@@ -317,6 +323,8 @@ fn build_trae_body_clamps_default_max_tokens_by_context_window() {
             temperature: None,
             thinking: None,
             session: None,
+            raw_body: None,
+            is_compact: false,
         };
         let route = TraeRouteMeta {
             config_name: "m".to_string(),
@@ -356,6 +364,8 @@ fn build_trae_body_keeps_multimodal_placeholder() {
         temperature: None,
         thinking: None,
         session: None,
+        raw_body: None,
+        is_compact: false,
     };
     let route = TraeRouteMeta {
         config_name: "m".to_string(),
@@ -402,6 +412,8 @@ fn build_trae_body_merges_consecutive_same_role() {
         temperature: None,
         thinking: None,
         session: None,
+        raw_body: None,
+        is_compact: false,
     };
     let route = TraeRouteMeta {
         config_name: "deepseek-v4.1-flash".to_string(),
@@ -447,6 +459,8 @@ fn build_trae_body_without_tools_flattens_calls_to_text() {
         temperature: None,
         thinking: None,
         session: None,
+        raw_body: None,
+        is_compact: false,
     };
     let body = build_trae_body(&ir, "m").expect("应能构造请求体");
     assert!(body.get("tools").is_none(), "没有声明工具就不发 tools");
@@ -475,6 +489,8 @@ fn build_trae_body_with_route_configures_max_mode() {
         temperature: None,
         thinking: None,
         session: None,
+        raw_body: None,
+        is_compact: false,
     };
     let route = TraeRouteMeta {
         config_name: "deepseek-v4.1-flash".to_string(),
@@ -514,6 +530,8 @@ fn build_trae_body_with_route_sends_only_declared_reasoning_effort() {
         temperature: None,
         thinking,
         session: None,
+        raw_body: None,
+        is_compact: false,
     };
     let route = TraeRouteMeta {
         config_name: "deepseek-v4.1-flash".to_string(),
@@ -2893,6 +2911,8 @@ async fn probe_real_trae_upstream_frame_timing() {
         temperature: None,
         thinking: None,
         session: Some(format!("probe-{}", Uuid::new_v4())),
+        raw_body: None,
+        is_compact: false,
     };
     let client = long_running_http_client();
     let started = std::time::Instant::now();
@@ -2965,6 +2985,8 @@ async fn probe_real_qoder_upstream_frame_timing() {
         temperature: None,
         thinking: None,
         session: None,
+        raw_body: None,
+        is_compact: false,
     };
     let client = long_running_http_client();
     let started = std::time::Instant::now();
@@ -3048,6 +3070,8 @@ async fn probe_real_trae_raw_upstream_chunk_timing() {
         temperature: None,
         thinking: None,
         session: Some(format!("probe-raw-{}", Uuid::new_v4())),
+        raw_body: None,
+        is_compact: false,
     };
     let route = resolve_trae_route_meta("trae_cn", "deepseek-v4.1-flash");
     let body = build_trae_body_with_route(&ir, &route).expect("构造请求体");
@@ -4498,6 +4522,8 @@ async fn workbuddy_retries_once_with_system_as_user_on_11128() {
         temperature: None,
         thinking: None,
         session: None,
+        raw_body: None,
+        is_compact: false,
     };
 
     let (code, body_txt) =
@@ -5448,6 +5474,206 @@ async fn codex_sub_responses_stream_uses_passthrough_preserving_events_and_usage
     if !has_local_codex_auth {
         assert_eq!(unmatched.status().as_u16(), 404);
     }
+
+    rt.stop_server();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn build_passthrough_upstream_body_preserves_advanced_fields_and_applies_constraints() {
+    use crate::gateway::ir::build_passthrough_upstream_body;
+    use crate::gateway::reasoning::ThinkingPlan;
+    use crate::plugins::manifest::EgressConstraints;
+
+    let constraints = EgressConstraints {
+        must_stream: true,
+        requires_instructions: true,
+        disallow_store: true,
+        strip_temperature_on_reasoning: true,
+        ..Default::default()
+    };
+    let thinking = ThinkingPlan {
+        responses_effort: Some("high"),
+        chat_effort: Some("high"),
+        anthropic_budget: Some(16_384),
+        ..Default::default()
+    };
+
+    // Responses: 保留 previous_response_id / prompt_cache_key / text.format / freeform apply_patch / web_search
+    let raw_resp = json!({
+        "model": "codex_sub/gpt-5.4",
+        "stream": false,
+        "store": true,
+        "temperature": 0.5,
+        "previous_response_id": "resp_prev_1",
+        "prompt_cache_key": "pck_abc",
+        "text": { "format": { "type": "json_schema", "name": "out" } },
+        "tools": [
+            { "type": "custom", "name": "apply_patch" },
+            { "type": "web_search" }
+        ],
+        "input": []
+    });
+    let out_resp = build_passthrough_upstream_body(
+        &raw_resp,
+        WireProtocolKind::OpenaiResponses,
+        "gpt-5.4",
+        false,
+        false,
+        Some(&constraints),
+        &thinking,
+    );
+    assert_eq!(out_resp["model"], "gpt-5.4");
+    assert_eq!(out_resp["stream"], true);
+    assert_eq!(out_resp["store"], false);
+    assert_eq!(out_resp["instructions"], "You are a helpful assistant.");
+    assert_eq!(out_resp["reasoning"]["effort"], "high");
+    assert!(out_resp.get("temperature").is_none());
+    assert_eq!(out_resp["previous_response_id"], "resp_prev_1");
+    assert_eq!(out_resp["prompt_cache_key"], "pck_abc");
+    assert_eq!(out_resp["text"]["format"]["type"], "json_schema");
+    assert_eq!(out_resp["tools"][0]["type"], "custom");
+    assert_eq!(out_resp["tools"][1]["type"], "web_search");
+
+    // compact 请求不强加 stream 字段
+    let out_compact = build_passthrough_upstream_body(
+        &json!({ "model": "codex_sub/gpt-5.4", "input": [] }),
+        WireProtocolKind::OpenaiResponses,
+        "gpt-5.4",
+        false,
+        true,
+        Some(&constraints),
+        &ThinkingPlan::default(),
+    );
+    assert!(out_compact.get("stream").is_none());
+
+    // Anthropic: 保留 cache_control 与 server tool
+    let raw_anth = json!({
+        "model": "claude-sonnet",
+        "messages": [{
+            "role": "user",
+            "content": [{ "type": "text", "text": "hi", "cache_control": { "type": "ephemeral" } }]
+        }],
+        "tools": [{ "type": "web_search_20250305", "name": "web_search" }]
+    });
+    let out_anth = build_passthrough_upstream_body(
+        &raw_anth,
+        WireProtocolKind::AnthropicMessages,
+        "claude-sonnet-4",
+        true,
+        false,
+        None,
+        &thinking,
+    );
+    assert_eq!(
+        out_anth["messages"][0]["content"][0]["cache_control"]["type"],
+        "ephemeral"
+    );
+    assert_eq!(out_anth["tools"][0]["type"], "web_search_20250305");
+    assert_eq!(out_anth["thinking"]["budget_tokens"], 16_384);
+
+    // Chat: 保留 response_format 与 tool.function.strict
+    let raw_chat = json!({
+        "model": "deepseek-chat",
+        "response_format": { "type": "json_object" },
+        "tools": [{ "type": "function", "function": { "name": "f", "strict": true } }],
+        "messages": []
+    });
+    let out_chat = build_passthrough_upstream_body(
+        &raw_chat,
+        WireProtocolKind::OpenaiChat,
+        "deepseek-chat",
+        true,
+        false,
+        None,
+        &thinking,
+    );
+    assert_eq!(out_chat["response_format"]["type"], "json_object");
+    assert_eq!(out_chat["tools"][0]["function"]["strict"], true);
+    assert_eq!(out_chat["reasoning_effort"], "high");
+}
+
+#[tokio::test]
+async fn responses_compact_returns_501_for_non_responses_egress() {
+    let root = std::env::temp_dir().join(format!("qwitch-compact-501-{}", Uuid::new_v4()));
+    let db = Arc::new(QwitchDatabase::open(&root.join("qwitch.db")).unwrap());
+    let key = [19u8; 32];
+
+    let mut extra = HashMap::new();
+    extra.insert("base_url".into(), "http://127.0.0.1:1".into());
+    let acc = db
+        .upsert_account(
+            &key,
+            Some("Chat Only"),
+            &CredentialEnvelope {
+                tool_id: "custom_api_key".into(),
+                uid: "sk-chat-only".into(),
+                display_name: Some("Chat Only".into()),
+                display_email: None,
+                payload: CredentialPayload::Token {
+                    access_token: "sk-chat-only".into(),
+                    refresh_token: None,
+                    expires_at: None,
+                    extra,
+                },
+            },
+        )
+        .unwrap();
+    let pool = db
+        .create_pool(
+            &key,
+            &CreatePoolInput {
+                id: None,
+                name: "Chat Pool".into(),
+                description: "".into(),
+                scene_tag: "Coding".into(),
+                strategy: PoolStrategy::Order,
+                affinity_mode: AffinityMode::Off,
+                skip_active_client_account: false,
+                cooldown_seconds: 60,
+                auto_refresh_on_401: false,
+                fallback_api_key_enabled: true,
+                members: vec![CreatePoolMemberInput {
+                    account_id: acc.id,
+                    supported_models: vec!["gpt-chat-only".into()],
+                    tier: MemberTier::T1Primary,
+                }],
+                enabled_model_ids: None,
+            },
+        )
+        .unwrap();
+    db.upsert_agent_binding(&crate::storage::pools::StoredAgentBinding {
+        agent_id: crate::domain::AgentId::from(crate::domain::TargetAgentId::Opencode),
+        mounted_pool_ids: vec![pool.id],
+        default_model_key: None,
+        options: Default::default(),
+        status: crate::domain::AgentBindingStatus::Bound,
+        last_hit_at: None,
+    })
+    .unwrap();
+
+    let rt = Arc::new(GatewayRuntime::new());
+    {
+        rt.inner.lock().unwrap().port = 0;
+    }
+    let port = rt
+        .start_server(Arc::clone(&db), key, Arc::new(HashMap::new()))
+        .await
+        .expect("start gateway");
+
+    let client = reqwest::Client::new();
+    let token = crate::agent_wiring::agent_token(crate::domain::TargetAgentId::Opencode);
+    let resp = client
+        .post(format!("http://127.0.0.1:{port}/v1/responses/compact"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "model": "gpt-chat-only",
+            "input": [{ "role": "user", "content": "compact me" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 501);
 
     rt.stop_server();
     let _ = std::fs::remove_dir_all(&root);

@@ -143,6 +143,38 @@ pub fn build_upstream_endpoint(base_url: &str, protocol: WireProtocolKind) -> St
     endpoint
 }
 
+/// 构造 `/responses/compact` 端点 URL（保留 `#` 严格路径模式与查询串）。
+pub fn build_responses_compact_endpoint(base_url: &str) -> String {
+    let base = build_upstream_endpoint(base_url, WireProtocolKind::OpenaiResponses);
+    let (base_no_frag, frag_part) = match base.split_once('#') {
+        Some((b, f)) => (b, Some(f)),
+        None => (base.as_str(), None),
+    };
+    let (base_no_query, query_part) = match base_no_frag.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (base_no_frag, None),
+    };
+    let trimmed = base_no_query.trim_end_matches('/');
+    let mut endpoint = if trimmed.ends_with("/compact") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/compact")
+    };
+    if let Some(q) = query_part {
+        if !q.is_empty() {
+            endpoint.push('?');
+            endpoint.push_str(q);
+        }
+    }
+    if let Some(f) = frag_part {
+        if !f.is_empty() {
+            endpoint.push('#');
+            endpoint.push_str(f);
+        }
+    }
+    endpoint
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ApiAuthScheme {
@@ -393,6 +425,26 @@ mod tests {
                 WireProtocolKind::OpenaiChat
             ),
             "https://relay.example.com/custom/chat"
+        );
+    }
+
+    #[test]
+    fn build_responses_compact_endpoint_handles_strict_hash_and_query() {
+        assert_eq!(
+            build_responses_compact_endpoint("https://chatgpt.com/backend-api/codex/responses#"),
+            "https://chatgpt.com/backend-api/codex/responses/compact"
+        );
+        assert_eq!(
+            build_responses_compact_endpoint("https://api.openai.com"),
+            "https://api.openai.com/v1/responses/compact"
+        );
+        assert_eq!(
+            build_responses_compact_endpoint("https://api.openai.com/v1?api-version=2026-01"),
+            "https://api.openai.com/v1/responses/compact?api-version=2026-01"
+        );
+        assert_eq!(
+            build_responses_compact_endpoint("https://proxy.example.com/v1/responses/compact#"),
+            "https://proxy.example.com/v1/responses/compact"
         );
     }
 }

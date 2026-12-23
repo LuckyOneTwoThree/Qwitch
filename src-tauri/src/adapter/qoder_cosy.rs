@@ -632,6 +632,8 @@ mod tests {
             temperature: None,
             thinking: None,
             session: None,
+            raw_body: None,
+            is_compact: false,
         };
         let b = build_qoder_body(
             &ir,

@@ -991,6 +991,7 @@ pub(super) async fn handle_http_connection(
     let ir_req = {
         let mut r = ir_req;
         r.session = session_key.clone();
+        r.is_compact = path == "/v1/responses/compact";
         r
     };
     let affinity_session_key =
@@ -1181,6 +1182,7 @@ pub(super) async fn handle_http_connection(
 
     let mut attempts = plan.skipped_attempts;
     let mut final_ir_resp: Option<(IrResponse, PoolMember)> = None;
+    let mut final_compact_body: Option<String> = None;
     let t_start = std::time::Instant::now();
     // 收集“凭据失效”这类永久性鉴权失败的账号与文案；若整个池只因它失败，
     // 最终返回 503 + 精确指引，而不是误导性的 502 first byte。
@@ -1257,7 +1259,9 @@ pub(super) async fn handle_http_connection(
                 ResponsesFromOpenAi,
                 ResponsesFromAnthropic,
             }
-            let stream_kind = if ir_req.stream {
+            let stream_kind = if ir_req.is_compact {
+                None
+            } else if ir_req.stream {
                 if ir_req.incoming_protocol == upstream_proto {
                     Some(StreamKind::Passthrough)
                 } else if ir_req.incoming_protocol == WireProtocolKind::OpenaiChat
@@ -2054,6 +2058,20 @@ pub(super) async fn handle_http_connection(
                 }
                 continue;
             }
+            if ir_req.is_compact && upstream_proto != WireProtocolKind::OpenaiResponses {
+                attempts.push(RoutingAttempt {
+                    account_label: cand.label.clone(),
+                    tool_id: cand.tool_id.clone(),
+                    model: plan.effective_model.clone(),
+                    tier: Some(cand.tier),
+                    outcome: RoutingAttemptOutcome::SkippedIncompatible,
+                    latency_ms: 0,
+                    detail: format!(
+                        "不支持 /v1/responses/compact（上游协议为 {upstream_proto:?}）"
+                    ),
+                });
+                continue;
+            }
             let uses_subprocess =
                 crate::plugins::snapshot::global_registry_snapshot().is_some_and(|snap| {
                     snap.records.get(cand.tool_id.as_str()).is_some_and(|r| {
@@ -2287,6 +2305,9 @@ pub(super) async fn handle_http_connection(
                         cand.account_id.clone(),
                         cand.tool_id.clone(),
                     );
+                    if ir_req.is_compact {
+                        final_compact_body = Some(body_txt);
+                    }
                     final_ir_resp = Some((ir_resp, cand.clone()));
                     break;
                 }
@@ -2452,6 +2473,30 @@ pub(super) async fn handle_http_connection(
     }
 
     let Some((ir_resp, winner)) = final_ir_resp else {
+        if ir_req.is_compact
+            && attempts.iter().all(|a| {
+                matches!(
+                    a.outcome,
+                    RoutingAttemptOutcome::SkippedIncompatible
+                        | RoutingAttemptOutcome::SkippedActive
+                )
+            })
+        {
+            let err = json!({
+                "error": {
+                    "type": "not_implemented",
+                    "message": "Current pool egress does not support /v1/responses/compact; please route to an OpenAI Responses egress or use Codex native sign-in."
+                }
+            });
+            return write_http_response(
+                stream,
+                "501 Not Implemented",
+                "application/json",
+                err.to_string().as_bytes(),
+                &[],
+            )
+            .await;
+        }
         // 若因用户点击一键暂停而在途取消退出循环，直接返回 403 协议标准错误体，避免误报 502。
         if attempts
             .last()
@@ -2745,7 +2790,16 @@ pub(super) async fn handle_http_connection(
     })
     .await;
 
-    if ir_req.stream {
+    if let Some(raw_compact) = final_compact_body {
+        write_http_response(
+            stream,
+            "200 OK",
+            "application/json",
+            raw_compact.as_bytes(),
+            &[],
+        )
+        .await
+    } else if ir_req.stream {
         let sse = match ir_req.incoming_protocol {
             WireProtocolKind::AnthropicMessages => to_anthropic_messages_sse(&ir_resp),
             WireProtocolKind::OpenaiResponses => to_openai_responses_sse(&ir_resp),

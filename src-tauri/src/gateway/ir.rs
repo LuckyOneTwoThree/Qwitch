@@ -150,6 +150,12 @@ pub struct IrRequest {
     /// 若每轮换新 session，Trae 会把每轮当成全新对话、丢失上下文，多轮工具任务会退化成
     /// 「回个短句、不干活」。其它上游可忽略此字段。
     pub session: Option<String>,
+    /// 原始请求 JSON（仅来自网关 HTTP 入口解析时携带），用于同协议最小改写透传，
+    /// 避免经 IR 重组丢失 `previous_response_id`、`cache_control`、`apply_patch`、
+    /// `web_search`、`response_format`、`strict` 等高级协议语义。
+    pub raw_body: Option<Value>,
+    /// 是否为 `/v1/responses/compact` 紧凑化请求。
+    pub is_compact: bool,
 }
 
 impl IrRequest {
@@ -566,6 +572,8 @@ pub fn parse_openai_chat_request(body: &Value) -> Result<IrRequest, String> {
         temperature,
         thinking: parse_chat_thinking(body),
         session: None,
+        raw_body: Some(body.clone()),
+        is_compact: false,
     })
 }
 
@@ -709,6 +717,8 @@ pub fn parse_anthropic_messages_request(body: &Value) -> Result<IrRequest, Strin
         temperature,
         thinking: parse_anthropic_thinking(body),
         session: None,
+        raw_body: Some(body.clone()),
+        is_compact: false,
     })
 }
 
@@ -887,7 +897,84 @@ pub fn parse_openai_responses_request(body: &Value) -> Result<IrRequest, String>
         temperature,
         thinking: parse_responses_thinking(body),
         session: None,
+        raw_body: Some(body.clone()),
+        is_compact: false,
     })
+}
+
+/// 同协议请求级最小改写透传：保留全部未知字段、原生 tools/items、`cache_control` 等，
+/// 仅重写 `model`、`stream`（compact 请求不强加），按需补默认思考档，并严格叠加 `EgressConstraints`。
+pub fn build_passthrough_upstream_body(
+    raw_body: &Value,
+    protocol: WireProtocolKind,
+    upstream_model: &str,
+    stream: bool,
+    is_compact: bool,
+    constraints: Option<&EgressConstraints>,
+    thinking: &crate::gateway::reasoning::ThinkingPlan,
+) -> Value {
+    let mut body = raw_body.clone();
+    let Some(map) = body.as_object_mut() else {
+        return body;
+    };
+    map.insert("model".to_string(), json!(upstream_model));
+    if !is_compact {
+        let effective_stream = stream || constraints.is_some_and(|c| c.must_stream);
+        map.insert("stream".to_string(), json!(effective_stream));
+    }
+    match protocol {
+        WireProtocolKind::OpenaiResponses => {
+            if let Some(effort) = thinking.responses_effort {
+                if !map.contains_key("reasoning") {
+                    map.insert("reasoning".to_string(), json!({ "effort": effort }));
+                }
+            }
+        }
+        WireProtocolKind::OpenaiChat => {
+            if let Some(effort) = thinking.chat_effort {
+                if !map.contains_key("reasoning_effort")
+                    && !map.contains_key("thinking")
+                    && !map.contains_key("enable_thinking")
+                {
+                    map.insert("reasoning_effort".to_string(), json!(effort));
+                }
+            }
+        }
+        WireProtocolKind::AnthropicMessages => {
+            if let Some(budget) = thinking.anthropic_budget {
+                if !map.contains_key("thinking") {
+                    map.insert(
+                        "thinking".to_string(),
+                        json!({ "type": "enabled", "budget_tokens": budget }),
+                    );
+                }
+            }
+        }
+    }
+    if let Some(c) = constraints {
+        if c.disallow_store {
+            map.insert("store".to_string(), json!(false));
+        }
+        if c.requires_instructions
+            && map
+                .get("instructions")
+                .and_then(Value::as_str)
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            map.insert(
+                "instructions".to_string(),
+                json!("You are a helpful assistant."),
+            );
+        }
+        if c.strip_temperature_on_reasoning
+            && (map.contains_key("reasoning")
+                || map.contains_key("thinking")
+                || map.contains_key("reasoning_effort"))
+        {
+            map.remove("temperature");
+        }
+    }
+    body
 }
 
 fn parse_image_url_part(val: Option<&Value>) -> Option<IrPart> {

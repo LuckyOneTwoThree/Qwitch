@@ -17,6 +17,34 @@
 - **安全**：凭据、权限、依赖漏洞相关
 - **升级注意**：升级到该版本时必须知道的事
 
+## [0.13.1] - 2026-12-23
+
+稳定性与协议保真度更新：新增侧边栏快速上手清单与同协议最小改写透传，对齐 MiniMax 新版签到协议与双 UID 识别回写，完善全 Agent 思考档位与视觉模态声明，并优化 macOS 悬浮驾驶舱交互与稳定性。
+
+### 新增
+
+- **新用户快速上手清单**：左侧栏迷你进度卡与居中聚焦弹窗引导（涵盖添加账号、挂载 Agent、启动网关与开启悬浮驾驶舱），主工作区零空间占用，已完成用户自动静默收起。
+- **网关同协议请求级最小改写透传与 `/v1/responses/compact` 分流**：保留原协议高级字段、原生工具与缓存控制头，减少跨协议转换损耗；非 Responses 上游收到 compact 请求时显式分流或报错。
+- **全 Agent 思考档位与诚实视觉模态声明**：补齐 `max` / `xhigh` 思考档位（OpenAI 协议端自动夹紧至 `xhigh` 防 400）；按出口真实能力声明图片输入模态，私有纯文本协议不再误宣告视觉支持，调度层同步按图像能力过滤候选账号。
+
+### 修复
+
+- **MiniMax Code 每日签到协议对齐**：迁移至 `code.minimax.cn` 并补齐桌面端完整指纹头与 `x-timestamp` / `x-signature` / `yy` 签名参数，新增领后二次查态校验，避免未到账被静默覆盖为已领取。
+- **双 UID 账号识别与保活回写**：有道龙虾（LobsterAI）、MiniMax Code 与 Qoder 统一使用多候选 UID 识别本机在登账号，并补齐本地凭据回收、令牌刷新回写与保活同步，防止双 UID 账号错位或漏刷。
+- **网关协议桥接与多会话稳定性**：
+  - 统一 `codex_sub` 上游协议判定为 OpenAI Responses 并补齐流式透传回归；禁止 Codex 未匹配作用域模型静默回落或泄露至个人 OpenAI 额度。
+  - 补齐多会话亲和键提取与确定性会话指纹兜底（剥离动态片段、避免短句首尾轮漂移），WorkBuddy 复用稳定 `X-Conversation-ID`。
+  - 跨协议保留 `Thinking ↔ reasoning_content` 推理历史，并对严格遵循 OpenAI schema 的上游做白名单过滤避免 400；修复透传注入思考时 Anthropic `max_tokens` / `temperature` / `top_k` / `top_p` 约束、OpenAI Chat 流式 `stream_options.include_usage`、`disallow_store` 下 `previous_response_id` 与 compact 防御性字段清理。
+  - 补全 `tool_supports_reasoning` 覆盖范围并消除同池跨厂商泄漏；修复 Codex 目录判定 `apply_patch_tool_type` 时未读 `model_id` 的问题；统一 `running_clients` 为空时的冷却估算口径。
+- **悬浮驾驶舱与快速上手体验**：
+  - macOS 升级为非激活 `NSPanel` 并增加 KVO 子类保护，点击不激活主窗口；改用 CoreGraphics 全局事件计数器监听外部点击收起并去重 Pin → Unpin 监听任务。
+  - 抽屉高度实时贴合内容且不打断展开动画；优化拖拽左键判定与元素外松手防卡；修复设置页「查看快速上手清单」在已挂载状态无法重开、老用户启动闪现与小屏滚动/层级问题。
+- **错误码本地化**：Agent 状态投影统一经 `localizeBackendError` 翻译 `restartHint` / `driftReason` / `proxyWarning`，修复 `ERR_MINIMAX_CODE_RESTART_REQUIRED` 等错误码原样显示。
+
+### 变更
+
+- 补充开源社区规范文档（`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md` 与 Issue/PR 模板），同步现行适配、网关与驾驶舱设计文档。
+
 ## [0.13.0] - 2026-12-21
 
 新增「额度常驻感知与悬浮胶囊驾驶舱」：不打开主窗口也能掌握瓶颈出口、在途请求与实测速度，并就地切换同模型出口、暂停异常 Agent 或启停网关；同时修复 WorkBuddy 国际版内置登录、冷启动状态竞态与多项发版前评审缺陷。

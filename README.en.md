@@ -495,7 +495,11 @@ Every backend IPC command is declared in `lib.rs` (`generate_handler!`) and expl
 
 ## Contributing
 
-Issues and PRs are welcome. Before opening a PR, make sure `npm run verify`, `cargo test`, and `cargo clippy --all-targets -- -D warnings` pass. Use conventional commit prefixes (`feat:`, `fix:`, `docs:`, etc.) and describe your changes and verification steps in the PR.
+Issues and PRs are welcome. Before opening a PR, make sure `npm run verify:all` (frontend gates plus Rust fmt / clippy / test) passes, and review:
+
+- [Contributing Guide (CONTRIBUTING.md)](CONTRIBUTING.md) — dev setup, engineering guardrails, commit and PR conventions
+- [Security Policy (SECURITY.md)](SECURITY.md) — private vulnerability reporting and local trust boundaries (never post real credentials publicly)
+- [Code of Conduct (CODE_OF_CONDUCT.md)](CODE_OF_CONDUCT.md) — community standards and acceptable-use boundaries
 
 Found a bug, a broken tool/Agent integration, or want to discuss a feature? Open an [Issue](https://github.com/LuckyOneTwoThree/Qwitch/issues).
 

@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 🔒 安全漏洞私密报告 / Security Vulnerability
+    url: https://github.com/LuckyOneTwoThree/Qwitch/security/advisories/new
+    about: 请勿在公开 Issue 中披露漏洞或粘贴真实凭据（参见 SECURITY.md）
+  - name: 📖 错误码手册 / Error Code Reference
+    url: https://github.com/LuckyOneTwoThree/Qwitch/blob/main/docs/ERROR_CODES.md
+    about: 遇到 ERR_* 错误码时可先在此查询三语说明与排查线索
+  - name: 🤝 贡献指南 / Contributing Guide
+    url: https://github.com/LuckyOneTwoThree/Qwitch/blob/main/CONTRIBUTING.md
+    about: 提交 PR、开发插件或参与翻译前请先阅读

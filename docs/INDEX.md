@@ -19,6 +19,10 @@
 |---|---|
 | `README.md` / `README.en.md` | 产品门面：能力矩阵、快速开始、支持的工具与 Agent。中英需成对更新 |
 | `CHANGELOG.md` | 按版本倒序的发布说明；发版时补段落 |
+| `CONTRIBUTING.md` | 贡献指南：参与方式、开发环境、工程红线、提交前门禁与 PR 规范 |
+| `SECURITY.md` | 安全策略：支持版本、私密漏洞报告渠道、本地信任边界与签名说明 |
+| `CODE_OF_CONDUCT.md` | 社区行为准则与项目合规红线（参考 Contributor Covenant v2.1） |
+| `.github/PULL_REQUEST_TEMPLATE.md` | PR 描述模板与提交前自查清单（配套 `.github/ISSUE_TEMPLATE/` 表单） |
 | `docs/I18N_GUIDE.md` | 词典按域拆分后的组织方式、审计命令、新增文案规范（2026-12-12 重写） |
 | `docs/UI_SYSTEM.md` | 设计 token、动效约定、Windows 性能红线，与 `npm run audit:ui` 一一对应 |
 | `docs/ADAPTER_SPEC.md` | 各工具本地存储路径、错误码语义、额度解析、切号约束——厂商知识最细的一份；厂商清单指向 `providers/mod.rs::ALL` |

@@ -1,0 +1,55 @@
+name: 新工具 / Agent 适配申请 / Adapter Request
+description: 申请支持新的 AI 订阅工具、Agent 客户端，或反馈既有协议变更
+title: "[Adapter] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        建议先查阅 `docs/ADAPTER_SPEC.md` 与 `docs/PLUGIN_ARCHITECTURE_DESIGN.md`，确认是否可通过外部声明式或脚本插件快速接入。
+        **切勿在公开 Issue 中上传真实账号凭据、Cookie 或完整会话文件。**
+
+  - type: dropdown
+    id: request_type
+    attributes:
+      label: 申请类型 / Request Type
+      options:
+        - 新订阅工具 / 出口适配器（Egress）
+        - 新 Agent 客户端接入（Ingress）
+        - 现有工具或客户端协议变更
+    validations:
+      required: true
+
+  - type: input
+    id: tool_name
+    attributes:
+      label: 工具 / 客户端名称及官网
+      placeholder: 例如 Example Code (https://example.com)
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: 支持的平台 / Platforms
+      options:
+        - label: macOS
+        - label: Windows
+
+  - type: textarea
+    id: clues
+    attributes:
+      label: 已知线索（脱敏）
+      description: 如你了解其本地配置路径、认证方式（OAuth / Cookie / Token）、额度接口、协议格式（OpenAI / Anthropic）等，欢迎补充。
+      placeholder: 仅填写路径结构与字段名，切勿贴真实凭据值。
+    validations:
+      required: true
+
+  - type: dropdown
+    id: help_willingness
+    attributes:
+      label: 是否愿意协助验证或提交 PR？
+      options:
+        - 可以协助本机测试验证
+        - 愿意尝试编写插件或提交 PR
+        - 暂时仅提交需求建议

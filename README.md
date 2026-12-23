@@ -506,7 +506,11 @@ Qwitch/
 
 ## 贡献
 
-欢迎 Issue 和 PR。提交前请确保 `npm run verify`、`cargo test` 和 `cargo clippy --all-targets -- -D warnings` 通过。提交信息使用 `feat:`、`fix:`、`docs:` 等前缀，并在 PR 里说明改动和验证方式。
+欢迎 Issue 和 PR。提交前请确保 `npm run verify:all`（含前端门禁与 Rust fmt / clippy / test）通过，并先阅读：
+
+- [贡献指南（CONTRIBUTING.md）](CONTRIBUTING.md) — 开发环境、工程红线、提交与 PR 规范
+- [安全策略（SECURITY.md）](SECURITY.md) — 私密漏洞报告渠道与本地信任边界（请勿在公开 Issue 披露漏洞或贴真实凭据）
+- [行为准则（CODE_OF_CONDUCT.md）](CODE_OF_CONDUCT.md) — 社区交流准则与合规红线
 
 遇到问题、发现某个工具或 Agent 不工作，或者想讨论新功能，请到 [Issues](https://github.com/LuckyOneTwoThree/Qwitch/issues) 反馈。
 

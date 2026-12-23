@@ -1,0 +1,88 @@
+name: Bug 反馈 / Bug Report
+description: 报告程序异常、额度/签到不准、切号失败或网关问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请**务必脱敏**：不要粘贴真实 Token、Cookie、API Key、主密钥、`qwitch.db` 或导出备份文件。
+        若涉及安全漏洞，请改用 [私密安全报告通道](https://github.com/LuckyOneTwoThree/Qwitch/security/advisories/new)。
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统 / OS
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows 10/11 (x64)
+        - 其他 / Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Qwitch 版本 / Version
+      placeholder: 例如 v0.13.0 或 main 分支 commit hash
+    validations:
+      required: true
+
+  - type: dropdown
+    id: module
+    attributes:
+      label: 涉及模块 / Module
+      options:
+        - 账号额度与签到
+        - 桌面 / CLI 切号
+        - 本地网关与号池
+        - Agent 接入与挂载
+        - 悬浮驾驶舱与通知
+        - 插件中心 / 外部插件
+        - 备份与跨机迁移
+        - 其他 / UI / i18n
+    validations:
+      required: true
+
+  - type: input
+    id: tool_or_agent
+    attributes:
+      label: 涉及的订阅工具或 Agent（如有）
+      placeholder: 例如 MiniMax Code CN / Trae CN / Codex / Claude Code CLI
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to Reproduce
+      placeholder: |
+        1. 打开 ...
+        2. 点击 ...
+        3. 看到错误 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: 期望行为与实际行为 / Expected vs Actual
+      placeholder: 描述你期望发生什么，以及实际发生了什么。
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志或错误码（可选）
+      description: 可从「操作日志」复制已脱敏记录，或粘贴界面报错的 ERR_* 错误码。
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认 / Pre-submission checks
+      options:
+        - label: 我已确认移除所有真实 Token、Cookie、API Key、手机号等敏感信息
+          required: true
+        - label: 我已尝试查阅 docs/ERROR_CODES.md 并确认使用的是最新版本或已注明版本号
+          required: true

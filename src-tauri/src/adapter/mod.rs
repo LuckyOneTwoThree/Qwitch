@@ -450,6 +450,12 @@ pub trait ToolAdapter: Send + Sync {
         None
     }
 
+    /// 纯本地只读探测当前客户端登录账号的所有有效 UID 候选（主 UID 优先，
+    /// 兼容客户端升级或不同导入途径产生的历史别名，例如 LobsterAI 的 `id` 与 `yid`）。
+    fn detect_local_active_uids(&self, host: &dyn PlatformHost) -> Vec<String> {
+        self.detect_local_active_uid(host).into_iter().collect()
+    }
+
     /// 纯本地判定「客户端当前是否**明确没登录**」。
     ///
     /// `detect_local_active_uid` 返回 `None` 同时覆盖「没登录」和「本机没装/没数据」，

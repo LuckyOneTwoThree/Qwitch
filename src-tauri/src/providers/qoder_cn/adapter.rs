@@ -1070,28 +1070,43 @@ impl ToolAdapter for QoderAdapter {
         &self.manifest
     }
 
-    fn detect_local_active_uid(&self, host: &dyn PlatformHost) -> Option<String> {
-        let config_dir = host.client_config_dir("qoder_cn").ok()?;
+    fn detect_local_active_uids(&self, host: &dyn PlatformHost) -> Vec<String> {
+        let mut out = Vec::new();
+        let Ok(config_dir) = host.client_config_dir("qoder_cn") else {
+            return out;
+        };
         if !config_dir.join(AUTH_DAT_FILE).is_file() {
-            return None;
+            return out;
         }
+        let mut push_unique = |candidate: Option<String>| {
+            if let Some(uid) = candidate {
+                let trimmed = uid.trim();
+                if !trimmed.is_empty()
+                    && !CredentialEnvelope::is_fallback_uid(trimmed)
+                    && !out.iter().any(|existing| existing == trimmed)
+                {
+                    out.push(trimmed.to_string());
+                }
+            }
+        };
         if let Some(dot_dir) = Self::qoder_dot_dir() {
             if let Ok(status_bytes) = std::fs::read(dot_dir.join(".qoder-app-status.json")) {
                 if let Ok(status_json) = serde_json::from_slice::<Value>(&status_bytes) {
-                    if let Some(avatar_uid) = status_json
-                        .get("avatar_url")
-                        .and_then(|v| v.as_str())
-                        .and_then(Self::extract_uid_from_avatar_url)
-                    {
-                        if !CredentialEnvelope::is_fallback_uid(&avatar_uid) {
-                            return Some(avatar_uid);
-                        }
-                    }
+                    push_unique(
+                        status_json
+                            .get("avatar_url")
+                            .and_then(|v| v.as_str())
+                            .and_then(Self::extract_uid_from_avatar_url),
+                    );
                 }
             }
         }
-        Self::read_uid_from_main_sqlite(&config_dir)
-            .filter(|uid| !CredentialEnvelope::is_fallback_uid(uid))
+        push_unique(Self::read_uid_from_main_sqlite(&config_dir));
+        out
+    }
+
+    fn detect_local_active_uid(&self, host: &dyn PlatformHost) -> Option<String> {
+        self.detect_local_active_uids(host).into_iter().next()
     }
 
     async fn import_from_local(

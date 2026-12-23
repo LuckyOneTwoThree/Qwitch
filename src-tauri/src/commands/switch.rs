@@ -834,13 +834,14 @@ impl crate::scheduler::ClientSwitcher for AppStateClientSwitcher {
         // 一旦 set_active_on_client 落库失败导致库内滞后，就会错误跳过切回、把用户留在
         // 临停账号上。适配器能识别本机在登 uid 时以磁盘为准，识别不到再退回库内标记。
         if let Some(adapter) = self.resolve_adapter(tool_id) {
-            if let Some(uid) = adapter.detect_local_active_uid(self.host.as_ref()) {
-                if !uid.trim().is_empty()
-                    && !crate::domain::CredentialEnvelope::is_fallback_uid(&uid)
+            for uid in adapter.detect_local_active_uids(self.host.as_ref()) {
+                let trimmed = uid.trim();
+                if !trimmed.is_empty()
+                    && !crate::domain::CredentialEnvelope::is_fallback_uid(trimmed)
                 {
                     if let Ok(Some((id, _))) =
                         self.db
-                            .find_account_id_by_uid(&self.master_key, tool_id, &uid)
+                            .find_account_id_by_uid(&self.master_key, tool_id, trimmed)
                     {
                         return Some(id);
                     }

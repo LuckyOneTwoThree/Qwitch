@@ -879,19 +879,18 @@ pub async fn reconcile_active_accounts(
         .map(|(k, v)| (k.clone(), Arc::clone(v)))
         .collect();
 
-    let (detected, logged_out): (Vec<(String, String)>, Vec<String>) =
+    let (detected, logged_out): (Vec<(String, Vec<String>)>, Vec<String>) =
         tokio::task::spawn_blocking(move || {
             let mut detected = Vec::new();
             let mut logged_out = Vec::new();
             for (tool_id, adapter) in candidates {
-                match adapter.detect_local_active_uid(host.as_ref()) {
-                    Some(uid) => detected.push((tool_id, uid)),
+                let uids = adapter.detect_local_active_uids(host.as_ref());
+                if !uids.is_empty() {
+                    detected.push((tool_id, uids));
+                } else if adapter.detect_local_logged_out(host.as_ref()) == Some(true) {
                     // 客户端明确登出：必须在下一轮把「本机使用中」清掉，
                     // 否则卡片会停在既不能关联本机、也不能切号的死胡同
-                    None if adapter.detect_local_logged_out(host.as_ref()) == Some(true) => {
-                        logged_out.push(tool_id)
-                    }
-                    None => {}
+                    logged_out.push(tool_id);
                 }
             }
             (detected, logged_out)
@@ -899,9 +898,13 @@ pub async fn reconcile_active_accounts(
         .await
         .map_err(|e| format!("ERR_ACTIVE_ACCOUNT_PROBE_FAILED|{e}"))?;
 
-    for (tool_id, uid) in detected {
-        let trimmed = uid.trim();
-        if trimmed.is_empty() || crate::domain::CredentialEnvelope::is_fallback_uid(trimmed) {
+    for (tool_id, uids) in detected {
+        let valid_uids: Vec<&str> = uids
+            .iter()
+            .map(|u| u.trim())
+            .filter(|u| !u.is_empty() && !crate::domain::CredentialEnvelope::is_fallback_uid(u))
+            .collect();
+        if valid_uids.is_empty() {
             continue;
         }
         let _backup_read_guard = state.backup_rwlock.read().await;
@@ -911,44 +914,52 @@ pub async fn reconcile_active_accounts(
             return Ok(());
         }
         let current_active = state.db.get_active_account_id(&tool_id).ok().flatten();
-        match state
-            .db
-            .find_account_id_by_uid(&state.master_key, &tool_id, trimmed)
-        {
-            Ok(Some((id, _))) => {
-                if current_active.as_deref() != Some(id.as_str())
-                    && state.db.set_active_on_client(&tool_id, &id).is_ok()
+        let mut matched_id: Option<String> = None;
+        let mut saw_err = false;
+        for uid in valid_uids {
+            match state
+                .db
+                .find_account_id_by_uid(&state.master_key, &tool_id, uid)
+            {
+                Ok(Some((id, _))) => {
+                    matched_id = Some(id);
+                    break;
+                }
+                Ok(None) => {}
+                Err(_) => saw_err = true,
+            }
+        }
+        if let Some(id) = matched_id {
+            if current_active.as_deref() != Some(id.as_str())
+                && state.db.set_active_on_client(&tool_id, &id).is_ok()
+            {
+                let _ = app.emit("qwitch://account-updated", &id);
+            }
+            if let Some(adapter) = super::tool_adapter(&state, &tool_id) {
+                let lock = state.gateway.refresh_lock_for(&id);
+                let _guard = lock.lock().await;
+                if state.switching_in_progress.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                if sync_active_local_credential_if_fresher(
+                    &state.db,
+                    &state.master_key,
+                    &state.host,
+                    &adapter,
+                    &id,
+                )
+                .await
                 {
                     let _ = app.emit("qwitch://account-updated", &id);
-                }
-                if let Some(adapter) = super::tool_adapter(&state, &tool_id) {
-                    let lock = state.gateway.refresh_lock_for(&id);
-                    let _guard = lock.lock().await;
-                    if state.switching_in_progress.load(Ordering::SeqCst) {
-                        return Ok(());
-                    }
-                    if sync_active_local_credential_if_fresher(
-                        &state.db,
-                        &state.master_key,
-                        &state.host,
-                        &adapter,
-                        &id,
-                    )
-                    .await
-                    {
-                        let _ = app.emit("qwitch://account-updated", &id);
-                        let _ = app.emit("qwitch://logs-updated", ());
-                    }
+                    let _ = app.emit("qwitch://logs-updated", ());
                 }
             }
-            Ok(None) => {
-                if let Ok(cleared) = state.db.clear_active_on_client(&tool_id) {
-                    if cleared > 0 {
-                        let _ = app.emit("qwitch://account-updated", &tool_id);
-                    }
+        } else if !saw_err {
+            if let Ok(cleared) = state.db.clear_active_on_client(&tool_id) {
+                if cleared > 0 {
+                    let _ = app.emit("qwitch://account-updated", &tool_id);
                 }
             }
-            Err(_) => {}
         }
     }
 

@@ -896,6 +896,28 @@ impl LobsterAiAdapter {
         }
     }
 
+    fn push_unique_uid(out: &mut Vec<String>, candidate: Option<String>) {
+        if let Some(uid) = candidate {
+            let trimmed = uid.trim();
+            if !trimmed.is_empty()
+                && !CredentialEnvelope::is_fallback_uid(trimmed)
+                && !out.iter().any(|existing| existing == trimmed)
+            {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+
+    fn credential_yid(cred: &CredentialEnvelope) -> Option<&str> {
+        match &cred.payload {
+            CredentialPayload::Token { extra, .. } => extra
+                .get(EXTRA_YID)
+                .map(String::as_str)
+                .filter(|s| !s.is_empty()),
+            _ => None,
+        }
+    }
+
     async fn try_reclaim_fresher_from_disk(
         &self,
         cred: &CredentialEnvelope,
@@ -905,11 +927,18 @@ impl LobsterAiAdapter {
         if CredentialEnvelope::is_fallback_uid(&cred.uid) {
             return None;
         }
-        if self.detect_local_active_uid(host).as_deref() != Some(cred.uid.as_str()) {
+        if !self
+            .detect_local_active_uids(host)
+            .iter()
+            .any(|u| u == &cred.uid)
+        {
             return None;
         }
         let incoming = self.import_from_local(host).await.ok()?;
-        if incoming.uid != cred.uid {
+        let same_account = incoming.uid == cred.uid
+            || Self::credential_yid(&incoming) == Some(cred.uid.as_str())
+            || Self::credential_yid(cred) == Some(incoming.uid.as_str());
+        if !same_account {
             return None;
         }
         let incoming_tokens = Self::extract_tokens(&incoming).ok()?;
@@ -941,7 +970,11 @@ impl LobsterAiAdapter {
         let Some(host) = self.host.as_deref() else {
             return;
         };
-        if self.detect_local_active_uid(host).as_deref() != Some(updated.uid.as_str()) {
+        if !self
+            .detect_local_active_uids(host)
+            .iter()
+            .any(|u| u == &updated.uid)
+        {
             return;
         }
         let Ok(tokens) = Self::extract_tokens(updated) else {
@@ -1187,42 +1220,41 @@ impl ToolAdapter for LobsterAiAdapter {
         &self.manifest
     }
 
-    fn detect_local_active_uid(&self, host: &dyn PlatformHost) -> Option<String> {
-        let db_path = Self::db_path(host).ok()?;
+    fn detect_local_active_uids(&self, host: &dyn PlatformHost) -> Vec<String> {
+        let mut out = Vec::new();
+        let Ok(db_path) = Self::db_path(host) else {
+            return out;
+        };
         if !db_path.is_file() {
-            return None;
+            return out;
         }
         if let Ok(Some(raw_user)) = Self::read_kv_ro(&db_path, KV_AUTH_USER) {
             if let Ok(user_val) = serde_json::from_str::<Value>(&raw_user) {
-                if let Some(uid) = user_val
-                    .get("id")
-                    .and_then(json_uid_to_string)
-                    .or_else(|| user_val.get("yid").and_then(json_uid_to_string))
-                {
-                    if !CredentialEnvelope::is_fallback_uid(&uid) {
-                        return Some(uid);
-                    }
-                }
+                Self::push_unique_uid(&mut out, user_val.get("id").and_then(json_uid_to_string));
+                Self::push_unique_uid(&mut out, user_val.get("yid").and_then(json_uid_to_string));
             }
         }
         if let Ok(Some(raw_tokens)) = Self::read_kv_ro(&db_path, KV_AUTH_TOKENS) {
             if let Ok(tokens_val) = serde_json::from_str::<Value>(&raw_tokens) {
                 if let Some(at) = tokens_val.get("accessToken").and_then(non_empty_str) {
                     if let Some(claims) = Self::decode_jwt_claims(&at) {
-                        if let Some(uid) = claims
-                            .get("sub")
-                            .or_else(|| claims.get("yid"))
-                            .and_then(json_uid_to_string)
-                        {
-                            if !CredentialEnvelope::is_fallback_uid(&uid) {
-                                return Some(uid);
-                            }
-                        }
+                        Self::push_unique_uid(
+                            &mut out,
+                            claims.get("sub").and_then(json_uid_to_string),
+                        );
+                        Self::push_unique_uid(
+                            &mut out,
+                            claims.get("yid").and_then(json_uid_to_string),
+                        );
                     }
                 }
             }
         }
-        None
+        out
+    }
+
+    fn detect_local_active_uid(&self, host: &dyn PlatformHost) -> Option<String> {
+        self.detect_local_active_uids(host).into_iter().next()
     }
 
     async fn import_from_local(
@@ -1891,6 +1923,10 @@ mod tests {
             adapter.detect_local_active_uid(&scoped).as_deref(),
             Some("10001")
         );
+        assert_eq!(
+            adapter.detect_local_active_uids(&scoped),
+            vec!["10001".to_string(), "y_10001".to_string()]
+        );
 
         let imported = adapter.import_from_local(&scoped).await.expect("import");
         assert_eq!(imported.tool_id, "lobsterai");
@@ -1950,6 +1986,10 @@ mod tests {
         assert_eq!(
             adapter.detect_local_active_uid(&scoped).as_deref(),
             Some("10001")
+        );
+        assert_eq!(
+            adapter.detect_local_active_uids(&scoped),
+            vec!["10001".to_string(), "y_10001".to_string()]
         );
 
         let _ = std::fs::remove_dir_all(&root);
@@ -2787,6 +2827,73 @@ mod tests {
             LobsterAiAdapter::effective_refresh_skew_secs(&short_jwt),
             300
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn detect_local_active_uids_and_sync_match_legacy_yid_account() {
+        let root =
+            std::env::temp_dir().join(format!("qwitch_lobster_legacy_yid_{}", Uuid::new_v4()));
+        let host: Arc<dyn PlatformHost> = Arc::new(DummyHost { root: root.clone() });
+        let scoped: Arc<dyn PlatformHost> = Arc::new(ScopedPlatformHost::new(
+            Arc::clone(&host),
+            "lobsterai",
+            root.join("client"),
+        ));
+
+        let now = Utc::now().timestamp();
+        let disk_at = make_jwt(
+            serde_json::json!({ "sub": "88001", "yid": "urs-legacy@163.com", "exp": now + 1800 }),
+        );
+        let db_path = seed_lobster_sqlite(
+            &root.join("client"),
+            Some(&serde_json::json!({
+                "accessToken": disk_at,
+                "refreshToken": "rt-old"
+            })),
+            Some(&serde_json::json!({
+                "id": 88001,
+                "yid": "urs-legacy@163.com",
+                "nickname": "历史 YID 账号"
+            })),
+        );
+
+        let adapter = LobsterAiAdapter::new().with_host(Arc::clone(&scoped));
+        assert_eq!(
+            adapter.detect_local_active_uids(scoped.as_ref()),
+            vec!["88001".to_string(), "urs-legacy@163.com".to_string()]
+        );
+
+        // 模拟库内历史账号以 yid 作为 uid 建档：刷新写回磁盘仍应匹配成功
+        let updated_at = make_jwt(
+            serde_json::json!({ "sub": "88001", "yid": "urs-legacy@163.com", "exp": now + 7200 }),
+        );
+        let legacy_updated = CredentialEnvelope {
+            tool_id: "lobsterai".to_string(),
+            uid: "urs-legacy@163.com".to_string(),
+            display_name: Some("历史 YID 账号".to_string()),
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: updated_at.clone(),
+                refresh_token: Some("rt-new".to_string()),
+                expires_at: Some(now + 7200),
+                extra: HashMap::new(),
+            },
+        };
+        adapter.sync_refreshed_to_disk_if_active(&legacy_updated);
+
+        let disk_tokens: Value = serde_json::from_str(
+            &LobsterAiAdapter::read_kv_ro(&db_path, KV_AUTH_TOKENS)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            disk_tokens["accessToken"].as_str(),
+            Some(updated_at.as_str())
+        );
+        assert_eq!(disk_tokens["refreshToken"].as_str(), Some("rt-new"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

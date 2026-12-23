@@ -1387,29 +1387,54 @@ impl ToolAdapter for MiniMaxAdapter {
         &self.manifest
     }
 
-    fn detect_local_active_uid(&self, host: &dyn PlatformHost) -> Option<String> {
-        let (auth_path, _) = Self::auth_file_paths()?;
-        let auth_bytes = std::fs::read(&auth_path).ok()?;
-        let auth_json: Value = serde_json::from_slice(&auth_bytes).ok()?;
-        let record = Self::pick_auth_record(&auth_json)?;
-        let _tokens = Self::tokens_from_record(record)?;
-        let config_path = Self::app_config_path(host)?;
-        let config_bytes = std::fs::read(&config_path).ok()?;
-        let config: Value = serde_json::from_slice(&config_bytes).ok()?;
-        let shared = config.get("sharedUser")?;
-        let uid = shared
-            .get("realUserID")
-            .and_then(crate::adapter::common::json_uid_to_string)
-            .or_else(|| {
-                shared
-                    .get("userID")
-                    .and_then(crate::adapter::common::json_uid_to_string)
-            })?;
-        if CredentialEnvelope::is_fallback_uid(&uid) {
-            None
-        } else {
-            Some(uid)
+    fn detect_local_active_uids(&self, host: &dyn PlatformHost) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some((auth_path, _)) = Self::auth_file_paths() else {
+            return out;
+        };
+        let Ok(auth_bytes) = std::fs::read(&auth_path) else {
+            return out;
+        };
+        let Ok(auth_json) = serde_json::from_slice::<Value>(&auth_bytes) else {
+            return out;
+        };
+        let Some(record) = Self::pick_auth_record(&auth_json) else {
+            return out;
+        };
+        if Self::tokens_from_record(record).is_none() {
+            return out;
         }
+        let Some(config_path) = Self::app_config_path(host) else {
+            return out;
+        };
+        let Ok(config_bytes) = std::fs::read(&config_path) else {
+            return out;
+        };
+        let Ok(config) = serde_json::from_slice::<Value>(&config_bytes) else {
+            return out;
+        };
+        let Some(shared) = config.get("sharedUser") else {
+            return out;
+        };
+        for key in ["realUserID", "userID"] {
+            if let Some(uid) = shared
+                .get(key)
+                .and_then(crate::adapter::common::json_uid_to_string)
+            {
+                let trimmed = uid.trim();
+                if !trimmed.is_empty()
+                    && !CredentialEnvelope::is_fallback_uid(trimmed)
+                    && !out.iter().any(|existing| existing == trimmed)
+                {
+                    out.push(trimmed.to_string());
+                }
+            }
+        }
+        out
+    }
+
+    fn detect_local_active_uid(&self, host: &dyn PlatformHost) -> Option<String> {
+        self.detect_local_active_uids(host).into_iter().next()
     }
 
     async fn import_from_local(

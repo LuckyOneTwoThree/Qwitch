@@ -5403,6 +5403,49 @@ fn derive_conversation_fingerprint_is_stable_and_guards_short_greetings() {
         Some(fp1.as_str())
     );
 
+    // Changing dynamic system_prompt between turns does not drift the fingerprint.
+    let mut turn2_dyn_sys = turn2.clone();
+    turn2_dyn_sys.system_prompt = Some("You are a coding assistant. Time: 12:00:00.".into());
+    assert_eq!(
+        derive_conversation_fingerprint("zcode", &turn2_dyn_sys).as_deref(),
+        Some(fp1.as_str())
+    );
+
+    // Image-only first user message is skipped in favor of first non-empty text user message.
+    let img_then_text = base_req(vec![
+        IrMessage {
+            role: IrRole::User,
+            parts: vec![IrPart::Image {
+                media_type: "image/png".into(),
+                data_base64: Some("AAAA".into()),
+                url: None,
+            }],
+        },
+        IrMessage {
+            role: IrRole::User,
+            parts: vec![IrPart::Text(
+                "Please refactor the router module to support fallback retries.".into(),
+            )],
+        },
+    ]);
+    assert_eq!(
+        derive_conversation_fingerprint("zcode", &img_then_text).as_deref(),
+        Some(fp1.as_str())
+    );
+
+    // Short first user text returns None consistently across Turn 1 and Turn 2.
+    let short_turn2 = base_req(vec![
+        IrMessage {
+            role: IrRole::User,
+            parts: vec![IrPart::Text("修复这个bug".into())],
+        },
+        IrMessage {
+            role: IrRole::Assistant,
+            parts: vec![IrPart::Text("好的".into())],
+        },
+    ]);
+    assert_eq!(derive_conversation_fingerprint("zcode", &short_turn2), None);
+
     // Different agent or different first user message yields a different fingerprint.
     assert_ne!(
         derive_conversation_fingerprint("opencode", &turn1).as_deref(),
@@ -5485,7 +5528,8 @@ fn cross_protocol_thinking_and_reasoning_content_are_preserved() {
         "Step 1: check invariants."
     );
 
-    // Anthropic thinking block translated to OpenAI Chat preserves reasoning_content.
+    // Anthropic thinking block translated to OpenAI Chat preserves reasoning_content for DeepSeek/Kimi,
+    // and omits it for strict OpenAI Chat models to avoid HTTP 400.
     let anth_req = json!({
         "model": "claude-sonnet-4",
         "max_tokens": 1024,
@@ -5506,6 +5550,112 @@ fn cross_protocol_thinking_and_reasoning_content_are_preserved() {
         out_from_anth["messages"][1]["reasoning_content"],
         "Need to inspect main.rs first."
     );
+    let out_strict_openai = to_upstream_openai_chat_body(&ir_anth, "gpt-4o", false, None);
+    assert!(
+        out_strict_openai["messages"][1]
+            .get("reasoning_content")
+            .is_none(),
+        "strict OpenAI Chat must not receive reasoning_content"
+    );
+}
+
+#[test]
+fn passthrough_enforces_compact_openai_max_anthropic_budget_and_usage_options() {
+    use super::ir::{build_passthrough_upstream_body, ReasoningEffort};
+    use super::reasoning::ThinkingPlan;
+    use crate::plugins::manifest::EgressConstraints;
+
+    // ReasoningEffort::Max clamps to "xhigh" for OpenAI wire APIs.
+    assert_eq!(ReasoningEffort::Max.as_openai(), "xhigh");
+
+    // Compact Responses passthrough strips stream, store, reasoning even with disallow_store + default thinking.
+    let constraints = EgressConstraints {
+        disallow_store: true,
+        requires_instructions: true,
+        ..Default::default()
+    };
+    let thinking_plan = ThinkingPlan {
+        responses_effort: Some("high"),
+        chat_effort: Some("high"),
+        anthropic_budget: Some(16384),
+        ..Default::default()
+    };
+    let compact_raw = json!({
+        "model": "codex_sub/gpt-5",
+        "stream": true,
+        "input": [{ "role": "user", "content": "hi" }]
+    });
+    let compact_out = build_passthrough_upstream_body(
+        &compact_raw,
+        WireProtocolKind::OpenaiResponses,
+        "gpt-5",
+        true,
+        true,
+        Some(&constraints),
+        &thinking_plan,
+    );
+    assert!(compact_out.get("stream").is_none());
+    assert!(compact_out.get("store").is_none());
+    assert!(compact_out.get("reasoning").is_none());
+
+    // Normal Responses passthrough clamps raw "max" -> "xhigh" and strips previous_response_id when store: false.
+    let resp_raw = json!({
+        "model": "codex_sub/gpt-5",
+        "reasoning": { "effort": "max" },
+        "previous_response_id": "resp_prev",
+        "input": [{ "role": "user", "content": "hello" }]
+    });
+    let resp_out = build_passthrough_upstream_body(
+        &resp_raw,
+        WireProtocolKind::OpenaiResponses,
+        "gpt-5",
+        true,
+        false,
+        Some(&constraints),
+        &ThinkingPlan::default(),
+    );
+    assert_eq!(resp_out["reasoning"]["effort"], "xhigh");
+    assert_eq!(resp_out["store"], false);
+    assert!(resp_out.get("previous_response_id").is_none());
+
+    // OpenAI Chat streaming passthrough injects stream_options.include_usage: true.
+    let chat_raw = json!({
+        "model": "api_openai/gpt-4o",
+        "messages": [{ "role": "user", "content": "hi" }],
+        "temperature": 0.7
+    });
+    let chat_out = build_passthrough_upstream_body(
+        &chat_raw,
+        WireProtocolKind::OpenaiChat,
+        "gpt-4o",
+        true,
+        false,
+        None,
+        &thinking_plan,
+    );
+    assert_eq!(chat_out["stream_options"]["include_usage"], true);
+    assert_eq!(chat_out["reasoning_effort"], "high");
+    assert!(chat_out.get("temperature").is_none());
+
+    // Anthropic thinking injection bumps max_tokens above budget_tokens and removes temperature.
+    let anth_raw = json!({
+        "model": "minimax_code_cn/minimax-m2",
+        "max_tokens": 4096,
+        "temperature": 0.5,
+        "messages": [{ "role": "user", "content": "hi" }]
+    });
+    let anth_out = build_passthrough_upstream_body(
+        &anth_raw,
+        WireProtocolKind::AnthropicMessages,
+        "minimax-m2",
+        true,
+        false,
+        None,
+        &thinking_plan,
+    );
+    assert_eq!(anth_out["thinking"]["budget_tokens"], 16384);
+    assert!(anth_out["max_tokens"].as_u64().unwrap() > 16384);
+    assert!(anth_out.get("temperature").is_none());
 }
 
 #[tokio::test]

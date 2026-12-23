@@ -72,8 +72,9 @@ impl ReasoningEffort {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
-            Self::XHigh => "xhigh",
-            Self::Max => "max",
+            // OpenAI Responses 与 Chat 协议最高只接受 xhigh，下发 "max" 会触发 HTTP 400。
+            // Anthropic（to_budget）与 Trae/豆包有各自映射，仍保留完整 Max 语义。
+            Self::XHigh | Self::Max => "xhigh",
         }
     }
 
@@ -920,8 +921,20 @@ pub fn parse_openai_responses_request(body: &Value) -> Result<IrRequest, String>
     })
 }
 
+/// 判断 OpenAI Chat 上游模型是否已知接受 assistant 消息上的 `reasoning_content`。
+/// 严格遵循 OpenAI schema 的上游（OpenAI 官方、Copilot、Azure、Gemini OpenAI 兼容层等）
+/// 遇到未知字段会返回 HTTP 400，因此采用保守白名单。
+fn supports_openai_chat_reasoning_content(upstream_model: &str) -> bool {
+    let lower = upstream_model.to_ascii_lowercase();
+    [
+        "deepseek", "kimi", "moonshot", "glm", "qwen", "qwq", "minimax", "doubao", "seed",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
 /// 同协议请求级最小改写透传：保留全部未知字段、原生 tools/items、`cache_control` 等，
-/// 仅重写 `model`、`stream`（compact 请求不强加），按需补默认思考档，并严格叠加 `EgressConstraints`。
+/// 仅重写 `model`、`stream`（compact 请求剔除），按需补默认思考档，并严格叠加 `EgressConstraints`。
 pub fn build_passthrough_upstream_body(
     raw_body: &Value,
     protocol: WireProtocolKind,
@@ -936,42 +949,111 @@ pub fn build_passthrough_upstream_body(
         return body;
     };
     map.insert("model".to_string(), json!(upstream_model));
-    if !is_compact {
-        let effective_stream = stream || constraints.is_some_and(|c| c.must_stream);
+    let effective_stream = stream || constraints.is_some_and(|c| c.must_stream);
+    if is_compact {
+        // `/v1/responses/compact` 为非流式专用端点，拒绝 stream / store / reasoning。
+        map.remove("stream");
+    } else {
         map.insert("stream".to_string(), json!(effective_stream));
     }
+    let mut injected_thinking = false;
     match protocol {
         WireProtocolKind::OpenaiResponses => {
-            if let Some(effort) = thinking.responses_effort {
-                if !map.contains_key("reasoning") {
-                    map.insert("reasoning".to_string(), json!({ "effort": effort }));
+            if !is_compact {
+                if let Some(effort) = thinking.responses_effort {
+                    if !map.contains_key("reasoning") {
+                        map.insert("reasoning".to_string(), json!({ "effort": effort }));
+                        injected_thinking = true;
+                    }
+                }
+                if let Some(effort_val) = map
+                    .get_mut("reasoning")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|r| r.get_mut("effort"))
+                {
+                    if effort_val
+                        .as_str()
+                        .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "max" | "ultra"))
+                    {
+                        *effort_val = json!("xhigh");
+                    }
                 }
             }
         }
         WireProtocolKind::OpenaiChat => {
-            if let Some(effort) = thinking.chat_effort {
-                if !map.contains_key("reasoning_effort")
-                    && !map.contains_key("thinking")
-                    && !map.contains_key("enable_thinking")
-                {
-                    map.insert("reasoning_effort".to_string(), json!(effort));
+            if !is_compact {
+                if effective_stream && !map.contains_key("stream_options") {
+                    map.insert(
+                        "stream_options".to_string(),
+                        json!({ "include_usage": true }),
+                    );
+                }
+                if let Some(effort) = thinking.chat_effort {
+                    if !map.contains_key("reasoning_effort")
+                        && !map.contains_key("thinking")
+                        && !map.contains_key("enable_thinking")
+                    {
+                        map.insert("reasoning_effort".to_string(), json!(effort));
+                        injected_thinking = true;
+                    }
+                }
+                if !supports_openai_chat_reasoning_content(upstream_model) {
+                    if let Some(effort_val) = map.get_mut("reasoning_effort") {
+                        if effort_val.as_str().is_some_and(|s| {
+                            matches!(s.to_ascii_lowercase().as_str(), "max" | "ultra")
+                        }) {
+                            *effort_val = json!("xhigh");
+                        }
+                    }
                 }
             }
         }
         WireProtocolKind::AnthropicMessages => {
-            if let Some(budget) = thinking.anthropic_budget {
-                if !map.contains_key("thinking") {
-                    map.insert(
-                        "thinking".to_string(),
-                        json!({ "type": "enabled", "budget_tokens": budget }),
-                    );
+            if !is_compact {
+                if let Some(budget) = thinking.anthropic_budget {
+                    if !map.contains_key("thinking") {
+                        let budget = budget.max(1024);
+                        map.insert(
+                            "thinking".to_string(),
+                            json!({ "type": "enabled", "budget_tokens": budget }),
+                        );
+                        let min_max_tokens = budget.saturating_add(1024);
+                        let current_max =
+                            map.get("max_tokens").and_then(Value::as_u64).unwrap_or(0);
+                        if current_max <= budget {
+                            map.insert("max_tokens".to_string(), json!(min_max_tokens));
+                        }
+                        injected_thinking = true;
+                    }
+                }
+                // Anthropic 启用 thinking 时不允许非 1 的 temperature。
+                if map
+                    .get("thinking")
+                    .and_then(|t| t.get("type"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t == "enabled" || t == "adaptive")
+                {
+                    map.remove("temperature");
                 }
             }
         }
     }
+    if injected_thinking {
+        map.remove("temperature");
+    }
     if let Some(c) = constraints {
-        if c.disallow_store {
+        if c.disallow_store && !is_compact {
             map.insert("store".to_string(), json!(false));
+            // 强制 store: false 时（如 codex_sub）携带 previous_response_id 会触发 400；
+            // 仅当 input 非空（携带了对话历史）时安全剥离，避免把空 input 变成无上下文请求。
+            let has_non_empty_input = map.get("input").is_some_and(|v| match v {
+                Value::Array(arr) => !arr.is_empty(),
+                Value::String(s) => !s.trim().is_empty(),
+                _ => false,
+            });
+            if map.contains_key("previous_response_id") && has_non_empty_input {
+                map.remove("previous_response_id");
+            }
         }
         if c.requires_instructions
             && map
@@ -1304,7 +1386,7 @@ pub fn to_upstream_openai_chat_body(
                     "role": "assistant",
                     "content": if text.is_empty() && !tool_calls.is_empty() { Value::Null } else { Value::String(text) }
                 });
-                if !thinking.is_empty() {
+                if !thinking.is_empty() && supports_openai_chat_reasoning_content(upstream_model) {
                     obj.as_object_mut()
                         .unwrap()
                         .insert("reasoning_content".into(), Value::String(thinking));

@@ -112,10 +112,26 @@ pub(super) fn extract_session_key(
     None
 }
 
+/// 剥离 `<system-reminder>...</system-reminder>` 动态注入片段，避免会话指纹随上下文抖动。
+fn strip_system_reminders(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("<system-reminder>") {
+        out.push_str(&rest[..start]);
+        if let Some(end) = rest[start..].find("</system-reminder>") {
+            rest = &rest[start + end + "</system-reminder>".len()..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// 当客户端未携带任何显式会话头/标识时，基于稳定对话前缀派生确定性指纹。
-/// 同一对话的多轮请求（含工具回传）首条用户消息与系统提示保持不变，指纹稳定；
-/// 不同 Agent 或不同对话得到不同指纹，避免 Trae / WorkBuddy 每轮随机换会话丢上下文。
-/// 极短的单轮问候（消息数 <= 1 且首条用户文本 < 12 字符）返回 `None`，避免无关短句误撞车。
+/// 仅哈希 `caller_agent_id` 与首条非空用户文本（剥离 `<system-reminder>`），
+/// 不纳入易变的 `system_prompt`（时间戳 / git 状态 / 打开文件），避免多轮漂移。
+/// 首条非空用户文本 < 12 字符时统一返回 `None`，保证第 1 轮与后续轮判定一致不跳变。
 pub(super) fn derive_conversation_fingerprint(
     caller_agent_id: &str,
     ir_req: &IrRequest,
@@ -123,28 +139,27 @@ pub(super) fn derive_conversation_fingerprint(
     let first_user_text = ir_req
         .messages
         .iter()
-        .find(|m| m.role == IrRole::User)
-        .map(|m| {
-            m.parts
+        .filter(|m| m.role == IrRole::User)
+        .find_map(|m| {
+            let joined = m
+                .parts
                 .iter()
                 .filter_map(|p| match p {
                     IrPart::Text(t) => Some(t.as_str()),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
-                .join("")
-                .trim()
-                .to_string()
-        })
-        .filter(|s| !s.is_empty())?;
-    if ir_req.messages.len() <= 1 && first_user_text.chars().count() < 12 {
+                .join("");
+            let cleaned = strip_system_reminders(&joined);
+            let trimmed = cleaned.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        })?;
+    if first_user_text.chars().count() < 12 {
         return None;
     }
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(caller_agent_id.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(ir_req.system_prompt.as_deref().unwrap_or("").as_bytes());
     hasher.update(b"\0");
     hasher.update(first_user_text.as_bytes());
     let digest = hasher.finalize();
@@ -909,12 +924,14 @@ pub(super) async fn handle_http_connection(
         match resolve_target_pool_and_model(&routed_pools, caller_agent, &ir_req.model) {
             Some(found) => found,
             None => {
-                // 自有登录直通必须同时满足：调用方是 Codex 桌面端 + 路径是 Responses。
-                // 旧条件「任意 Agent 的 /v1/responses 未匹配模型」会读 ~/.codex/auth.json
-                // 把请求静默转发到用户个人 ChatGPT/OpenAI 计费；非 Responses 路径对
-                // ChatGPT 令牌分支也构造不出正确端点，一并收敛。
+                // 自有登录直通必须同时满足：调用方是 Codex 桌面端 + 路径是 Responses + 非 Qwitch 作用域模型。
+                // 带有已注册 `<tool_id>/` 前缀的模型（如 workbuddy/xxx 或暂无账号的 codex_sub/xxx）
+                // 属于号池模型，不得泄露到用户个人 OpenAI/ChatGPT 账户，应返回 Qwitch 404 诊断。
                 if caller_agent == Some(TargetAgentId::CodexDesktop)
                     && matches!(path.as_str(), "/v1/responses" | "/v1/responses/compact")
+                    && crate::domain::split_scoped_model_id(&ir_req.model)
+                        .0
+                        .is_none()
                 {
                     if let Some(own_auth) = {
                         let path_c = path.clone();
@@ -1021,8 +1038,13 @@ pub(super) async fn handle_http_connection(
             }
         };
 
-    // 客户端未显式指定思考档时，用池子/模型策略里的默认值补全
-    let ir_req = reasoning::with_pool_default(ir_req, &pool, &requested_model);
+    let is_compact = path == "/v1/responses/compact";
+    // 客户端未显式指定思考档时，用池子/模型策略里的默认值补全（compact 端点不接受 reasoning 字段）
+    let ir_req = if is_compact {
+        ir_req
+    } else {
+        reasoning::with_pool_default(ir_req, &pool, &requested_model)
+    };
 
     // P2-9：RoundRobin 用进程内原子游标替代 today_requests 快照，避免并发请求同序惊群
     let mut pool = pool;
@@ -1037,7 +1059,7 @@ pub(super) async fn handle_http_connection(
     let ir_req = {
         let mut r = ir_req;
         r.session = session_key.clone();
-        r.is_compact = path == "/v1/responses/compact";
+        r.is_compact = is_compact;
         r
     };
     let affinity_session_key =

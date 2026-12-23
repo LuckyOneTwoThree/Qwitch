@@ -1570,20 +1570,31 @@ pub fn recommended_model_options_for_tool(tool_id: &str) -> Vec<UpstreamModelOpt
 }
 
 pub fn upstream_model_protocol(tool_id: &str, model_id: &str) -> WireProtocolKind {
-    if crate::domain::is_api_provider_tool_id(tool_id) {
+    // 保留 custom_api_key 未在注册表固定声明协议时的模型名启发式分流
+    if tool_id == "custom_api_key" {
         if let Some(proto) = crate::plugins::registry::global_egress_profile(tool_id)
             .and_then(|p| p.wire_protocols.first().copied())
         {
-            return proto;
+            if proto != WireProtocolKind::OpenaiChat || !is_anthropic_model_name(model_id) {
+                return proto;
+            }
         }
-        return WireProtocolKind::OpenaiChat;
+        return if is_anthropic_model_name(model_id) {
+            WireProtocolKind::AnthropicMessages
+        } else {
+            WireProtocolKind::OpenaiChat
+        };
     }
-    if tool_id == "minimax_code_cn"
-        || is_anthropic_model_name(model_id) && tool_id == "custom_api_key"
+    if let Some(proto) = crate::plugins::registry::global_egress_profile(tool_id)
+        .and_then(|p| p.wire_protocols.first().copied())
     {
-        WireProtocolKind::AnthropicMessages
-    } else {
-        WireProtocolKind::OpenaiChat
+        return proto;
+    }
+    // 未初始化全局注册表（如纯单测环境）时的内置工具确定性兜底
+    match tool_id {
+        "codex_sub" => WireProtocolKind::OpenaiResponses,
+        "minimax_code_cn" => WireProtocolKind::AnthropicMessages,
+        _ => WireProtocolKind::OpenaiChat,
     }
 }
 

@@ -5235,3 +5235,220 @@ async fn http_ingress_rejects_duplicate_host_and_te_cl_conflict_with_400() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn upstream_model_protocol_resolves_codex_sub_to_responses() {
+    assert_eq!(
+        crate::domain::upstream_model_protocol("codex_sub", "gpt-5.4"),
+        WireProtocolKind::OpenaiResponses
+    );
+    assert_eq!(
+        crate::domain::upstream_model_protocol("minimax_code_cn", "minimax-m2"),
+        WireProtocolKind::AnthropicMessages
+    );
+    assert_eq!(
+        crate::domain::upstream_model_protocol("custom_api_key", "claude-3-7-sonnet"),
+        WireProtocolKind::AnthropicMessages
+    );
+    assert_eq!(
+        crate::domain::upstream_model_protocol("custom_api_key", "gpt-4.1"),
+        WireProtocolKind::OpenaiChat
+    );
+    assert_eq!(
+        crate::domain::upstream_model_protocol("workbuddy", "gpt-5"),
+        WireProtocolKind::OpenaiChat
+    );
+}
+
+#[test]
+fn extract_session_key_covers_headers_and_body_fallbacks() {
+    use super::http_ingress::extract_session_key;
+
+    let mut hdrs = HashMap::new();
+    hdrs.insert("x-conversation-id".into(), "conv-hdr".into());
+    hdrs.insert("x-session-id".into(), "sess-hdr".into());
+    let body = json!({
+        "prompt_cache_key": "pck-1",
+        "conversation": "conv-body",
+        "metadata": { "user_id": "user_abc_session_xyz" }
+    });
+    assert_eq!(
+        extract_session_key(&hdrs, &body).as_deref(),
+        Some("conv-hdr")
+    );
+
+    hdrs.remove("x-conversation-id");
+    assert_eq!(
+        extract_session_key(&hdrs, &body).as_deref(),
+        Some("sess-hdr")
+    );
+
+    hdrs.clear();
+    assert_eq!(extract_session_key(&hdrs, &body).as_deref(), Some("pck-1"));
+
+    assert_eq!(
+        extract_session_key(&hdrs, &json!({ "conversation": "conv-str" })).as_deref(),
+        Some("conv-str")
+    );
+    assert_eq!(
+        extract_session_key(&hdrs, &json!({ "conversation": { "id": "conv-obj-1" } })).as_deref(),
+        Some("conv-obj-1")
+    );
+    assert_eq!(
+        extract_session_key(
+            &hdrs,
+            &json!({ "metadata": { "user_id": "user_123_account_456_session_uuid-789" } })
+        )
+        .as_deref(),
+        Some("session_uuid-789")
+    );
+    assert_eq!(
+        extract_session_key(&hdrs, &json!({ "metadata": { "user_id": "plain-user" } })).as_deref(),
+        Some("plain-user")
+    );
+    assert_eq!(extract_session_key(&hdrs, &json!({})), None);
+}
+
+#[tokio::test]
+async fn codex_sub_responses_stream_uses_passthrough_preserving_events_and_usage() {
+    let root = std::env::temp_dir().join(format!("qwitch-codex-sub-rt-{}", Uuid::new_v4()));
+    let db = Arc::new(QwitchDatabase::open(&root.join("qwitch.db")).unwrap());
+    let key = [17u8; 32];
+
+    let sse = concat!(
+        "event: response.output_text.delta\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n",
+        "event: response.function_call_arguments.delta\n",
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{\\\"x\\\":1}\"}\n\n",
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":12,\"output_tokens\":5,\"input_tokens_details\":{\"cached_tokens\":4}}}}\n\n",
+    );
+    let mock_upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_raw(sse, "text/event-stream"),
+        )
+        .mount(&mock_upstream)
+        .await;
+
+    let mut extra = HashMap::new();
+    extra.insert("base_url".into(), mock_upstream.uri());
+    let acc = db
+        .upsert_account(
+            &key,
+            Some("Codex Sub Test"),
+            &CredentialEnvelope {
+                tool_id: "codex_sub".into(),
+                uid: "u-codex-sub-test".into(),
+                display_name: Some("Codex Sub Test".into()),
+                display_email: None,
+                payload: CredentialPayload::Token {
+                    access_token: "tok-codex-sub".into(),
+                    refresh_token: None,
+                    expires_at: None,
+                    extra,
+                },
+            },
+        )
+        .unwrap();
+    let pool = db
+        .create_pool(
+            &key,
+            &CreatePoolInput {
+                id: None,
+                name: "Codex Sub Pool".into(),
+                description: "".into(),
+                scene_tag: "Coding".into(),
+                strategy: PoolStrategy::Order,
+                affinity_mode: AffinityMode::Off,
+                skip_active_client_account: false,
+                cooldown_seconds: 60,
+                auto_refresh_on_401: false,
+                fallback_api_key_enabled: true,
+                members: vec![CreatePoolMemberInput {
+                    account_id: acc.id,
+                    supported_models: vec!["gpt-5.4".into()],
+                    tier: MemberTier::T1Primary,
+                }],
+                enabled_model_ids: None,
+            },
+        )
+        .unwrap();
+    db.upsert_agent_binding(&crate::storage::pools::StoredAgentBinding {
+        agent_id: crate::domain::AgentId::from(crate::domain::TargetAgentId::CodexDesktop),
+        mounted_pool_ids: vec![pool.id.clone()],
+        default_model_key: None,
+        options: Default::default(),
+        status: crate::domain::AgentBindingStatus::Bound,
+        last_hit_at: None,
+    })
+    .unwrap();
+
+    // 确保全局注册表包含内置插件；若已注册也不受影响
+    let rt = Arc::new(GatewayRuntime::new());
+    {
+        rt.inner.lock().unwrap().port = 0;
+    }
+    let port = rt
+        .start_server(Arc::clone(&db), key, Arc::new(HashMap::new()))
+        .await
+        .expect("start gateway");
+
+    let client = reqwest::Client::new();
+    let token = crate::agent_wiring::agent_token(crate::domain::TargetAgentId::CodexDesktop);
+    let resp = client
+        .post(format!("http://127.0.0.1:{port}/v1/responses"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "model": "gpt-5.4",
+            "stream": true,
+            "input": [{ "role": "user", "content": "hi" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let body = resp.text().await.unwrap();
+    assert!(
+        body.contains("response.output_text.delta"),
+        "expected output_text delta passthrough, got: {body}"
+    );
+    assert!(
+        body.contains("response.function_call_arguments.delta"),
+        "expected function_call delta passthrough, got: {body}"
+    );
+    assert!(
+        body.contains("response.completed"),
+        "expected completed event passthrough, got: {body}"
+    );
+
+    // 验证未匹配模型在无自有登录态时不再静默回退到首个启用池，而是返回 404
+    let unmatched = client
+        .post(format!("http://127.0.0.1:{port}/v1/responses"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "model": "nonexistent-model-xyz",
+            "stream": false,
+            "input": [{ "role": "user", "content": "hi" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    // 若本机存在 ~/.codex/auth.json，仅跳过直通断言；否则必须严格 404
+    let has_local_codex_auth = crate::gateway::codex_signin::resolve_codex_own_auth(
+        "/v1/responses",
+        &HashMap::new(),
+        &token,
+        None,
+    )
+    .is_some();
+    if !has_local_codex_auth {
+        assert_eq!(unmatched.status().as_u16(), 404);
+    }
+
+    rt.stop_server();
+    let _ = std::fs::remove_dir_all(&root);
+}

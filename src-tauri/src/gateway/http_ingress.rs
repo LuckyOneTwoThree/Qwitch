@@ -63,6 +63,55 @@ pub(super) const HEADER_READ_TOTAL_TIMEOUT_SECS: u64 = 30;
 /// 已鉴权的慢速客户端仍可用极慢分片长期占住连接并发许可。
 pub(super) const BODY_READ_TOTAL_TIMEOUT_SECS: u64 = 120;
 
+/// 按优先级提取稳定会话亲和键：
+/// 1. `x-conversation-id` 请求头
+/// 2. `x-session-id` 请求头
+/// 3. 请求体 `prompt_cache_key`（Codex / OpenAI Responses）
+/// 4. 请求体 `conversation`（字符串或 `{ "id": "..." }` 对象）
+/// 5. 请求体 `metadata.user_id`（Claude Code 携带 `session_<uuid>`）
+pub(super) fn extract_session_key(
+    headers: &HashMap<String, String>,
+    body: &Value,
+) -> Option<String> {
+    let non_empty = |s: &str| {
+        let trimmed = s.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    };
+    if let Some(v) = headers.get("x-conversation-id").and_then(|s| non_empty(s)) {
+        return Some(v);
+    }
+    if let Some(v) = headers.get("x-session-id").and_then(|s| non_empty(s)) {
+        return Some(v);
+    }
+    if let Some(v) = body
+        .get("prompt_cache_key")
+        .and_then(Value::as_str)
+        .and_then(non_empty)
+    {
+        return Some(v);
+    }
+    if let Some(conv) = body.get("conversation") {
+        let conv_id = conv
+            .as_str()
+            .or_else(|| conv.get("id").and_then(Value::as_str))
+            .and_then(non_empty);
+        if let Some(v) = conv_id {
+            return Some(v);
+        }
+    }
+    if let Some(uid) = body
+        .pointer("/metadata/user_id")
+        .and_then(Value::as_str)
+        .and_then(non_empty)
+    {
+        if let Some(idx) = uid.find("session_") {
+            return Some(uid[idx..].to_string());
+        }
+        return Some(uid);
+    }
+    None
+}
+
 pub(super) fn conn_read_timeout() -> std::time::Duration {
     std::time::Duration::from_secs(CONN_READ_TIMEOUT_SECS)
 }
@@ -916,34 +965,14 @@ pub(super) async fn handle_http_connection(
                     }
                 }
 
-                if caller_agent == Some(TargetAgentId::CodexDesktop) {
-                    if let Some(found) = routed_pools.iter().find(|p| p.enabled).and_then(|p| {
-                        p.model_policies
-                            .iter()
-                            .find(|m| m.enabled)
-                            .map(|m| (p.clone(), m.model_id.clone()))
-                    }) {
-                        found
-                    } else {
-                        return write_http_response(
-                            stream,
-                            "404 Not Found",
-                            "application/json",
-                            br#"{"error":"No active pool matches requested model"}"#,
-                            &[],
-                        )
-                        .await;
-                    }
-                } else {
-                    return write_http_response(
-                        stream,
-                        "404 Not Found",
-                        "application/json",
-                        unmatched_model_body(&routed_pools, &ir_req.model).as_bytes(),
-                        &[],
-                    )
-                    .await;
-                }
+                return write_http_response(
+                    stream,
+                    "404 Not Found",
+                    "application/json",
+                    unmatched_model_body(&routed_pools, &ir_req.model).as_bytes(),
+                    &[],
+                )
+                .await;
             }
         };
 
@@ -956,10 +985,7 @@ pub(super) async fn handle_http_connection(
         pool.today_requests = runtime.next_round_robin(&pool.id);
     }
 
-    let session_key = headers
-        .get("x-conversation-id")
-        .or_else(|| headers.get("x-session-id"))
-        .cloned();
+    let session_key = extract_session_key(&headers, &body_json);
     // 把会话标识带进 IR，供 Trae 等需要会话粘性的上游生成稳定 session_id。
     // 必须在 with_pool_default 之后（ir_req 已是最终形态），单处赋值即可。
     let ir_req = {

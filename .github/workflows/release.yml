@@ -131,7 +131,7 @@ jobs:
   # 历史上表现为「一个拿到 runner、另一个排队 15 分钟后被取消」。
   build-macos:
     needs: verify
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
 

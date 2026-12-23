@@ -60,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-15-intel, windows-latest]
 
     runs-on: ${{ matrix.os }}
 
@@ -110,7 +110,7 @@ jobs:
         shell: bash
         run: |
           if [ "${{ runner.os }}" = "macOS" ]; then
-            npm run tauri build -- --no-bundle --target aarch64-apple-darwin
+            npm run tauri build -- --no-bundle --target x86_64-apple-darwin
           else
             npm run tauri build -- --no-bundle --target x86_64-pc-windows-msvc
           fi

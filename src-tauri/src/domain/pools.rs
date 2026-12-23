@@ -1961,7 +1961,10 @@ fn compute_ingress_exposed_models_with(
             let (context_window, max_output_tokens) = resolve_model_limits(scoped_tid, bare_model);
             let supports_reasoning = item.pool.members.iter().any(|m| {
                 m.enabled
-                    && scoped_tid.is_none_or(|tid| m.tool_id == tid)
+                    && scoped_tid.is_none_or(|tid| {
+                        crate::providers::canonical_id(&m.tool_id)
+                            == crate::providers::canonical_id(tid)
+                    })
                     && m.supported_models.iter().any(|s| {
                         s == &item.policy.model_id || split_scoped_model_id(s).1 == bare_model
                     })

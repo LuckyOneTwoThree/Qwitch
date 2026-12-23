@@ -1184,11 +1184,23 @@ export function PoolPrototypeProvider({
         binding.defaultModelKey,
         pools
       );
+      const localizedRestartHint = binding.restartHint
+        ? localizeBackendError(binding.restartHint)
+        : undefined;
+      const localizedDriftReason = binding.driftReason
+        ? localizeBackendError(binding.driftReason)
+        : undefined;
+      const localizedProxyWarning = binding.proxyWarning
+        ? localizeBackendError(binding.proxyWarning)
+        : undefined;
       if (isTauriRuntime && (binding.beforeSnippet || binding.afterSnippet)) {
         return {
           ...binding,
           mountedPoolIds: validPoolIds,
           defaultModelKey: validDefaultKey,
+          restartHint: localizedRestartHint,
+          driftReason: localizedDriftReason,
+          proxyWarning: localizedProxyWarning,
         };
       }
       const snippets = buildAgentConfigSnippets(
@@ -1203,11 +1215,13 @@ export function PoolPrototypeProvider({
       const proxyWarning =
         binding.agentId === "codex_desktop" && gateway.globalProxyDetected
           ? t("pool.hint.proxy502")
-          : undefined;
+          : localizedProxyWarning;
       return {
         ...binding,
         mountedPoolIds: validPoolIds,
         defaultModelKey: validDefaultKey,
+        restartHint: localizedRestartHint,
+        driftReason: localizedDriftReason,
         proxyWarning,
         ...snippets,
       };

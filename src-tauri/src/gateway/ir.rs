@@ -953,6 +953,8 @@ pub fn build_passthrough_upstream_body(
     if is_compact {
         // `/v1/responses/compact` 为非流式专用端点，拒绝 stream / store / reasoning。
         map.remove("stream");
+        map.remove("store");
+        map.remove("reasoning");
     } else {
         map.insert("stream".to_string(), json!(effective_stream));
     }
@@ -1026,7 +1028,7 @@ pub fn build_passthrough_upstream_body(
                         injected_thinking = true;
                     }
                 }
-                // Anthropic 启用 thinking 时不允许非 1 的 temperature。
+                // Anthropic 启用 thinking 时不允许非 1 的 temperature、top_k 以及超出 [0.95, 1.0] 的 top_p。
                 if map
                     .get("thinking")
                     .and_then(|t| t.get("type"))
@@ -1034,6 +1036,13 @@ pub fn build_passthrough_upstream_body(
                     .is_some_and(|t| t == "enabled" || t == "adaptive")
                 {
                     map.remove("temperature");
+                    map.remove("top_k");
+                    let invalid_top_p = map
+                        .get("top_p")
+                        .is_some_and(|v| !v.as_f64().is_some_and(|p| (0.95..=1.0).contains(&p)));
+                    if invalid_top_p {
+                        map.remove("top_p");
+                    }
                 }
             }
         }

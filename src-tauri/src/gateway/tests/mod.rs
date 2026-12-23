@@ -5583,6 +5583,8 @@ fn passthrough_enforces_compact_openai_max_anthropic_budget_and_usage_options() 
     let compact_raw = json!({
         "model": "codex_sub/gpt-5",
         "stream": true,
+        "store": true,
+        "reasoning": { "effort": "low" },
         "input": [{ "role": "user", "content": "hi" }]
     });
     let compact_out = build_passthrough_upstream_body(
@@ -5637,11 +5639,13 @@ fn passthrough_enforces_compact_openai_max_anthropic_budget_and_usage_options() 
     assert_eq!(chat_out["reasoning_effort"], "high");
     assert!(chat_out.get("temperature").is_none());
 
-    // Anthropic thinking injection bumps max_tokens above budget_tokens and removes temperature.
+    // Anthropic thinking injection bumps max_tokens above budget_tokens and removes temperature / top_k / invalid top_p.
     let anth_raw = json!({
         "model": "minimax_code_cn/minimax-m2",
         "max_tokens": 4096,
         "temperature": 0.5,
+        "top_k": 40,
+        "top_p": 0.9,
         "messages": [{ "role": "user", "content": "hi" }]
     });
     let anth_out = build_passthrough_upstream_body(
@@ -5656,6 +5660,26 @@ fn passthrough_enforces_compact_openai_max_anthropic_budget_and_usage_options() 
     assert_eq!(anth_out["thinking"]["budget_tokens"], 16384);
     assert!(anth_out["max_tokens"].as_u64().unwrap() > 16384);
     assert!(anth_out.get("temperature").is_none());
+    assert!(anth_out.get("top_k").is_none());
+    assert!(anth_out.get("top_p").is_none());
+
+    // Valid top_p >= 0.95 is preserved when Anthropic thinking is enabled.
+    let anth_valid_top_p = build_passthrough_upstream_body(
+        &json!({
+            "model": "minimax_code_cn/minimax-m2",
+            "max_tokens": 32768,
+            "top_p": 0.98,
+            "thinking": { "type": "enabled", "budget_tokens": 2048 },
+            "messages": [{ "role": "user", "content": "hi" }]
+        }),
+        WireProtocolKind::AnthropicMessages,
+        "minimax-m2",
+        true,
+        false,
+        None,
+        &ThinkingPlan::default(),
+    );
+    assert_eq!(anth_valid_top_p["top_p"], 0.98);
 }
 
 #[tokio::test]

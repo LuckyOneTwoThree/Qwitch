@@ -402,4 +402,17 @@ describe("i18n dictionaries & engine", () => {
       "数据库操作失败：database is locked"
     );
   });
+
+  it("Agent 重启提示错误码按当前语种渲染", () => {
+    setGlobalLocale("en", false);
+    expect(localizeBackendError("ERR_MINIMAX_CODE_RESTART_REQUIRED")).toBe(
+      "Config updated — restart MiniMax Code to apply"
+    );
+    expect(localizeBackendError("ERR_CODEX_RESTART_REQUIRED")).toContain("app-server");
+
+    setGlobalLocale("zh-CN", false);
+    expect(localizeBackendError("ERR_MINIMAX_CODE_RESTART_REQUIRED")).toBe(
+      "配置已更新，重启 MiniMax Code 后生效"
+    );
+  });
 });

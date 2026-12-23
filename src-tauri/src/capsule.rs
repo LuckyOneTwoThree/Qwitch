@@ -302,7 +302,7 @@ fn macos_capsule_panel_class() -> Option<&'static objc2::runtime::AnyClass> {
 
 #[cfg(target_os = "macos")]
 fn apply_macos_capsule_behavior_now(win: &WebviewWindow) {
-    use objc2::ffi::{object_getClass, object_setClass};
+    use objc2::ffi::{class_getName, object_getClass, object_setClass};
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
     use objc2_app_kit::{
@@ -318,17 +318,28 @@ fn apply_macos_capsule_behavior_now(win: &WebviewWindow) {
     // SAFETY: Caller runs on the main thread for a live WebviewWindow.
     // Switching to our NSPanel subclass (same instance size as NSWindow) and setting
     // AppKit's panel flags + NonactivatingPanel style mask keeps clicks from activating
-    // the main desktop window.
+    // the main desktop window. Skip object_setClass if a KVO subclass is active so we
+    // never tear off NSKVONotifying_* while observers remain registered.
     unsafe {
         let obj = ptr as *mut AnyObject;
         if let Some(panel_cls) = macos_capsule_panel_class() {
-            let cur_cls = object_getClass(obj);
-            if !std::ptr::eq(cur_cls, panel_cls) {
-                let _ = object_setClass(obj, panel_cls);
+            let mut is_panel: bool = msg_send![obj, isKindOfClass: panel_cls];
+            if !is_panel {
+                let cur_cls = object_getClass(obj);
+                let is_kvo = !cur_cls.is_null()
+                    && std::ffi::CStr::from_ptr(class_getName(cur_cls))
+                        .to_str()
+                        .is_ok_and(|name| name.starts_with("NSKVONotifying_"));
+                if !is_kvo {
+                    let _ = object_setClass(obj, panel_cls);
+                    is_panel = msg_send![obj, isKindOfClass: panel_cls];
+                }
             }
-            let _: () = msg_send![obj, setFloatingPanel: true];
-            let _: () = msg_send![obj, setBecomesKeyOnlyIfNeeded: true];
-            let _: () = msg_send![obj, setWorksWhenModal: true];
+            if is_panel {
+                let _: () = msg_send![obj, setFloatingPanel: true];
+                let _: () = msg_send![obj, setBecomesKeyOnlyIfNeeded: true];
+                let _: () = msg_send![obj, setWorksWhenModal: true];
+            }
         }
         let ns_win: &NSWindow = &*(ptr as *const NSWindow);
         ns_win.setStyleMask(ns_win.styleMask() | NSWindowStyleMask::NonactivatingPanel);
@@ -949,12 +960,10 @@ pub fn apply_capsule_pinned(app: &AppHandle, pinned: bool) {
         set_dock_side_flag(app, side);
         #[cfg(target_os = "macos")]
         {
-            // 取消固定瞬间给 200ms 抑制窗，避免点完图钉移开鼠标立刻被新启动的外部点击监听误收起。
+            // 取消固定瞬间给 200ms 抑制窗并递增代次，避免快速 Pin→Unpin 叠加多个外部点击监听。
             suppress_capsule_blur_and_save(app, 200);
-            if let Some(state) = app.try_state::<AppState>() {
-                let gen = state.capsule_close_gen.load(Ordering::SeqCst);
-                start_macos_outside_click_watcher(app, gen);
-            }
+            let gen = bump_close_gen(app);
+            start_macos_outside_click_watcher(app, gen);
         }
     }
 }

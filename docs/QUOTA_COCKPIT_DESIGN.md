@@ -166,15 +166,15 @@ M1 与 M2 共享 Rust 侧单一真相源模块，推荐落位：`src-tauri/src/g
 | 窗口 / 状态 | 作用与内容 | 交互转换 |
 | :--- | :--- | :--- |
 | **贴边把手窗（`capsule`）** | 固定尺寸极简贴边半圆角把手（状态色竖条 + 方向箭头 + 在途脉冲），永不改变尺寸；离边拖拽自动变形为全圆角悬浮握柄 | 单击 → 直接呼出抽屉窗（不做悬停展开）；松手短防抖后按当前显示器就近磁吸滑回最近左/右边缘 |
-| **展开驾驶舱窗（`capsule-drawer`）** | 预热常驻固定尺寸，面板自身自适应内容高度不留底空：① 网关状态与一键启停；② Agent 聚焦条与一键暂停/恢复；③ 实测速度（`lastOutputTps` / `lastTtftMs`）；④ 瓶颈出口、同模型快切与恢复默认；⑤ 本方案其他账号折叠图标组与单层滚动 | 未固定时点击透明区 / 收起按钮 / `Esc` / 失焦 → 平滑收起并就近吸附贴边把手；开启 **Pin 固定置顶**后失焦、`Esc` 与透明区点击均不收起，支持自由拖放并跨重启保留位置 |
+| **展开驾驶舱窗（`capsule-drawer`）** | 面板高度随内容动态贴合不留底空（macOS 展开动画结束后延迟微调防打断）：① 网关状态与一键启停；② Agent 聚焦条与一键暂停/恢复；③ 实测速度（`lastOutputTps` / `lastTtftMs`）；④ 瓶颈出口、同模型快切与恢复默认；⑤ 本方案其他账号折叠图标组与单层滚动 | 未固定时点击透明区 / 收起按钮 / 外部点击（macOS 为 CoreGraphics 全局事件计数器轮询、Windows/Linux 为 `Focused(false)` / `Esc`）→ 平滑收起并就近吸附贴边把手；开启 **Pin 固定置顶**后失焦与透明区点击均不收起，支持自由拖放并跨重启保留位置 |
 | **隐藏 / 防窥态** | 会议共享临时隐藏（双窗同步 `hide()`，托盘一键恢复）；彻底关闭（双窗同时 `destroy()`，零内存） | 开启防截屏后双窗同步对共享屏幕隐身 |
 
 ### 5.2 Tauri v2 跨平台实现硬点（基于当前 `Cargo.toml`）
 1. **双窗口按需创建，入口彻底隔离，默认关闭零内存开销**
    - **不要**将 `capsule` / `capsule-drawer` 写死在 `src-tauri/tauri.conf.json` 的 `app.windows` 中；改为在 Rust 侧通过 `WebviewWindowBuilder` 按需创建（URL 区分 `role=handle` 与 `role=drawer`），关闭时同时 `.destroy()` 释放 WebView 进程。
    - **入口隔离**：在 `src/App.tsx` 最外层先判断 `?view=capsule`，绕过 `QwitchProvider` 与 `PoolPrototypeProvider`，只挂轻量 `I18nProvider` 并订阅 `cockpit://snapshot` / `cockpit://alert`，配合最小权限 `capabilities/capsule.json`（启停网关走只返回布尔值的 `capsule_toggle_gateway`）。
-2. **把手无焦点、抽屉可聚焦 + 零闪烁动效**
-   - 把手窗始终保持 `set_focusable(false)` 不抢焦点；抽屉窗仅展开态切为可聚焦，接收 `WindowEvent::Focused(false)` 与 `Esc` 收起。
+2. **把手无焦点、抽屉非激活面板 + 零闪烁动效**
+   - 把手窗始终保持 `set_focusable(false)` 不抢焦点；**macOS** 抽屉窗升级为非激活 `NSPanel`（避开 KVO 子类保护 `object_setClass`），点击不激活主桌面窗口，展开态由 CoreGraphics 全局事件计数器监听外部点击并带代次防重入；**Windows / Linux** 展开态切为可聚焦，接收 `WindowEvent::Focused(false)` 与 `Esc` 收起。
    - **macOS**：`build_drawer_window` 追加 `&nativeAnim=1`，由 `NSAnimationContext` + `NSWindow.animator()` 驱动窗口级双向滑入/淡出（展开与收起期间零 React 重渲染、零 WebKit 失焦降频）；关闭完成后同步复位 `frame` 与 `alphaValue`。
    - **Windows / Linux**：保留纯 GPU CSS `translate3d` + `opacity` 双向动画，严禁 `backdrop-filter`、`blur-2xl`、重阴影与布局过渡，确保 `npm run audit:ui` 通过。
 3. **macOS 全屏 Space 覆盖且不切回桌面**

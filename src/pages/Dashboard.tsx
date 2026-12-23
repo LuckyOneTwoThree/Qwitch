@@ -1363,6 +1363,8 @@ export function Dashboard({
         ? "agents"
         : nav;
 
+  const [quickstartOpenTrigger, setQuickstartOpenTrigger] = useState(0);
+
   const handleDismissQuickstart = useCallback(() => {
     persistQuickstartDismissed(true);
     setQuickstartDismissed(true);
@@ -1373,6 +1375,7 @@ export function Dashboard({
     persistQuickstartDismissed(false);
     setQuickstartDismissed(false);
     setQuickstartForcedOpen(true);
+    setQuickstartOpenTrigger((n) => n + 1);
   }, []);
 
   const hasQuickstartAccounts = accounts.length > 0;
@@ -1427,9 +1430,12 @@ export function Dashboard({
   }, [capsuleEnabling, quickstartCapsuleEnabled, saveAppSettings]);
 
   const showQuickstart =
+    isWorkspaceReady &&
+    !isInitializing &&
     onboardingResolved &&
     !onboardingOpen &&
-    !quickstartDismissed;
+    !quickstartDismissed &&
+    (!allQuickstartDone || quickstartForcedOpen);
 
   const { isPaneMounted } = useKeepAliveViews(viewKey, mainScrollRef, !onboardingOpen);
 
@@ -1665,6 +1671,7 @@ export function Dashboard({
               capsuleBusy={capsuleEnabling}
               sidebarCollapsed={sidebarCollapsed}
               defaultOpen={quickstartForcedOpen}
+              openTrigger={quickstartOpenTrigger}
               onAddAccount={() => openImportModal()}
               onOpenAgents={() => setNav("agents")}
               onStartGateway={() => {

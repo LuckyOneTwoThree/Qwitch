@@ -1195,8 +1195,18 @@ pub(crate) async fn sync_active_local_credential_if_fresher(
         && !CredentialEnvelope::is_fallback_uid(&stored_cred.uid);
     let incoming_real =
         !incoming.uid.trim().is_empty() && !CredentialEnvelope::is_fallback_uid(&incoming.uid);
-    if stored_real && (!incoming_real || stored_cred.uid != incoming.uid) {
-        return false;
+    if stored_real {
+        if !incoming_real {
+            return false;
+        }
+        if stored_cred.uid != incoming.uid {
+            let active_uids = adapter.detect_local_active_uids(host.as_ref());
+            let both_match = active_uids.iter().any(|u| u == &stored_cred.uid)
+                && active_uids.iter().any(|u| u == &incoming.uid);
+            if !both_match {
+                return false;
+            }
+        }
     }
 
     let incoming_exp = credential_expires_at_ms(&incoming);
@@ -1214,6 +1224,10 @@ pub(crate) async fn sync_active_local_credential_if_fresher(
     }
 
     let mut merged = stored_cred.merge_from(&incoming);
+    // 次级 UID 账号（如龙虾旧 yid、MiniMax userID、Qoder sqlite_uid）保活回写后仍锚定原主键 UID
+    if stored_real {
+        merged.uid = stored_cred.uid.clone();
+    }
 
     // Trae 的「隔离设备 profile」账号设备身份随凭据保存；本机保活同步只应刷新 token，
     // 不能用本机当前设备身份覆盖掉导入的外部设备身份，否则多设备签到会静默失效。

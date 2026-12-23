@@ -27,6 +27,8 @@ export interface QuickstartChecklistProps {
   capsuleBusy?: boolean;
   sidebarCollapsed?: boolean;
   defaultOpen?: boolean;
+  /** 递增触发值：每次变化且 > 0 时强制打开弹窗（兼容已挂载状态重开） */
+  openTrigger?: number;
   onAddAccount: () => void;
   onOpenAgents: () => void;
   onStartGateway: () => void;
@@ -58,6 +60,7 @@ export function QuickstartChecklist({
   capsuleBusy = false,
   sidebarCollapsed = false,
   defaultOpen = false,
+  openTrigger = 0,
   onAddAccount,
   onOpenAgents,
   onStartGateway,
@@ -67,6 +70,10 @@ export function QuickstartChecklist({
 }: QuickstartChecklistProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(defaultOpen);
+
+  useEffect(() => {
+    if (openTrigger > 0) setOpen(true);
+  }, [openTrigger]);
 
   const steps: QuickstartStepItem[] = [
     {
@@ -159,13 +166,13 @@ export function QuickstartChecklist({
             onClick={(e) => {
               if (e.target === e.currentTarget) setOpen(false);
             }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/35 p-4 dark:bg-black/50"
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/35 p-4 dark:bg-black/50"
           >
             <div
               role="dialog"
               aria-modal="true"
               aria-label={t("onboarding.quickstart.title")}
-              className="surface-card shadow-float capsule-tab-panel-in w-full max-w-[440px] overflow-hidden rounded-2xl"
+              className="surface-card shadow-float capsule-tab-panel-in flex max-h-[calc(100vh-2rem)] w-full max-w-[440px] flex-col overflow-hidden rounded-2xl"
             >
               <div className="flex items-start justify-between gap-3 border-b border-zinc-200/70 px-5 py-4 dark:border-white/[0.06]">
                 <div className="min-w-0 flex-1">
@@ -193,7 +200,7 @@ export function QuickstartChecklist({
                 </button>
               </div>
 
-              <div className="space-y-2 p-4">
+              <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4">
                 {steps.map((step) => (
                   <div
                     key={step.id}

@@ -236,7 +236,7 @@ pub enum IrPart {
   3. **WebSocket 升级 `426` 降级**：Codex 对 `/responses` 优先尝试 WebSocket；第一期网关收到 `Upgrade: websocket` 直接返回 `426 Upgrade Required`，Codex 自动平滑降级至 HTTP SSE POST。
   4. **`app-server` 精准热重启**：macOS 上关闭 Codex 窗口时后台 `app-server` 进程不退出导致新配置不生效，Qwitch 提供「仅重启 app-server（不关闭桌面窗口）」动作。
   5. **本机代理 502 诊断**：Codex 底层 `reqwest` 在开启系统全局代理 / `HTTP_PROXY` 时可能把 `127.0.0.1` 发给代理导致 502。挂载与自检流程必须检测本机代理并提示配置 `NO_PROXY=127.0.0.1,localhost`。
-  6. **内部辅助任务兜底**：Codex 后台自动发出的 `codex-auto-review`、标题/摘要生成等未知模型名请求，由网关自动回落到该绑定号池的首选模型，避免 404 打断主会话；若为 Codex 自有登录模型且未匹配号池，则透传直连 Codex 自有凭据。
+  6. **未匹配模型严格不静默换模型**：若未命中任何已启用号池模型且为非 Qwitch 作用域模型（不含已注册 `<tool_id>/` 前缀），当检测到 Codex 自有登录态时直连 Codex 自有凭据；其余未匹配请求一律返回 `404 Not Found` 诊断信息，绝不静默切换到其他号池模型。
 
 ### 5.5 MiMo Code (`mimo`)
 - **配置文件**：`~/.mimocode/settings.json`。

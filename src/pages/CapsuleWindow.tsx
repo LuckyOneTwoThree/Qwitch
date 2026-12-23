@@ -825,13 +825,23 @@ export function CapsuleWindow({
   }, [flashFeedback, pinned, t]);
 
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isTauri || (e.target as HTMLElement).closest("button, a, select, input")) return;
+    if (
+      (typeof e.button === "number" && e.button !== 0) ||
+      !isTauri ||
+      (e.target as HTMLElement).closest("button, a, select, input")
+    ) {
+      return;
+    }
     headerDragStartRef.current = { x: e.screenX, y: e.screenY };
   };
 
   const handleHeaderPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const start = headerDragStartRef.current;
     if (!start) return;
+    if ((e.buttons & 1) === 0) {
+      headerDragStartRef.current = null;
+      return;
+    }
     const dx = Math.abs(e.screenX - start.x);
     const dy = Math.abs(e.screenY - start.y);
     if (dx > 8 || dy > 8) {
@@ -853,12 +863,17 @@ export function CapsuleWindow({
   };
 
   const handleEdgePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (typeof e.button === "number" && e.button !== 0) return;
     dragStartRef.current = { x: e.screenX, y: e.screenY };
   };
 
   const handleEdgePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const start = dragStartRef.current;
     if (!start) return;
+    if ((e.buttons & 1) === 0) {
+      dragStartRef.current = null;
+      return;
+    }
     const dx = Math.abs(e.screenX - start.x);
     const dy = Math.abs(e.screenY - start.y);
     if (dx > 8 || dy > 8) {

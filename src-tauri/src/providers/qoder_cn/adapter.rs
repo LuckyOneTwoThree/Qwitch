@@ -85,16 +85,17 @@ impl QoderAdapter {
             });
         }
 
-        // 1. 身份校验：本机当前登录的必须是目标账号
-        let local_uid =
-            self.detect_local_active_uid(host)
-                .ok_or_else(|| AdapterError::Unified {
-                    code: UnifiedErrorCode::ClientNotFound,
-                    message: "无法识别本机 Qoder 当前登录账号，请确认客户端已登录后再试".into(),
-                })?;
+        // 1. 身份校验：本机当前登录的必须是目标账号（兼容 avatar_uid 与 sqlite_uid 双候选）
+        let local_uids = self.detect_local_active_uids(host);
+        let Some(local_uid) = local_uids.first() else {
+            return Err(AdapterError::Unified {
+                code: UnifiedErrorCode::ClientNotFound,
+                message: "无法识别本机 Qoder 当前登录账号，请确认客户端已登录后再试".into(),
+            });
+        };
 
-        if local_uid != expected {
-            let masked_local = crate::storage::crypto::mask_uid(&local_uid);
+        if !local_uids.iter().any(|u| u == expected) {
+            let masked_local = crate::storage::crypto::mask_uid(local_uid);
             let masked_expected = crate::storage::crypto::mask_uid(expected);
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
@@ -853,12 +854,17 @@ impl QoderAdapter {
         if CredentialEnvelope::is_fallback_uid(&cred.uid) {
             return None;
         }
-        if self.detect_local_active_uid(host).as_deref() != Some(cred.uid.as_str()) {
+        let local_uids = self.detect_local_active_uids(host);
+        if !local_uids.iter().any(|u| u == &cred.uid) {
             return None;
         }
-        let incoming = self.import_from_local(host).await.ok()?;
-        if incoming.uid != cred.uid {
+        let mut incoming = self.import_from_local(host).await.ok()?;
+        if !local_uids.iter().any(|u| u == &incoming.uid) {
             return None;
+        }
+        // 双候选 UID 命中时保持库内既有主键 UID，避免刷新后 UID 漂移
+        if incoming.uid != cred.uid {
+            incoming.uid = cred.uid.clone();
         }
         let cur_tok = Self::extract_access_token_str(cred);
         let new_tok = Self::extract_access_token_str(&incoming)?;

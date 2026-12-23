@@ -644,7 +644,7 @@ describe("CapsuleWindow", () => {
     );
     fireEvent(
       handle,
-      new MouseEvent("pointermove", { screenX: 100, screenY: 340, bubbles: true })
+      new MouseEvent("pointermove", { screenX: 100, screenY: 340, buttons: 1, bubbles: true })
     );
     expect(handle.className).toContain("capsule-edge-tab-dragging");
     expect(handle.className).toContain("rounded-full");

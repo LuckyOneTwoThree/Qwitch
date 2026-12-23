@@ -59,16 +59,16 @@
 
 ## 2.4 MiniMax Code CN（`minimax_code_cn`）
 
-* **服务端点**：`https://agent.minimax.cn`（业务接口）、`https://account.minimax.cn`（OAuth）。
+* **服务端点**：`https://code.minimax.cn`（积分与签到云端接口）、`https://agent.minimax.cn`（通用业务接口）、`https://account.minimax.cn`（OAuth）。
 * **凭据形态**：客户端 `auth.json` 中为**明文** `records[].accessToken`（无本地加密层，不需要外部运行时解密）。
 * **凭据键派生**：`credential_record_key` 复刻客户端 FileStore 键
   `service\0base64url(sha256(<home>/.minimax/auth\0mcode-public))`。
 * **授权方式**：自建 OAuth 2.0 **设备码（Device Code）+ PKCE** 流程，
   端点 `https://account.minimax.cn/oauth2/device/code` 与 `/oauth2/token`。
-* **核心接口**（均带 `?timezone_offset=` 参数）：
+* **核心接口**（`code.minimax.cn` 携带桌面端指纹头、整秒 `unix_ms`、`x-timestamp`、`x-signature` 与 `yy` 签名参数，以及 `?timezone_offset=`）：
   * 查询积分：`/minimax-cloud/api/v1/credit/details`
   * 签到状态：`/minimax-cloud/api/v1/signin/status`
-  * 每日签到：`/minimax-cloud/api/v1/signin/claim`
+  * 每日签到：`/minimax-cloud/api/v1/signin/claim`（领后二次查态校验防假成功）
 * **令牌刷新**：支持 `refresh_credential`（`accessToken` 有效期约 1 小时）。各内置适配器的刷新方式不统一（OAuth 刷新 / 只读回吸本机凭据），以 `providers/<id>/adapter.rs` 的 `refresh_credential` 实现为准。
 * **已知约束**：
   * 设备码轮询的 `expires_in` 未设上限（仅 `interval` 做了 clamp），

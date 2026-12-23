@@ -1121,7 +1121,11 @@ impl MiniMaxAdapter {
         if CredentialEnvelope::is_fallback_uid(&cred.uid) {
             return None;
         }
-        if self.detect_local_active_uid(host).as_deref() != Some(cred.uid.as_str()) {
+        if !self
+            .detect_local_active_uids(host)
+            .iter()
+            .any(|u| u == &cred.uid)
+        {
             return None;
         }
         let (auth_path, state_path) = Self::auth_file_paths()?;
@@ -1203,7 +1207,10 @@ impl MiniMaxAdapter {
             return;
         };
         if CredentialEnvelope::is_fallback_uid(&cred.uid)
-            || self.detect_local_active_uid(host).as_deref() != Some(cred.uid.as_str())
+            || !self
+                .detect_local_active_uids(host)
+                .iter()
+                .any(|u| u == &cred.uid)
         {
             return;
         }

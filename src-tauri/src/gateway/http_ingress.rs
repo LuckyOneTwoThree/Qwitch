@@ -1098,6 +1098,7 @@ pub(super) async fn handle_http_connection(
             &cooldowns,
             now,
             req_features.has_tools,
+            req_features.has_images,
             Some(&running_clients),
         ) {
             let wait_ms = (until - now).max(0) as u64;
@@ -1143,6 +1144,7 @@ pub(super) async fn handle_http_connection(
                     &snapshot,
                     now_after,
                     req_features.has_tools,
+                    req_features.has_images,
                     Some(&running_clients),
                 ) {
                     cooldown_retry_after_secs =

@@ -8,9 +8,10 @@ use crate::domain::{
 };
 
 use super::common::{
-    effective_agent_limits, escape_toml_basic_string, exposed_model_supports_vision,
-    extract_toml_section_block, has_cli_binary_on_path, has_port_ref, home_dir, strip_toml_section,
-    upsert_toml_key_line, AgentPaths, BuiltinAgentLogic, WriteCtx,
+    client_reasoning_levels, effective_agent_limits, escape_toml_basic_string,
+    exposed_model_supports_vision, extract_toml_section_block, has_cli_binary_on_path,
+    has_port_ref, home_dir, strip_toml_section, upsert_toml_key_line, AgentPaths,
+    BuiltinAgentLogic, WriteCtx,
 };
 use super::IngressPlugin;
 
@@ -254,7 +255,14 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
             .map(|(idx, m)| {
                 let (ctx_win, _) = effective_agent_limits(m, 272_000, 64_000);
                 let auto_compact = ((ctx_win as f64) * 0.90).round() as u64;
-                let (tool_id, bare_model) = split_scoped_model_id(&m.wire_model_id);
+                let (tool_id, bare_model) = {
+                    let parsed = split_scoped_model_id(&m.model_id);
+                    if parsed.0.is_some() {
+                        parsed
+                    } else {
+                        split_scoped_model_id(&m.wire_model_id)
+                    }
+                };
                 let is_native_responses = tool_id.is_some_and(|tid| {
                     upstream_model_protocol(tid, bare_model) == WireProtocolKind::OpenaiResponses
                 });
@@ -263,20 +271,31 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
                 } else {
                     "function"
                 };
-                // 只为真实支持思考控制的上游声明档位，避免客户端“能选但不生效”
-                let reasoning_levels = if m.supports_reasoning {
-                    json!([
-                        { "effort": "low", "description": "Fast responses with light reasoning" },
-                        { "effort": "medium", "description": "Balances speed and reasoning depth" },
-                        { "effort": "high", "description": "Deep reasoning for complex coding tasks" },
-                        { "effort": "xhigh", "description": "Extra-high reasoning depth for hard engineering tasks" },
-                        { "effort": "max", "description": "Maximum reasoning budget supported by the upstream model" }
-                    ])
-                } else {
-                    json!([])
-                };
-                let default_reasoning_level = if m.supports_reasoning {
+                // 只为真实支持思考控制的上游声明档位，避免客户端“能选但不生效”；
+                // Codex CLI 的 ReasoningEffort 枚举以 xhigh 封顶，下发 "max" 会导致旧版本反序列化失败。
+                let codex_levels: Vec<&'static str> = client_reasoning_levels(m)
+                    .into_iter()
+                    .filter(|l| matches!(*l, "low" | "medium" | "high" | "xhigh"))
+                    .collect();
+                let reasoning_levels = Value::Array(
+                    codex_levels
+                        .iter()
+                        .map(|level| {
+                            let desc = match *level {
+                                "low" => "Fast responses with light reasoning",
+                                "medium" => "Balances speed and reasoning depth",
+                                "high" => "Deep reasoning for complex coding tasks",
+                                "xhigh" => "Extra-high reasoning depth for hard engineering tasks",
+                                _ => "Balanced reasoning depth",
+                            };
+                            json!({ "effort": level, "description": desc })
+                        })
+                        .collect(),
+                );
+                let default_reasoning_level = if codex_levels.contains(&"medium") {
                     json!("medium")
+                } else if let Some(first) = codex_levels.first() {
+                    json!(first)
                 } else {
                     Value::Null
                 };

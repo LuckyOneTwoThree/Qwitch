@@ -4,8 +4,8 @@ use crate::adapter::write_private_file_atomic;
 use crate::domain::{AgentBindingOptions, AgentExposedModel, TargetAgentId, WireProtocolKind};
 
 use super::common::{
-    client_reasoning_levels, effective_agent_limits, escape_yaml_double_quoted, has_port_ref,
-    home_dir, AgentPaths, BuiltinAgentLogic, WriteCtx,
+    client_reasoning_levels, effective_agent_limits, escape_yaml_double_quoted,
+    exposed_model_supports_vision, has_port_ref, home_dir, AgentPaths, BuiltinAgentLogic, WriteCtx,
 };
 use super::IngressPlugin;
 
@@ -26,8 +26,13 @@ pub(crate) fn build_dsh_models_yaml(exposed: &[AgentExposedModel], default_wire:
             .iter()
             .map(|m| {
                 let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
+                let input_spec = if exposed_model_supports_vision(m) {
+                    "[text, image]"
+                } else {
+                    "[text]"
+                };
                 format!(
-                    "          - id: \"{}\"\n            name: \"{}\"\n            contextWindow: {ctx}\n            maxTokens: {out}\n            input: [text, image]{}",
+                    "          - id: \"{}\"\n            name: \"{}\"\n            contextWindow: {ctx}\n            maxTokens: {out}\n            input: {input_spec}{}",
                     escape_yaml_double_quoted(&m.wire_model_id),
                     escape_yaml_double_quoted(&m.display_name),
                     dsh_reasoning_yaml(m)

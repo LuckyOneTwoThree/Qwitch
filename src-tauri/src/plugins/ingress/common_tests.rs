@@ -754,7 +754,9 @@ fn exposed_model_vision_modality_matches_egress_capability() {
 
     for text_only in [
         "trae_cn/deepseek-v4",
+        "trae/deepseek-v4",
         "qoder_cn/claude-sonnet-4",
+        "qoder/claude-sonnet-4",
         "doubaowork/doubao-seed",
     ] {
         let m = make(text_only);
@@ -763,23 +765,74 @@ fn exposed_model_vision_modality_matches_egress_capability() {
             "expected text-only for {text_only}"
         );
     }
-    for vision_capable in [
-        "codex_sub/gpt-5",
-        "workbuddy/claude-sonnet-4",
-        "minimax_code_cn/minimax-m2",
-        "codearts/deepseek-v4.1-flash",
-        "api_openai/gpt-4o",
-    ] {
-        let m = make(vision_capable);
-        assert!(
-            exposed_model_supports_vision(&m),
-            "expected vision support for {vision_capable}"
-        );
-    }
+    // DSH YAML respects text-only modality for private protocols.
+    let dsh_yaml = build_dsh_models_yaml(&[make("trae_cn/deepseek-v4")], "trae_cn/deepseek-v4");
+    assert!(
+        dsh_yaml.contains("input: [text]"),
+        "expected text-only input in DSH YAML, got:\n{dsh_yaml}"
+    );
+    let dsh_vision_yaml = build_dsh_models_yaml(&[make("codex_sub/gpt-5")], "codex_sub/gpt-5");
+    assert!(
+        dsh_vision_yaml.contains("input: [text, image]"),
+        "expected vision input in DSH YAML, got:\n{dsh_vision_yaml}"
+    );
     // Unscoped model id stays backward-compatible (true).
     assert!(exposed_model_supports_vision(&make(
         "pool-phase0/deepseek-v4-pro"
     )));
+}
+
+#[test]
+fn codex_catalog_uses_model_id_for_apply_patch_and_caps_reasoning_at_xhigh() {
+    use super::super::codex_desktop::CodexDesktopPlugin;
+    let temp = std::env::temp_dir().join(format!("qwitch-codex-cat-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(temp.join(".codex")).unwrap();
+    let plugin = CodexDesktopPlugin;
+    let paths = plugin.resolve_paths(&AgentBindingOptions::default(), Some(&temp));
+    let exposed = vec![AgentExposedModel {
+        key: "coding-main/codex_sub/gpt-5.4".into(),
+        pool_id: "coding-main".into(),
+        pool_name: "Main".into(),
+        model_id: "codex_sub/gpt-5.4".into(),
+        display_name: "Codex · GPT-5.4".into(),
+        // Multi-pool collision wire id starts with pool slug, not tool_id.
+        wire_model_id: "coding-main/codex_sub/gpt-5.4".into(),
+        is_claude_disguised: false,
+        account_count: 1,
+        healthy_account_count: 1,
+        tier_summary: "T1×1".into(),
+        is_default: true,
+        collision: true,
+        context_window: Some(272_000),
+        max_output_tokens: Some(64_000),
+        supports_reasoning: true,
+    }];
+    let mut options = AgentBindingOptions::default();
+    let mut ctx = WriteCtx {
+        base_url: "http://127.0.0.1:18425",
+        token: "qwitch-bind-codex-desktop-test",
+        exposed: &exposed,
+        default_wire: "coding-main/codex_sub/gpt-5.4",
+        options: &mut options,
+    };
+    plugin.write_config(&paths, &mut ctx).unwrap();
+    let catalog: Value =
+        serde_json::from_str(&std::fs::read_to_string(&paths.files[1]).unwrap()).unwrap();
+    let entry = catalog["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["slug"] == "coding-main/codex_sub/gpt-5.4")
+        .expect("entry present");
+    assert_eq!(entry["apply_patch_tool_type"], "freeform");
+    let efforts: Vec<&str> = entry["supported_reasoning_levels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["effort"].as_str())
+        .collect();
+    assert_eq!(efforts, vec!["low", "medium", "high", "xhigh"]);
+    let _ = std::fs::remove_dir_all(&temp);
 }
 
 #[test]

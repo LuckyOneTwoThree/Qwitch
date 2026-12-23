@@ -187,6 +187,18 @@ fn collect_for_model(
                     }
                 }
             }
+            if req_feat.has_images && !member_supports_vision(&m.tool_id) {
+                skipped_attempts.push(RoutingAttempt {
+                    account_label: m.label.clone(),
+                    tool_id: m.tool_id.clone(),
+                    model: target_model.to_string(),
+                    tier: Some(m.tier),
+                    outcome: RoutingAttemptOutcome::SkippedIncompatible,
+                    latency_ms: 0,
+                    detail: format!("ERR_GATEWAY_VISION_UNSUPPORTED|{}", m.tool_id),
+                });
+                continue;
+            }
         }
         match m.tier {
             MemberTier::T1Primary => t1.push(m.clone()),
@@ -457,17 +469,34 @@ pub fn next_available_at(
     cooldowns: &HashMap<String, i64>,
     now_ms: i64,
 ) -> Option<i64> {
-    next_available_at_with_context(pool, requested_model, cooldowns, now_ms, false, None)
+    next_available_at_with_context(pool, requested_model, cooldowns, now_ms, false, false, None)
+}
+
+/// 判断出口成员是否支持图像输入（与入口插件 `exposed_model_supports_vision` 口径一致）。
+pub(crate) fn member_supports_vision(tool_id: &str) -> bool {
+    let canonical = crate::providers::canonical_id(tool_id);
+    if matches!(canonical, "trae_cn" | "qoder_cn" | "doubaowork") {
+        return false;
+    }
+    let is_builtin_or_api =
+        tool_id.starts_with("api_") || crate::providers::all().iter().any(|p| p.id == canonical);
+    if !is_builtin_or_api {
+        if let Some(profile) = crate::plugins::registry::global_egress_profile(tool_id) {
+            return profile.provides.vision;
+        }
+    }
+    true
 }
 
 /// 同 [`next_available_at`]，但过滤掉因客户端在线而被防冲突跳过的账号以及不兼容当前
-/// 工具调用能力的账号，避免混合池在其余可用账号均处于冷却时放弃等待/退避。
+/// 工具调用/视觉能力的账号，避免混合池在其余可用账号均处于冷却时放弃等待/退避。
 pub fn next_available_at_with_context(
     pool: &AccountPool,
     requested_model: &str,
     cooldowns: &HashMap<String, i64>,
     now_ms: i64,
     requires_tools: bool,
+    requires_images: bool,
     running_clients: Option<&std::collections::HashSet<String>>,
 ) -> Option<i64> {
     let policy = find_model_policy(pool, requested_model);
@@ -495,9 +524,12 @@ pub fn next_available_at_with_context(
         if !pool.fallback_api_key_enabled && is_fallback_api_key_member(m) {
             continue;
         }
+        let desktop_client_running = running_clients
+            .map(|set| set.contains(&m.tool_id))
+            .unwrap_or(true);
         if pool.skip_active_client_account
             && m.is_active_on_client.unwrap_or(false)
-            && running_clients.is_some_and(|set| set.contains(&m.tool_id))
+            && desktop_client_running
             && !crate::plugins::registry::global_egress_concurrent_with_desktop_client(&m.tool_id)
         {
             continue;
@@ -506,6 +538,9 @@ pub fn next_available_at_with_context(
             && crate::plugins::registry::global_egress_profile(&m.tool_id)
                 .is_some_and(|p| !p.provides.tools)
         {
+            continue;
+        }
+        if requires_images && !member_supports_vision(&m.tool_id) {
             continue;
         }
         let model_matches = targets.iter().any(|t| {
@@ -1572,5 +1607,56 @@ mod tests {
             sort_members_in_tier(vec![small_full, large_20pct], PoolStrategy::QuotaFirst, 0);
         assert_eq!(sorted[0].account_id, "large_20pct");
         assert_eq!(sorted[1].account_id, "small_full");
+    }
+
+    #[test]
+    fn image_requests_skip_text_only_private_protocol_members() {
+        let mut pool = pool_with_members(vec![
+            make_member(
+                "trae_1",
+                "trae_cn",
+                MemberTier::T1Primary,
+                1,
+                100,
+                &["deepseek-v4"],
+            ),
+            make_member(
+                "wb_1",
+                "workbuddy",
+                MemberTier::T2Backup,
+                2,
+                100,
+                &["deepseek-v4"],
+            ),
+        ]);
+        pool.strategy = PoolStrategy::Order;
+        pool.model_policies = vec![PoolModelPolicy {
+            model_id: "deepseek-v4".into(),
+            enabled: true,
+            fallback_model_id: None,
+            claude_alias_id: None,
+            default_thinking: None,
+        }];
+        let features = RequestFeatures {
+            has_images: true,
+            ..Default::default()
+        };
+        let plan = select_candidates_for_request_with_override(
+            &pool,
+            "deepseek-v4",
+            None,
+            &HashMap::new(),
+            &HashMap::new(),
+            0,
+            Some(&features),
+            None,
+            None,
+        );
+        assert_eq!(plan.candidates.len(), 1);
+        assert_eq!(plan.candidates[0].account_id, "wb_1");
+        assert!(plan
+            .skipped_attempts
+            .iter()
+            .any(|a| a.detail == "ERR_GATEWAY_VISION_UNSUPPORTED|trae_cn"));
     }
 }

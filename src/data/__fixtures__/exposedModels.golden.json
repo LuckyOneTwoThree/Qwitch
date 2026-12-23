@@ -276,7 +276,7 @@
           "collision": true,
           "contextWindow": 1048576,
           "maxOutputTokens": 393216,
-          "supportsReasoning": false
+          "supportsReasoning": true
         },
         {
           "key": "pool-2::workbuddy/deepseek-v4-pro",
@@ -293,7 +293,7 @@
           "collision": true,
           "contextWindow": 1048576,
           "maxOutputTokens": 393216,
-          "supportsReasoning": false
+          "supportsReasoning": true
         }
       ]
     },
@@ -680,7 +680,7 @@
           "collision": false,
           "contextWindow": 200000,
           "maxOutputTokens": 32000,
-          "supportsReasoning": false
+          "supportsReasoning": true
         },
         {
           "key": "pool-6::workbuddy/golden-model",
@@ -695,7 +695,7 @@
           "tierSummary": "T1×1",
           "isDefault": false,
           "collision": false,
-          "supportsReasoning": false
+          "supportsReasoning": true
         }
       ]
     },
@@ -804,7 +804,7 @@
           "collision": false,
           "contextWindow": 1048576,
           "maxOutputTokens": 393216,
-          "supportsReasoning": false
+          "supportsReasoning": true
         },
         {
           "key": "pool-7::qoder_cn/glm-5.3",

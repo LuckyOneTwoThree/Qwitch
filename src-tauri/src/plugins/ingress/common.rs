@@ -115,11 +115,12 @@ pub(crate) fn exposed_model_supports_vision(m: &AgentExposedModel) -> bool {
         .0
         .or_else(|| m.model_id.split_once('/').map(|(tid, _)| tid));
     if let Some(tid) = tool_id {
-        if matches!(tid, "trae_cn" | "qoder_cn" | "doubaowork") {
+        let canonical = crate::providers::canonical_id(tid);
+        if matches!(canonical, "trae_cn" | "qoder_cn" | "doubaowork") {
             return false;
         }
         let is_builtin_or_api =
-            tid.starts_with("api_") || crate::providers::all().iter().any(|p| p.id == tid);
+            tid.starts_with("api_") || crate::providers::all().iter().any(|p| p.id == canonical);
         if !is_builtin_or_api {
             if let Some(profile) = crate::plugins::registry::global_egress_profile(tid) {
                 return profile.provides.vision;

@@ -41,7 +41,7 @@ export interface PoolModelPolicy {
   fallbackModelId: string | null;
   claudeAliasId?: string;
   /** 池子级默认思考档；null/undefined 表示跟随客户端 */
-  defaultThinking?: "off" | "auto" | "minimal" | "low" | "medium" | "high" | "xhigh" | null;
+  defaultThinking?: "off" | "auto" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null;
 }
 
 export interface PoolMember {

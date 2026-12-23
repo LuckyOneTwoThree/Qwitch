@@ -411,7 +411,7 @@ pub struct PoolModelPolicy {
     pub fallback_model_id: Option<String>,
     pub claude_alias_id: Option<String>,
     /// 池子级默认思考档；`None` 表示跟随客户端。
-    /// 取值：off / auto / minimal / low / medium / high / xhigh
+    /// 取值：off / auto / minimal / low / medium / high / xhigh / max
     #[serde(default)]
     pub default_thinking: Option<String>,
 }
@@ -1714,8 +1714,25 @@ pub fn compute_pool_serving_accounts(
 }
 
 pub fn tool_supports_reasoning(tool_id: &str) -> bool {
-    matches!(tool_id, "codearts" | "qoder_cn" | "minimax_code_cn")
-        || crate::domain::is_api_provider_tool_id(tool_id)
+    let canonical = crate::providers::canonical_id(tool_id);
+    if matches!(
+        canonical,
+        "codearts"
+            | "qoder_cn"
+            | "minimax_code_cn"
+            | "codex_sub"
+            | "workbuddy"
+            | "workbuddy_ai"
+            | "lobsterai"
+            | "github_copilot"
+    ) {
+        return true;
+    }
+    if crate::domain::is_api_provider_tool_id(tool_id) {
+        return crate::plugins::registry::global_egress_profile(tool_id)
+            .is_none_or(|p| p.provides.thinking);
+    }
+    crate::plugins::registry::global_egress_profile(tool_id).is_some_and(|p| p.provides.thinking)
 }
 
 pub fn compute_agent_exposed_models(
@@ -1944,13 +1961,16 @@ fn compute_ingress_exposed_models_with(
             let (context_window, max_output_tokens) = resolve_model_limits(scoped_tid, bare_model);
             let supports_reasoning = item.pool.members.iter().any(|m| {
                 m.enabled
+                    && scoped_tid.is_none_or(|tid| m.tool_id == tid)
                     && m.supported_models.iter().any(|s| {
                         s == &item.policy.model_id || split_scoped_model_id(s).1 == bare_model
                     })
                     && (tool_supports_reasoning(&m.tool_id)
-                        || (matches!(m.tool_id.as_str(), "trae_cn" | "doubaowork")
-                            && live_reasoning_levels(&m.tool_id, bare_model)
-                                .is_some_and(|levels| !levels.is_empty())))
+                        || (matches!(
+                            crate::providers::canonical_id(&m.tool_id),
+                            "trae_cn" | "doubaowork"
+                        ) && live_reasoning_levels(&m.tool_id, bare_model)
+                            .is_some_and(|levels| !levels.is_empty())))
             });
             AgentExposedModel {
                 key,

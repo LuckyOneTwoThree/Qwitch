@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 648 个错误码。
+共 650 个错误码。
 
 ## account
 
@@ -405,6 +405,7 @@
 | `gateway_upstream_header_timeout_180` | 上游响应头超时（180s） | Upstream response headers timed out (180s). |
 | `gateway_upstream_request_failed` | 上游请求失败：{detail} | Upstream request failed: {detail} |
 | `gateway_upstream_unreachable` | 上游请求未到达或传输失败：{detail} | Upstream request never arrived or transport failed: {detail} |
+| `gateway_vision_unsupported` | 当前请求包含图片输入，出口插件「{detail}」不支持视觉模态，已自动跳过 | This request contains image inputs but egress plugin {detail} does not support vision; skipped it |
 
 ## hermes
 
@@ -525,6 +526,7 @@
 | `minimax_claim_success` | 成功领取 {detail} 积分 | Claimed {detail} credits. |
 | `minimax_code_config_drift` | 检测到 MiniMax Code 配置被修改或缺少 Qwitch 自定义 provider，请重新同步接入设置 | MiniMax Code config changed or is missing the Qwitch custom provider. Re-sync the agent wiring. |
 | `minimax_code_non_utf8` | MiniMax Code 配置文件不是有效的 UTF-8 文本，无法安全写入 | The MiniMax Code config is not valid UTF-8 text and cannot be written safely. |
+| `minimax_code_restart_required` | 配置已更新，重启 MiniMax Code 后生效 | Config updated — restart MiniMax Code to apply |
 | `minimax_code_selfcheck_failed` | MiniMax Code 写入自检失败，请检查配置后重新同步接入设置 | MiniMax Code write self-check failed. Check the config and re-sync the agent wiring. |
 | `minimax_config_decode_failed` | MiniMax 配置解码失败：{detail} | Failed to decode the MiniMax config: {detail} |
 | `minimax_context_failed` | MiniMax 操作失败：{detail} | MiniMax operation failed: {detail} |

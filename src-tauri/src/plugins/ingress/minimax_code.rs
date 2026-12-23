@@ -364,7 +364,7 @@ impl MiniMaxCodePlugin {
             drift_reason,
             proxy_warning: None,
             restart_hint: (status == AgentBindingStatus::NeedsRestart)
-                .then(|| "配置已更新，重启 MiniMax Code 后生效".into()),
+                .then(|| "ERR_MINIMAX_CODE_RESTART_REQUIRED".into()),
             last_hit_at: stored.last_hit_at.clone(),
             options: stored.options.clone(),
             gateway_token: Some(agent_token_for_id(AGENT_ID)),

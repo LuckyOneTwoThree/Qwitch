@@ -24,6 +24,12 @@ refs:
             contextWindow: 1048576
             maxTokens: 393216
             input: [text, image]
+            reasoningEfforts:
+              low: "low"
+              medium: "medium"
+              high: "high"
+              xhigh: "xhigh"
+              max: "max"
         streamIdleTimeoutMs: 600000
 
 # ~/.dsh/.env & ~/.dsh/.credentials.yaml

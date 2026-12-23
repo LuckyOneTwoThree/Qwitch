@@ -25,7 +25,39 @@
             "context": 1048576,
             "output": 393216
           },
-          "name": "deepseek-v4-pro"
+          "name": "deepseek-v4-pro",
+          "variants": [
+            {
+              "body": {
+                "reasoning_effort": "low"
+              },
+              "id": "low"
+            },
+            {
+              "body": {
+                "reasoning_effort": "medium"
+              },
+              "id": "medium"
+            },
+            {
+              "body": {
+                "reasoning_effort": "high"
+              },
+              "id": "high"
+            },
+            {
+              "body": {
+                "reasoning_effort": "xhigh"
+              },
+              "id": "xhigh"
+            },
+            {
+              "body": {
+                "reasoning_effort": "max"
+              },
+              "id": "max"
+            }
+          ]
         }
       },
       "name": "Qwitch 号池网关",

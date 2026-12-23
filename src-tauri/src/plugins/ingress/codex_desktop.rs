@@ -2,7 +2,10 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 use crate::adapter::write_private_file_atomic;
-use crate::domain::{AgentBindingOptions, AgentExposedModel, TargetAgentId, WireProtocolKind};
+use crate::domain::{
+    split_scoped_model_id, upstream_model_protocol, AgentBindingOptions, AgentExposedModel,
+    TargetAgentId, WireProtocolKind,
+};
 
 use super::common::{
     effective_agent_limits, escape_toml_basic_string, extract_toml_section_block,
@@ -251,12 +254,23 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
             .map(|(idx, m)| {
                 let (ctx_win, _) = effective_agent_limits(m, 272_000, 64_000);
                 let auto_compact = ((ctx_win as f64) * 0.90).round() as u64;
+                let (tool_id, bare_model) = split_scoped_model_id(&m.wire_model_id);
+                let is_native_responses = tool_id.is_some_and(|tid| {
+                    upstream_model_protocol(tid, bare_model) == WireProtocolKind::OpenaiResponses
+                });
+                let apply_patch_tool_type = if is_native_responses {
+                    "freeform"
+                } else {
+                    "function"
+                };
                 // 只为真实支持思考控制的上游声明档位，避免客户端“能选但不生效”
                 let reasoning_levels = if m.supports_reasoning {
                     json!([
                         { "effort": "low", "description": "Fast responses with light reasoning" },
                         { "effort": "medium", "description": "Balances speed and reasoning depth" },
-                        { "effort": "high", "description": "Deep reasoning for complex coding tasks" }
+                        { "effort": "high", "description": "Deep reasoning for complex coding tasks" },
+                        { "effort": "xhigh", "description": "Extra-high reasoning depth for hard engineering tasks" },
+                        { "effort": "max", "description": "Maximum reasoning budget supported by the upstream model" }
                     ])
                 } else {
                     json!([])
@@ -284,7 +298,7 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
                     "default_reasoning_summary": "auto",
                     "support_verbosity": false,
                     "default_verbosity": Value::Null,
-                    "apply_patch_tool_type": "freeform",
+                    "apply_patch_tool_type": apply_patch_tool_type,
                     "truncation_policy": { "mode": "tokens", "limit": 10000 },
                     "supports_parallel_tool_calls": true,
                     "experimental_supported_tools": [],

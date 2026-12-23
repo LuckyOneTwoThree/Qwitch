@@ -2067,7 +2067,7 @@ pub(super) async fn handle_http_connection(
                     outcome: RoutingAttemptOutcome::SkippedIncompatible,
                     latency_ms: 0,
                     detail: format!(
-                        "不支持 /v1/responses/compact（上游协议为 {upstream_proto:?}）"
+                        "Skipped /v1/responses/compact (upstream protocol: {upstream_proto:?})"
                     ),
                 });
                 continue;

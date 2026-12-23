@@ -203,6 +203,7 @@ fn trae_level_name(effort: ReasoningEffort) -> Option<&'static str> {
         ReasoningEffort::Medium => Some("medium"),
         ReasoningEffort::High => Some("high"),
         ReasoningEffort::XHigh => Some("extra_high"),
+        ReasoningEffort::Max => Some("max"),
     }
 }
 
@@ -256,6 +257,7 @@ fn doubao_requested_rank(mode: ThinkingMode) -> Option<i32> {
         ReasoningEffort::Medium => 1,
         ReasoningEffort::High => 2,
         ReasoningEffort::XHigh => 3,
+        ReasoningEffort::Max => 4,
     })
 }
 

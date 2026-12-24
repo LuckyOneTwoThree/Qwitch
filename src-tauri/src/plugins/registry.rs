@@ -214,7 +214,7 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
         .map(|p| (p.manifest)())
         .collect();
     out.extend([
-        // --- 6 Builtin Ingress Plugins ---
+        // --- Builtin Ingress Plugins ---
         ingress_manifest(
             "dsh",
             "DeepSeek Harness",

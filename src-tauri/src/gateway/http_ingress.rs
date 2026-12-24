@@ -1784,7 +1784,7 @@ pub(super) async fn handle_http_connection(
                                 outcome: RoutingAttemptOutcome::Cooldown429,
                                 latency_ms: t_hop.elapsed().as_millis() as u64,
                                 detail: if is_session_cap {
-                                    format!("并发会话数已达上限(3个)，请关闭码道桌面端或其它并发会话后重试（冷却 {cool_sec}s）")
+                                    format!("并发会话数已达上限，请关闭码道桌面端或其它并发会话后重试（冷却 {cool_sec}s）")
                                 } else {
                                     format!(
                                         "HTTP 429 限流，置入 {cool_sec}s 冷却并切换下一账号"
@@ -2396,7 +2396,7 @@ pub(super) async fn handle_http_connection(
                     outcome: RoutingAttemptOutcome::Cooldown429,
                     latency_ms: t_hop.elapsed().as_millis() as u64,
                     detail: if is_session_cap {
-                        format!("并发会话数已达上限(3个)，请关闭码道桌面端或其它并发会话后重试（冷却 {cool_sec}s）")
+                        format!("并发会话数已达上限，请关闭码道桌面端或其它并发会话后重试（冷却 {cool_sec}s）")
                     } else {
                         format!(
                             "HTTP 429 限流，置入 {cool_sec}s 冷却并切换下一账号"

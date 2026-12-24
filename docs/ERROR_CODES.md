@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 653 个错误码。
+共 654 个错误码。
 
 ## account
 
@@ -694,6 +694,7 @@
 | `plugin_json_parse_failed` | 解析插件 JSON 失败：{detail} | Failed to parse the plugin JSON: {detail} |
 | `plugin_line_too_long` | 插件单行输出超过 {detail} 字节上限 | A single line of plugin output exceeds {detail} bytes |
 | `plugin_list_failed` | 读取插件列表失败：{detail} | Failed to read the plugin list: {detail} |
+| `plugin_manifest_invalid` | 插件清单校验失败：{detail} | Plugin manifest validation failed: {detail} |
 | `plugin_manifest_missing` | 插件目录缺少 manifest.json | The plugin directory is missing manifest.json. |
 | `plugin_metadata_read_failed` | 读取文件元数据失败：{detail} | Failed to read file metadata: {detail} |
 | `plugin_method_failed` | 插件 {detail} 返回失败 | Plugin {detail} returned a failure. |

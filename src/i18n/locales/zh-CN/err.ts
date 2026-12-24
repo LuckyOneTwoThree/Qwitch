@@ -504,6 +504,7 @@ export const errMessages = {
   "err.jsonc_path_across_non_object": "JSONC 路径 {detail} 穿过非对象节点",
   "err.jsonc_parent_not_object": "JSONC 路径 {detail} 的父节点不是对象",
   "err.manifest_invalid": "manifest.json 无效、为符号链接或体积超过 256KB",
+  "err.plugin_manifest_invalid": "插件清单校验失败：{detail}",
   "err.plugin_id_illegal": "非法插件 ID：{detail}",
   "err.plugin_id_token_conflict": "插件 ID {detail} 与内置 Agent 的网关绑定令牌冲突，请更换 ID",
   "err.plugin_id_alias_conflict": "插件 ID {detail} 是内置厂商的历史别名，请更换 ID",

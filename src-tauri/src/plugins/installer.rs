@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
 use crate::adapter::external::{adapter_content_hash, is_valid_entry_args, is_valid_entry_command};
-use crate::plugins::manifest::{is_valid_plugin_id, PluginManifest, PluginTransport};
+use crate::plugins::manifest::{is_valid_plugin_id, PluginKind, PluginManifest, PluginTransport};
 
 pub const MAX_PLUGIN_FILES: usize = 500;
 pub const MAX_PLUGIN_TOTAL_BYTES: u64 = 32 * 1024 * 1024; // 32 MiB
@@ -84,6 +84,8 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
     }
 
     validate_min_qwitch_version(&manifest)?;
+    validate_manifest_semantics(&manifest)?;
+    warn_unknown_manifest_fields(&bytes, &manifest.id);
 
     if manifest.transport == PluginTransport::Subprocess {
         let entry = manifest
@@ -112,6 +114,101 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
 
     let hash = adapter_content_hash(dir)?;
     Ok((manifest, hash))
+}
+
+/// 语义硬校验：与 `validate-manifests.mjs` 的规则对齐，补齐 Rust 运行时入口
+/// 此前放宽（甚至不校验）的几项——它们是内核能否加载插件的硬前置条件。
+fn validate_manifest_semantics(manifest: &PluginManifest) -> Result<(), String> {
+    if semver::Version::parse(&manifest.version).is_err() {
+        return Err(format!(
+            "ERR_PLUGIN_MANIFEST_INVALID|{}: version `{}` 不是合法 semver",
+            manifest.id, manifest.version
+        ));
+    }
+    match manifest.kind {
+        PluginKind::Egress => {
+            if manifest.egress_profile.is_none() {
+                return Err(format!(
+                    "ERR_PLUGIN_MANIFEST_INVALID|{}: egress 插件必须声明 egressProfile",
+                    manifest.id
+                ));
+            }
+        }
+        PluginKind::Ingress => {
+            if manifest.ingress_profile.is_none() {
+                return Err(format!(
+                    "ERR_PLUGIN_MANIFEST_INVALID|{}: ingress 插件必须声明 ingressProfile",
+                    manifest.id
+                ));
+            }
+        }
+        PluginKind::Hybrid => {
+            if manifest.egress_profile.is_none() || manifest.ingress_profile.is_none() {
+                return Err(format!(
+                    "ERR_PLUGIN_MANIFEST_INVALID|{}: hybrid 插件必须同时声明 egressProfile 与 ingressProfile",
+                    manifest.id
+                ));
+            }
+        }
+    }
+    for platform in &manifest.platforms {
+        if !matches!(platform.as_str(), "macos" | "windows" | "linux") {
+            return Err(format!(
+                "ERR_PLUGIN_MANIFEST_INVALID|{}: 未知平台 `{platform}`",
+                manifest.id
+            ));
+        }
+    }
+    if let Some(color) = manifest.brand.accent_color.as_deref() {
+        let valid = color.len() == 7
+            && color.starts_with('#')
+            && color[1..].chars().all(|c| c.is_ascii_hexdigit());
+        if !valid {
+            return Err(format!(
+                "ERR_PLUGIN_MANIFEST_INVALID|{}: brand.accentColor 必须是 #RRGGBB（当前 `{color}`）",
+                manifest.id
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// manifest 顶层已知字段集合（与 `PluginManifest` 的 camelCase 序列化名一致）。
+const KNOWN_MANIFEST_KEYS: &[&str] = &[
+    "schemaVersion",
+    "id",
+    "name",
+    "version",
+    "kind",
+    "transport",
+    "platforms",
+    "brand",
+    "minQwitchVersion",
+    "reasoningEfforts",
+    "entry",
+    "egressProfile",
+    "ingressProfile",
+];
+
+/// 字段拼写错误等未知顶层键：只告警不拒绝（保护前向兼容，旧版 Qwitch 不应拒收带新字段的插件）。
+fn warn_unknown_manifest_fields(bytes: &[u8], plugin_id: &str) {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return;
+    };
+    let Some(obj) = value.as_object() else {
+        return;
+    };
+    let unknown: Vec<&str> = obj
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !KNOWN_MANIFEST_KEYS.contains(k))
+        .collect();
+    if !unknown.is_empty() {
+        eprintln!(
+            "[Qwitch] 外部插件 {plugin_id} 含未识别字段（将按未知字段忽略，可能是拼写错误）：{}",
+            unknown.join(", ")
+        );
+    }
 }
 
 /// 校验插件声明的最低主程序版本（含）：不满足时在解包/落盘前拦截。
@@ -708,7 +805,8 @@ mod tests {
                 "version": "0.1.0",
                 "kind": "ingress",
                 "transport": "declarative",
-                "minQwitchVersion": min_ver
+                "minQwitchVersion": min_ver,
+                "ingressProfile": { "wireProtocols": ["openai_chat"] }
             })
             .to_string()
         };
@@ -738,7 +836,8 @@ mod tests {
                 "name": "My Plugin",
                 "version": "0.1.0",
                 "kind": "ingress",
-                "transport": "declarative"
+                "transport": "declarative",
+                "ingressProfile": { "wireProtocols": ["openai_chat"] }
             });
             base.as_object_mut()
                 .unwrap()
@@ -795,7 +894,8 @@ mod tests {
                 "name": "My Agent",
                 "version": "0.1.0",
                 "kind": "ingress",
-                "transport": "declarative"
+                "transport": "declarative",
+                "ingressProfile": { "wireProtocols": ["openai_chat"] }
             })
             .to_string(),
         )
@@ -818,7 +918,8 @@ mod tests {
                 "name": "Peer Conflict",
                 "version": "0.1.0",
                 "kind": "ingress",
-                "transport": "declarative"
+                "transport": "declarative",
+                "ingressProfile": { "wireProtocols": ["openai_chat"] }
             })
             .to_string(),
         )
@@ -853,7 +954,8 @@ mod tests {
                     "name": "Conflict",
                     "version": "0.1.0",
                     "kind": "ingress",
-                    "transport": "declarative"
+                    "transport": "declarative",
+                    "ingressProfile": { "wireProtocols": ["openai_chat"] }
                 })
                 .to_string(),
             )
@@ -924,6 +1026,53 @@ mod tests {
             "unexpected reason: {}",
             skipped[0].reason
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_semantically_invalid_manifests() {
+        let root = std::env::temp_dir().join(format!("qwitch_semantic_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let write = |extra: serde_json::Value| {
+            let mut base = serde_json::json!({
+                "schemaVersion": 2,
+                "id": "sem_plugin",
+                "name": "Semantic",
+                "version": "0.1.0",
+                "kind": "ingress",
+                "transport": "declarative",
+                "ingressProfile": { "wireProtocols": ["openai_chat"] }
+            });
+            base.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            std::fs::write(root.join("manifest.json"), base.to_string()).unwrap();
+        };
+
+        // kind 与 profile 交叉校验
+        write(serde_json::json!({ "kind": "egress", "ingressProfile": null }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("ERR_PLUGIN_MANIFEST_INVALID"), "{err}");
+
+        // version 必须合法 semver
+        write(serde_json::json!({ "version": "not-semver" }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("ERR_PLUGIN_MANIFEST_INVALID"), "{err}");
+
+        // platforms 只能取已知枚举
+        write(serde_json::json!({ "platforms": ["macos", "solaris"] }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("ERR_PLUGIN_MANIFEST_INVALID"), "{err}");
+
+        // brand.accentColor 必须是 #RRGGBB
+        write(serde_json::json!({ "brand": { "accentColor": "red" } }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("ERR_PLUGIN_MANIFEST_INVALID"), "{err}");
+
+        // 未知顶层字段只告警不拒绝（前向兼容）
+        write(serde_json::json!({ "wireProtocol": ["openai_chat"] }));
+        assert!(validate_plugin_dir(&root).is_ok());
 
         let _ = std::fs::remove_dir_all(&root);
     }

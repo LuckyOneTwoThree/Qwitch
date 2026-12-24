@@ -504,6 +504,7 @@ export const errMessages = {
   "err.jsonc_path_across_non_object": "JSONC: path {detail} crosses a non-object node",
   "err.jsonc_parent_not_object": "JSONC: the parent of path {detail} is not an object",
   "err.manifest_invalid": "manifest.json is invalid, is a symbolic link, or exceeds 256 KB",
+  "err.plugin_manifest_invalid": "Plugin manifest validation failed: {detail}",
   "err.plugin_id_illegal": "Illegal plugin ID: {detail}",
   "err.plugin_id_token_conflict": "Plugin ID {detail} collides with a built-in Agent's gateway bind token; choose another ID",
   "err.plugin_id_alias_conflict": "Plugin ID {detail} is a legacy alias of a built-in provider; choose another ID",

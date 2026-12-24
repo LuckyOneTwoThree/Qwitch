@@ -504,6 +504,7 @@ export const errMessages = {
   "err.jsonc_path_across_non_object": "JSONC 路徑 {detail} 穿過非物件節點",
   "err.jsonc_parent_not_object": "JSONC 路徑 {detail} 的父節點不是物件",
   "err.manifest_invalid": "manifest.json 無效、為符號連結或大小超過 256KB",
+  "err.plugin_manifest_invalid": "外掛清單校驗失敗：{detail}",
   "err.plugin_id_illegal": "不合法外掛 ID：{detail}",
   "err.plugin_id_token_conflict": "外掛 ID {detail} 與內建 Agent 的閘道綁定權杖衝突，請更換 ID",
   "err.plugin_id_alias_conflict": "外掛 ID {detail} 是內建供應商的歷史別名，請更換 ID",

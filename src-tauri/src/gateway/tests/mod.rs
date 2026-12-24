@@ -3523,6 +3523,19 @@ fn tool_arguments_accept_object_shape_instead_of_silently_dropping() {
 }
 
 #[test]
+fn minimax_session_id_is_stable_for_same_session() {
+    let a = minimax_session_id(Some("sess-123"));
+    let b = minimax_session_id(Some("sess-123"));
+    assert_eq!(a, b);
+    assert_ne!(a, minimax_session_id(Some("sess-456")));
+    // 形状与原来的随机 UUID 一致（UUID v4 格式）
+    assert_eq!(a.len(), 36);
+    assert_eq!(a.as_bytes()[14], b'4');
+    // 无会话标识时仍退回随机 UUID
+    assert_ne!(minimax_session_id(None), minimax_session_id(None));
+}
+
+#[test]
 fn tool_argument_merge_distinguishes_snapshot_from_fragment() {
     // 增量分片：必须拼接
     let mut acc = String::new();

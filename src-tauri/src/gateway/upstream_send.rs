@@ -5,7 +5,6 @@
 //! MiniMax 与华为云码道的签名上游也走同一套出口约定。
 
 use serde_json::Value;
-use uuid::Uuid;
 
 use super::extract_bearer_and_base_url;
 use super::io_frames::{
@@ -331,7 +330,10 @@ pub(crate) async fn send_minimax_stream(
         .bearer_auth(&token)
         .header("x-api-key", "minimax-agent")
         .header("anthropic-version", "2023-06-01")
-        .header("X-Mavis-Session-Id", Uuid::new_v4().to_string());
+        .header(
+            "X-Mavis-Session-Id",
+            super::minimax_session_id(ir_req.session.as_deref()),
+        );
     for (k, v) in &extra_headers {
         req = req.header(*k, v);
     }

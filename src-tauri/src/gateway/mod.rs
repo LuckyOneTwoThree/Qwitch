@@ -2352,6 +2352,25 @@ pub(super) fn tool_arguments_to_string(value: Option<&Value>, default: &str) -> 
     }
 }
 
+/// MiniMax 的 `X-Mavis-Session-Id`：同一会话请求必须保持一致。
+///
+/// 旧实现每请求随机生成 UUID，上游无法把同一对话的多轮请求关联到一个会话；
+/// 这里在拿到会话标识（`ir_req.session`，由客户端会话头 / 对话指纹解析而来）时按它
+/// 派生一个稳定的 UUID 形态值；没有会话标识时仍退回随机 UUID。
+pub(super) fn minimax_session_id(session: Option<&str>) -> String {
+    let Some(session) = session.filter(|s| !s.trim().is_empty()) else {
+        return Uuid::new_v4().to_string();
+    };
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(session.as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    // 填入 UUID v4 的版本位与变体位，保持与原来随机 UUID 相同的格式。
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes).to_string()
+}
+
 /// 参数是否是一个完整的 JSON **对象**（工具参数必然是对象；数组/标量不算全量快照）。
 fn is_complete_json_object(text: &str) -> bool {
     let trimmed = text.trim();

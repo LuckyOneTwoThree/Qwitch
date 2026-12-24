@@ -401,7 +401,10 @@ pub(crate) async fn call_minimax_buffered(
         .bearer_auth(&token)
         .header("x-api-key", "minimax-agent")
         .header("anthropic-version", "2023-06-01")
-        .header("X-Mavis-Session-Id", Uuid::new_v4().to_string());
+        .header(
+            "X-Mavis-Session-Id",
+            super::minimax_session_id(ir_req.session.as_deref()),
+        );
     for (k, v) in &extra_headers {
         req = req.header(*k, v);
     }

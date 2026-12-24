@@ -17,6 +17,7 @@ mod sse_frames;
 pub(crate) mod textcalls;
 pub(crate) mod textguard;
 mod trae;
+mod trae_agent_v3;
 mod upstream_call;
 mod upstream_classify;
 mod upstream_send;

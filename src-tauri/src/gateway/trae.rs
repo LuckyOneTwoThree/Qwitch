@@ -11,6 +11,7 @@ use super::io_frames::{read_bounded_response_text, send_with_head_timeout};
 use super::ir::{
     declared_tool_names, to_upstream_openai_chat_body, tool_calls_disabled, IrRequest,
 };
+use super::trae_agent_v3;
 use super::{
     declared_tool_name, extract_bearer_and_base_url, is_complete_json, merge_tool_arguments,
     priv_streaming_enabled, privstream, reasoning, synthetic_response, textcalls,
@@ -18,10 +19,20 @@ use super::{
 };
 use crate::domain::{resolve_trae_route_meta, CredentialEnvelope, PoolMember, TraeRouteMeta};
 
+fn can_use_agent_v3(member: &PoolMember, ir_req: &IrRequest) -> bool {
+    member.tool_id == "trae_cn" && !ir_req.has_images()
+}
+
+fn is_trae_4011_refusal(code: Option<&str>, msg: &str) -> bool {
+    code == Some("4011")
+        || msg.contains("4011")
+        || msg.to_ascii_lowercase().contains("access_rejected")
+}
+
 /// 由会话 key 派生**稳定**、UUID 形态的 Trae `session_id`：同一对话多轮得到同一个值，
 /// 使 Trae 把它们当作同一会话（保留上下文与工具链）。用 SHA-256 前 16 字节拼成 UUID 文本，
 /// 设置版本位为 4，仅借用 UUID 形态，非随机。
-fn stable_session_uuid(session_key: &str) -> String {
+pub(super) fn stable_session_uuid(session_key: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(b"qwitch-trae-session|");
@@ -602,6 +613,28 @@ pub(crate) async fn send_trae_stream(
     // 「内容块数组」（LLMRawMessageContent），string 会触发 Go 反序列化错误，而
     // 用 text 字段则被服务端判为 4001 参数非法。
     let route = resolve_trae_route_meta(&member.tool_id, wire_model);
+    let use_v3 = can_use_agent_v3(member, ir_req);
+
+    // 若该账号近 1 小时内已通过 agent-v3 成功对话，直接优先走 agent-v3，避免每次先白撞一次 4011。
+    if use_v3 && trae_agent_v3::should_prefer_v3(&member.account_id) {
+        let v3_resp = trae_agent_v3::send_trae_agent_v3_stream(
+            client,
+            member,
+            &token,
+            &identity.uid,
+            &identity.device_id,
+            ir_req,
+            &route,
+        )
+        .await?;
+        if v3_resp.status().is_success() {
+            trae_agent_v3::mark_v3_preferred(&member.account_id);
+        } else {
+            trae_agent_v3::clear_v3_preferred(&member.account_id);
+        }
+        return Ok(v3_resp);
+    }
+
     let body = build_trae_body_with_route(ir_req, &route)?;
 
     let url = format!("{host}/api/agent/v3/llm_utils_chat");
@@ -612,9 +645,9 @@ pub(crate) async fn send_trae_stream(
     let ctx = TraeRetryCtx {
         client: client.clone(),
         url,
-        token,
-        device_id: identity.device_id,
-        uid: identity.uid,
+        token: token.clone(),
+        device_id: identity.device_id.clone(),
+        uid: identity.uid.clone(),
         device_type: identity.device_type,
         os_version: identity.os_version,
         device_brand: identity.device_brand,
@@ -626,7 +659,26 @@ pub(crate) async fn send_trae_stream(
     let status = resp.status();
     if !status.is_success() {
         let raw = read_bounded_response_text(resp, "Trae").await?;
-        return Ok(trae_error_response(status.as_u16(), None, raw.trim()));
+        let trimmed = raw.trim();
+        if use_v3 && is_trae_4011_refusal(None, trimmed) {
+            if let Ok(v3_resp) = trae_agent_v3::send_trae_agent_v3_stream(
+                client,
+                member,
+                &token,
+                &identity.uid,
+                &identity.device_id,
+                ir_req,
+                &route,
+            )
+            .await
+            {
+                if v3_resp.status().is_success() {
+                    trae_agent_v3::mark_v3_preferred(&member.account_id);
+                }
+                return Ok(v3_resp);
+            }
+        }
+        return Ok(trae_error_response(status.as_u16(), None, trimmed));
     }
 
     // 预读首帧：Trae 出错也回 HTTP 200 + `event:error`，必须在发出响应头**之前**拦住，
@@ -640,12 +692,48 @@ pub(crate) async fn send_trae_stream(
     )
     .await?;
     if let Some((code, msg)) = peek.error {
+        if use_v3 && is_trae_4011_refusal(code.as_deref(), &msg) {
+            if let Ok(v3_resp) = trae_agent_v3::send_trae_agent_v3_stream(
+                client,
+                member,
+                &token,
+                &identity.uid,
+                &identity.device_id,
+                ir_req,
+                &route,
+            )
+            .await
+            {
+                if v3_resp.status().is_success() {
+                    trae_agent_v3::mark_v3_preferred(&member.account_id);
+                }
+                return Ok(v3_resp);
+            }
+        }
         return Ok(trae_error_response(status.as_u16(), code, &msg));
     }
     if peek.eof {
         // 上游可能回一个非 SSE 的纯 JSON 错误体（HTTP 200）
         let plain: String = reader.pending().iter().cloned().collect();
         if let Some((code, msg)) = trae_plain_json_error(&plain) {
+            if use_v3 && is_trae_4011_refusal(code.as_deref(), &msg) {
+                if let Ok(v3_resp) = trae_agent_v3::send_trae_agent_v3_stream(
+                    client,
+                    member,
+                    &token,
+                    &identity.uid,
+                    &identity.device_id,
+                    ir_req,
+                    &route,
+                )
+                .await
+                {
+                    if v3_resp.status().is_success() {
+                        trae_agent_v3::mark_v3_preferred(&member.account_id);
+                    }
+                    return Ok(v3_resp);
+                }
+            }
             return Ok(trae_error_response(status.as_u16(), code, &msg));
         }
     }

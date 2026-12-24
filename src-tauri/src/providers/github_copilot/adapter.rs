@@ -293,6 +293,32 @@ pub fn parse_copilot_hosts_json(raw: &str) -> Result<CredentialEnvelope, Adapter
     })
 }
 
+/// 从 `gh` CLI 的 `hosts.yml` 中提取 `github.com` 下的 `user:`（新版 gh 将 token 存在系统钥匙串，
+/// `hosts.yml` 可能不含 `oauth_token:`，需独立解析用户名）。
+pub fn parse_gh_hosts_user(raw: &str) -> Option<String> {
+    let mut in_github_com = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if !line.starts_with(' ') && !line.starts_with('\t') {
+            in_github_com = trimmed.starts_with("github.com:");
+            continue;
+        }
+        if !in_github_com {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("user:") {
+            let val = rest.trim().trim_matches('"').trim_matches('\'').trim();
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
 pub fn parse_gh_hosts_yml(raw: &str) -> Option<CredentialEnvelope> {
     let mut in_github_com = false;
     let mut oauth_token: Option<String> = None;
@@ -353,12 +379,9 @@ fn read_gh_cli_token() -> Option<CredentialEnvelope> {
         return None;
     }
 
-    let mut user: Option<String> = None;
-    if let Ok(raw) = std::fs::read_to_string(gh_hosts_yml_path()) {
-        if let Some(parsed) = parse_gh_hosts_yml(&raw) {
-            user = parsed.display_name;
-        }
-    }
+    let user = std::fs::read_to_string(gh_hosts_yml_path())
+        .ok()
+        .and_then(|raw| parse_gh_hosts_user(&raw));
     let uid = user.clone().unwrap_or_else(|| hash_uid(&token));
     Some(CredentialEnvelope {
         tool_id: TOOL_ID.to_string(),
@@ -676,5 +699,16 @@ github.com:
         } else {
             panic!("expected token");
         }
+    }
+
+    #[test]
+    fn parses_gh_hosts_user_without_oauth_token() {
+        let yml = "\
+github.com:
+    git_protocol: https
+    user: keyring-octocat
+";
+        assert_eq!(parse_gh_hosts_user(yml).as_deref(), Some("keyring-octocat"));
+        assert_eq!(parse_gh_hosts_user("gitlab.com:\n    user: other\n"), None);
     }
 }

@@ -791,9 +791,13 @@ impl ToolAdapter for ClaudeSubAdapter {
     }
 
     fn detect_local_active_uid(&self, _host: &dyn PlatformHost) -> Option<String> {
-        let raw = std::fs::read_to_string(claude_credentials_path()).ok();
+        // macOS 上 Claude Code CLI 优先把活跃令牌写在钥匙串中，切号落盘的
+        // ~/.claude/.credentials.json 会长期残留；必须先读钥匙串再回退文件。
         #[cfg(target_os = "macos")]
-        let raw = raw.or_else(read_macos_claude_keychain_fast);
+        let raw = read_macos_claude_keychain_fast()
+            .or_else(|| std::fs::read_to_string(claude_credentials_path()).ok());
+        #[cfg(not(target_os = "macos"))]
+        let raw = std::fs::read_to_string(claude_credentials_path()).ok();
         let raw = raw?;
         let mut env = parse_claude_credentials_json(&raw).ok()?;
         enrich_local_identity(&mut env);
@@ -805,11 +809,6 @@ impl ToolAdapter for ClaudeSubAdapter {
         _host: &dyn PlatformHost,
     ) -> Result<CredentialEnvelope, AdapterError> {
         let path = claude_credentials_path();
-        if let Ok(raw) = std::fs::read_to_string(&path) {
-            let mut env = parse_claude_credentials_json(&raw)?;
-            enrich_local_identity(&mut env);
-            return Ok(env);
-        }
         #[cfg(target_os = "macos")]
         {
             if let Some(raw) = read_macos_claude_keychain() {
@@ -817,6 +816,11 @@ impl ToolAdapter for ClaudeSubAdapter {
                 enrich_local_identity(&mut env);
                 return Ok(env);
             }
+        }
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            let mut env = parse_claude_credentials_json(&raw)?;
+            enrich_local_identity(&mut env);
+            return Ok(env);
         }
         let client_present = crate::providers::claude_sub::paths::claude_config_dir().exists()
             || crate::plugins::ingress::common::has_cli_binary_on_path("claude");

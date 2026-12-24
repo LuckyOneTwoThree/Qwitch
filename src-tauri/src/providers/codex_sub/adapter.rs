@@ -668,6 +668,27 @@ impl ToolAdapter for CodexSubAdapter {
                     return Ok(Some(reclaimed));
                 }
             }
+            if status.as_u16() == 400 {
+                let lower = body.to_ascii_lowercase();
+                if [
+                    "invalid_grant",
+                    "refresh_token_reused",
+                    "refresh_token_expired",
+                    "invalid_token",
+                    "token_revoked",
+                ]
+                .iter()
+                .any(|kw| lower.contains(kw))
+                {
+                    return Err(AdapterError::Unified {
+                        code: UnifiedErrorCode::AuthExpired,
+                        message: format!(
+                            "Codex OAuth refresh token expired or revoked (HTTP 400): {}",
+                            body.chars().take(200).collect::<String>()
+                        ),
+                    });
+                }
+            }
             return Err(map_http_status(status, &body));
         }
         let val: Value = serde_json::from_str(&body).map_err(|e| AdapterError::Unified {

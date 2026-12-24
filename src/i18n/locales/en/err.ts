@@ -122,6 +122,7 @@ export const errMessages = {
   "err.gateway_sse_frame_limit": "A single upstream SSE frame exceeded the size limit and was interrupted",
   "err.gateway_stream_truncated": "Upstream stream transport was interrupted: {detail}",
   "err.gateway_codearts_credential_expired": "{detail}: the AK/SK temporary credential is missing or expired. Sign in again in the CodeArts client and re-import",
+  "err.workbuddy_auth_expired": "WorkBuddy client is signed out. Please sign in again in WorkBuddy",
   "err.gateway_http_error": "Upstream HTTP error: {detail}",
   "err.accounts_list_failed": "Failed to read the account list: {detail}",
   "err.accounts_summary_failed": "Failed to read account summaries: {detail}",

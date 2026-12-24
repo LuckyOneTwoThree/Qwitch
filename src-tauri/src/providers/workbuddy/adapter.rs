@@ -1411,6 +1411,17 @@ impl ToolAdapter for WorkBuddyAdapter {
         &self.manifest
     }
 
+    fn detect_local_logged_out(&self, host: &dyn PlatformHost) -> Option<bool> {
+        let auth_dir = host.client_config_dir(self.edition.tool_id).ok()?;
+        if auth_dir.join(self.edition.logout_marker_filename).exists() {
+            return Some(true);
+        }
+        if auth_dir.join(self.edition.auth_filename).is_file() {
+            return Some(false);
+        }
+        None
+    }
+
     fn detect_local_active_uid(&self, host: &dyn PlatformHost) -> Option<String> {
         let auth_dir = host.client_config_dir(self.edition.tool_id).ok()?;
         if auth_dir.join(self.edition.logout_marker_filename).exists() {
@@ -1438,6 +1449,12 @@ impl ToolAdapter for WorkBuddyAdapter {
                     code: UnifiedErrorCode::InternalError,
                     message: e.to_string(),
                 })?;
+        if auth_dir.join(self.edition.logout_marker_filename).exists() {
+            return Err(AdapterError::Unified {
+                code: UnifiedErrorCode::AuthExpired,
+                message: "ERR_WORKBUDDY_AUTH_EXPIRED".into(),
+            });
+        }
         let auth_file = auth_dir.join(self.edition.auth_filename);
         if !auth_file.is_file() {
             return Err(AdapterError::Unified {

@@ -596,37 +596,49 @@ pub async fn refresh_account_quota(
                 .map(|(_, c)| c)
                 .unwrap_or(cred);
             let already_refreshed = serde_json::to_value(&latest_cred).ok() != prev_cred_json;
-            if already_refreshed {
+            let retry_outcome = if already_refreshed {
                 match adapter.inspect_quota(&latest_cred).await {
-                    Ok(q) => return Ok(q),
+                    Ok(q) => {
+                        active_cred = latest_cred.clone();
+                        Some(Ok(q))
+                    }
                     Err(AdapterError::Unified {
                         code: UnifiedErrorCode::AuthExpired,
                         ..
-                    }) => {}
-                    Err(retry_err) => return Err(retry_err.to_string()),
-                }
-            }
-            match adapter.force_refresh_credential(&latest_cred).await {
-                Ok(Some(refreshed)) => {
-                    // 刷新成功但落库失败时，内存用的是新令牌、库里还是旧的。若上游已轮换
-                    // refreshToken，下次刷新会直接失败（账号永久失效），所以必须留痕，
-                    // 不能像过去那样静默丢弃。
-                    if let Err(e) = state.db.bind_account_credential(
-                        &state.master_key,
-                        &summary.id,
-                        None,
-                        &refreshed,
-                    ) {
-                        eprintln!(
-                            "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
-                            summary.id
-                        );
+                    }) => None,
+                    Err(retry_err) => {
+                        active_cred = latest_cred.clone();
+                        Some(Err(retry_err))
                     }
-                    active_cred = refreshed;
-                    adapter.inspect_quota(&active_cred).await
                 }
-                Ok(None) => Err(orig_err),
-                Err(err) => Err(err),
+            } else {
+                None
+            };
+            if let Some(outcome) = retry_outcome {
+                outcome
+            } else {
+                match adapter.force_refresh_credential(&latest_cred).await {
+                    Ok(Some(refreshed)) => {
+                        // 刷新成功但落库失败时，内存用的是新令牌、库里还是旧的。若上游已轮换
+                        // refreshToken，下次刷新会直接失败（账号永久失效），所以必须留痕，
+                        // 不能像过去那样静默丢弃。
+                        if let Err(e) = state.db.bind_account_credential(
+                            &state.master_key,
+                            &summary.id,
+                            None,
+                            &refreshed,
+                        ) {
+                            eprintln!(
+                                "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
+                                summary.id
+                            );
+                        }
+                        active_cred = refreshed;
+                        adapter.inspect_quota(&active_cred).await
+                    }
+                    Ok(None) => Err(orig_err),
+                    Err(err) => Err(err),
+                }
             }
         }
         other => other,

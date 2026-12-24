@@ -190,20 +190,34 @@ pub(crate) async fn perform_switch_core(
     }
 
     let settings = load_app_settings(db);
-    let Some(exe) = resolve_client_executable(host.as_ref(), &settings, &summary.tool_id) else {
-        let msg = format!(
-            "未检测到 {} 客户端安装路径，请在设置中配置自定义路径后再切换",
-            summary.tool_id
-        );
-        log_switch_failure(db, app, &summary, UnifiedErrorCode::ClientNotFound, &msg);
-        return Err(msg);
+    // claude_sub 与 codex_sub 为 CLI 凭据存储，不强依赖桌面 GUI 安装路径，
+    // 也不杀停/重启 Claude Desktop 等无关桌面窗口。
+    let is_cli_only = matches!(summary.tool_id.as_str(), "claude_sub" | "codex_sub");
+    let exe = if is_cli_only {
+        None
+    } else {
+        match resolve_client_executable(host.as_ref(), &settings, &summary.tool_id) {
+            Some(path) => Some(path),
+            None => {
+                let msg = format!(
+                    "未检测到 {} 客户端安装路径，请在设置中配置自定义路径后再切换",
+                    summary.tool_id
+                );
+                log_switch_failure(db, app, &summary, UnifiedErrorCode::ClientNotFound, &msg);
+                return Err(msg);
+            }
+        }
     };
 
-    let running = match check_client_running_async(host, &summary.tool_id).await {
-        Ok(r) => r,
-        Err(e) => {
-            log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &e);
-            return Err(e);
+    let running = if is_cli_only {
+        false
+    } else {
+        match check_client_running_async(host, &summary.tool_id).await {
+            Ok(r) => r,
+            Err(e) => {
+                log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &e);
+                return Err(e);
+            }
         }
     };
 
@@ -241,7 +255,9 @@ pub(crate) async fn perform_switch_core(
         Ok(b) => b,
         Err(e) => {
             if running {
-                let _ = host.launch_client(&exe, &[]);
+                if let Some(exe_path) = exe.as_ref() {
+                    let _ = host.launch_client(exe_path, &[]);
+                }
             }
             let msg = format!(
                 "备份客户端会话失败{}: {e}",
@@ -301,7 +317,9 @@ pub(crate) async fn perform_switch_core(
                                     reclaim_failure("ERR_MIGRATION_FROZEN".into());
                                     drop(_reclaim_guard);
                                     drop(_backup_read_guard);
-                                    let _ = host.launch_client(&exe, &[]);
+                                    if let Some(exe_path) = exe.as_ref() {
+                                        let _ = host.launch_client(exe_path, &[]);
+                                    }
                                     return Err("ERR_MIGRATION_FROZEN".into());
                                 }
                                 match db.get_account_credential(master_key, &outgoing_id) {
@@ -419,7 +437,9 @@ pub(crate) async fn perform_switch_core(
                                 reclaim_failure("ERR_MIGRATION_FROZEN".into());
                                 drop(_reclaim_guard);
                                 drop(_backup_read_guard);
-                                let _ = host.launch_client(&exe, &[]);
+                                if let Some(exe_path) = exe.as_ref() {
+                                    let _ = host.launch_client(exe_path, &[]);
+                                }
                                 return Err("ERR_MIGRATION_FROZEN".into());
                             }
                             match db.get_account_credential(master_key, &outgoing_id) {
@@ -567,7 +587,9 @@ pub(crate) async fn perform_switch_core(
         }
         if running {
             drop(_refresh_guard);
-            let _ = host.launch_client(&exe, &[]);
+            if let Some(exe_path) = exe.as_ref() {
+                let _ = host.launch_client(exe_path, &[]);
+            }
         } else {
             drop(_refresh_guard);
         }
@@ -603,73 +625,78 @@ pub(crate) async fn perform_switch_core(
     }
     drop(_refresh_guard);
 
-    let _ = app.emit(
-        "qwitch://switch-progress",
-        SwitchProgressEvent {
-            account_id: summary.id.clone(),
-            phase: "launching".into(),
-        },
-    );
+    let liveness_confirmed = if let Some(exe_path) = exe.as_ref() {
+        let _ = app.emit(
+            "qwitch://switch-progress",
+            SwitchProgressEvent {
+                account_id: summary.id.clone(),
+                phase: "launching".into(),
+            },
+        );
 
-    if let Err(e) = host.launch_client(&exe, &[]) {
-        let note = restore_session_note(adapter, host.as_ref(), &backup).await;
-        let msg = format!("ERR_SWITCH_LAUNCH_FAILED|{note} / {e}");
-        log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &msg);
-        return Err(msg);
-    }
+        if let Err(e) = host.launch_client(exe_path, &[]) {
+            let note = restore_session_note(adapter, host.as_ref(), &backup).await;
+            let msg = format!("ERR_SWITCH_LAUNCH_FAILED|{note} / {e}");
+            log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &msg);
+            return Err(msg);
+        }
 
-    // 启动存活轮询：300ms 间隔、总超时 12s、连续两次探测存活才确认。
-    //
-    // 45s 是历史遗留的保守值：实测 Electron 客户端冷启动通常 1~3s，
-    // 45s 只会让「启动失败」变成一次 45 秒的假死等待（期间 UI 一直停在
-    // 「重启桌面端」），用户感知就是「切号卡死」。12s 足够覆盖慢启动，
-    // 且探测本身已修成不依赖 `ps`，误判概率很低。
-    let mut alive = false;
-    for _ in 0..40 {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        if check_client_running_async(host, &summary.tool_id)
-            .await
-            .unwrap_or(false)
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        // 启动存活轮询：300ms 间隔、总超时 12s、连续两次探测存活才确认。
+        //
+        // 45s 是历史遗留的保守值：实测 Electron 客户端冷启动通常 1~3s，
+        // 45s 只会让「启动失败」变成一次 45 秒的假死等待（期间 UI 一直停在
+        // 「重启桌面端」），用户感知就是「切号卡死」。12s 足够覆盖慢启动，
+        // 且探测本身已修成不依赖 `ps`，误判概率很低。
+        let mut alive = false;
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             if check_client_running_async(host, &summary.tool_id)
                 .await
                 .unwrap_or(false)
             {
-                alive = true;
-                break;
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                if check_client_running_async(host, &summary.tool_id)
+                    .await
+                    .unwrap_or(false)
+                {
+                    alive = true;
+                    break;
+                }
             }
         }
-    }
-    if !alive {
-        // 迟到进程二次确认：超时后才出现的进程视为启动成功，
-        // 不回滚正在读取新会话的客户端
-        alive = check_client_running_async(host, &summary.tool_id)
-            .await
-            .unwrap_or(false);
-    }
-    // 兜底：主进程未能识别，但客户端进程确实存在（例如 Electron 打包客户端
-    // 的主二进制名为 `Electron`，极端情况下识别不出主进程）。
-    // 此时**不得**回滚会话快照 —— 回滚会与正在运行的客户端抢同一个会话文件，
-    // 把「切换其实已生效」变成「切换被撤销」。
-    let mut liveness_confirmed = alive;
-    if !alive {
-        alive = client_process_present_async(host, &summary.tool_id)
-            .await
-            .unwrap_or(false);
-        liveness_confirmed = false;
-    }
-    if !alive {
-        let note = restore_session_note(adapter, host.as_ref(), &backup).await;
-        // 失败后尽力把原客户端重新拉起，避免用户被留在“客户端已关闭”状态
-        let relaunch_note = match host.launch_client(&exe, &[]) {
-            Ok(()) => "ERR_SWITCH_RELAUNCH_OK".to_string(),
-            Err(e) => format!("ERR_SWITCH_RELAUNCH_FAILED|{e}"),
-        };
-        let msg = format!("ERR_SWITCH_ALIVE_TIMEOUT|{note} / {relaunch_note}");
-        log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &msg);
-        return Err(msg);
-    }
+        if !alive {
+            // 迟到进程二次确认：超时后才出现的进程视为启动成功，
+            // 不回滚正在读取新会话的客户端
+            alive = check_client_running_async(host, &summary.tool_id)
+                .await
+                .unwrap_or(false);
+        }
+        // 兜底：主进程未能识别，但客户端进程确实存在（例如 Electron 打包客户端
+        // 的主二进制名为 `Electron`，极端情况下识别不出主进程）。
+        // 此时**不得**回滚会话快照 —— 回滚会与正在运行的客户端抢同一个会话文件，
+        // 把「切换其实已生效」变成「切换被撤销」。
+        let mut confirmed = alive;
+        if !alive {
+            alive = client_process_present_async(host, &summary.tool_id)
+                .await
+                .unwrap_or(false);
+            confirmed = false;
+        }
+        if !alive {
+            let note = restore_session_note(adapter, host.as_ref(), &backup).await;
+            // 失败后尽力把原客户端重新拉起，避免用户被留在“客户端已关闭”状态
+            let relaunch_note = match host.launch_client(exe_path, &[]) {
+                Ok(()) => "ERR_SWITCH_RELAUNCH_OK".to_string(),
+                Err(e) => format!("ERR_SWITCH_RELAUNCH_FAILED|{e}"),
+            };
+            let msg = format!("ERR_SWITCH_ALIVE_TIMEOUT|{note} / {relaunch_note}");
+            log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &msg);
+            return Err(msg);
+        }
+        confirmed
+    } else {
+        true
+    };
 
     // 活跃态落库失败不应把整次切号判为失败：此时会话已写入、客户端已拉起，切换事实上已生效。
     // 若这里 return Err，单账号场景会误导用户以为失败；更严重的是批量冷切的「切回原账号」

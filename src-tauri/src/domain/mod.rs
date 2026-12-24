@@ -549,10 +549,17 @@ impl CredentialEnvelope {
             || uid.starts_with("qoder_cn_")
             || uid.starts_with("wb_manual_")
             || uid.starts_with("wb_oauth_")
+            || uid.starts_with("wb_ai_manual_")
+            || uid.starts_with("wb_ai_oauth_")
             || uid.starts_with("minimax_cn_")
             || uid.starts_with("lobsterai_")
             || uid.starts_with("doubaowork_")
             || uid.starts_with("codearts_")
+            || uid.starts_with("codex-")
+            || uid.starts_with("copilot-")
+            || uid
+                .strip_prefix("claude-")
+                .is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
     }
 
     pub fn merge_from(&self, incoming: &CredentialEnvelope) -> CredentialEnvelope {
@@ -1006,6 +1013,30 @@ mod tests {
                 );
             }
             _ => panic!("expected LocalSnapshot"),
+        }
+    }
+
+    #[test]
+    fn is_fallback_uid_recognizes_all_synthetic_prefixes() {
+        for fallback in [
+            "wb_manual_abc",
+            "wb_oauth_abc",
+            "wb_ai_manual_abc",
+            "wb_ai_oauth_abc",
+            "codex-0123456789abcdef",
+            "copilot-0123456789abcdef",
+            "claude-0123456789abcdef",
+        ] {
+            assert!(
+                CredentialEnvelope::is_fallback_uid(fallback),
+                "expected fallback UID: {fallback}"
+            );
+        }
+        for real in ["123456789", "octocat", "claude-user-real", "user_abc"] {
+            assert!(
+                !CredentialEnvelope::is_fallback_uid(real),
+                "expected real UID: {real}"
+            );
         }
     }
 }

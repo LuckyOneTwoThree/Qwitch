@@ -122,6 +122,7 @@ export const errMessages = {
   "err.gateway_sse_frame_limit": "上游 SSE 单帧超过大小上限，已中断",
   "err.gateway_stream_truncated": "上游流式传输中断：{detail}",
   "err.gateway_codearts_credential_expired": "{detail}：AK/SK 临时凭据已失效或不存在，请在码道客户端重新登录后重新导入",
+  "err.workbuddy_auth_expired": "WorkBuddy 客户端当前已退出登录，请先在客户端重新登录",
   "err.gateway_http_error": "上游 HTTP 错误：{detail}",
   "err.accounts_list_failed": "读取账号列表失败：{detail}",
   "err.accounts_summary_failed": "读取账号摘要失败：{detail}",

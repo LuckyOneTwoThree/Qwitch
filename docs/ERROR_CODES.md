@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 650 个错误码。
+共 651 个错误码。
 
 ## account
 
@@ -944,6 +944,12 @@
 |---|---|---|
 | `wiring_pre_op_read_failed` | 读取操作前配置失败：{detail} | Failed to read existing config before wiring: {detail} |
 | `wiring_symlink_forbidden` | 拒绝还原符号链接配置路径：{detail} | Refusing to restore a symlinked config path: {detail} |
+
+## workbuddy
+
+| Key | zh-CN | en |
+|---|---|---|
+| `workbuddy_auth_expired` | WorkBuddy 客户端当前已退出登录，请先在客户端重新登录 | WorkBuddy client is signed out. Please sign in again in WorkBuddy |
 
 ## zcode
 

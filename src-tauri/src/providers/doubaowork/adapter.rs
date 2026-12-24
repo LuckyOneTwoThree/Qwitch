@@ -2066,10 +2066,11 @@ impl ToolAdapter for DoubaoWorkAdapter {
     /// 可以据此安全清空「本机使用中」标记（否则卡片会一直假性显示在登）。
     fn detect_local_logged_out(&self, host: &dyn PlatformHost) -> Option<bool> {
         let profile_root = Self::resolve_profile_root(host).ok()?;
-        if !profile_root.join("Default").join("Preferences").is_file() {
+        let profile_dir = profile_root.join(Self::active_profile_name(&profile_root));
+        if !profile_dir.join("Preferences").is_file() {
             return None;
         }
-        Some(Self::read_last_user(&profile_root).is_none())
+        Some(Self::read_last_user(&profile_dir).is_none())
     }
 
     /// 不再返回设备维度标记：官方活动规则为「每日签到每天可领取 1 次、次日刷新」

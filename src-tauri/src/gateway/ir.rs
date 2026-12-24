@@ -348,6 +348,24 @@ fn map_stop_to_openai_finish(stop: &str) -> &'static str {
     }
 }
 
+/// 把工具参数 JSON 字符串解析为对象；解析失败时退回 `{}` 并留一行日志。
+///
+/// 解析失败不能静默：退回 `{}` 后客户端会以为模型「要空参数」，与真实情况
+/// （参数截断 / 非法 JSON）完全分不清。至少把工具名与原始参数记到日志里，
+/// 便于从「工具没执行」追到「参数解析失败」。
+fn parse_tool_arguments(input: &str, tool_name: &str) -> Value {
+    match serde_json::from_str(input) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!(
+                "[qwitch][gateway] 工具 {tool_name} 的参数不是合法 JSON（{e}），按空对象下发；原始参数：{}",
+                input.chars().take(200).collect::<String>()
+            );
+            json!({})
+        }
+    }
+}
+
 fn parse_thinking_mode_str(raw: &str) -> Option<ThinkingMode> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "none" | "off" | "disabled" | "false" => Some(ThinkingMode::Off),
@@ -1511,8 +1529,7 @@ pub fn to_upstream_anthropic_body(
                     name,
                     args_json,
                 } => {
-                    let input: Value =
-                        serde_json::from_str(args_json).unwrap_or_else(|_| json!({}));
+                    let input: Value = parse_tool_arguments(args_json, name);
                     blocks.push(json!({
                         "type": "tool_use",
                         "id": id,
@@ -2196,7 +2213,7 @@ pub fn to_anthropic_messages_response(resp: &IrResponse) -> Value {
         content.push(json!({ "type": "text", "text": resp.text }));
     }
     for (id, name, args) in &resp.tool_calls {
-        let input: Value = serde_json::from_str(args).unwrap_or_else(|_| json!({}));
+        let input: Value = parse_tool_arguments(args, name);
         content.push(json!({ "type": "tool_use", "id": id, "name": name, "input": input }));
     }
     let stop_reason =

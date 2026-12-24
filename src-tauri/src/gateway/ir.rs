@@ -329,6 +329,9 @@ fn map_finish_to_anthropic_stop(finish: &str, has_tools: bool) -> &'static str {
     if matches!(finish, "length" | "max_tokens") {
         return "max_tokens";
     }
+    if finish == "content_filter" {
+        return "refusal";
+    }
     if has_tools {
         return "tool_use";
     }
@@ -344,6 +347,7 @@ fn map_stop_to_openai_finish(stop: &str) -> &'static str {
     match stop {
         "tool_calls" | "tool_use" => "tool_calls",
         "length" | "max_tokens" => "length",
+        "content_filter" | "refusal" => "content_filter",
         _ => "stop",
     }
 }
@@ -1571,7 +1575,8 @@ pub fn to_upstream_anthropic_body(
     // Chat Completions 客户端常不传 max_tokens；Anthropic 协议却必填。
     // 优先用模型目录里声明的输出上限，缺省才退回 4096 —— 否则长回答会被静默腰斩。
     let default_max_tokens = {
-        let (_, out) = crate::domain::resolve_model_limits(None, upstream_model);
+        let tool_id = crate::domain::split_scoped_model_id(&ir.model).0;
+        let (_, out) = crate::domain::resolve_model_limits(tool_id, upstream_model);
         out.filter(|&n| n > 0).unwrap_or(4096)
     };
     let mut body = json!({
@@ -2183,6 +2188,8 @@ pub fn to_openai_chat_response(resp: &IrResponse) -> Value {
     let finish_reason = if matches!(resp.finish_reason.as_str(), "length" | "max_tokens") {
         // 截断优先于「有工具调用」：半截调用不能当正常 tool_calls 下发。
         "length"
+    } else if resp.finish_reason == "content_filter" {
+        "content_filter"
     } else if has_tools {
         "tool_calls"
     } else {
@@ -2263,8 +2270,9 @@ pub fn to_openai_responses_response(resp: &IrResponse) -> Value {
             "arguments": args
         }));
     }
+    let is_content_filter = resp.finish_reason == "content_filter";
     let is_incomplete = resp.tool_calls.is_empty()
-        && matches!(resp.finish_reason.as_str(), "length" | "max_tokens");
+        && (matches!(resp.finish_reason.as_str(), "length" | "max_tokens") || is_content_filter);
     let mut obj = serde_json::Map::new();
     obj.insert("id".into(), json!(format!("resp_{}", resp.id)));
     obj.insert("object".into(), json!("response"));
@@ -2279,7 +2287,13 @@ pub fn to_openai_responses_response(resp: &IrResponse) -> Value {
     if is_incomplete {
         obj.insert(
             "incomplete_details".into(),
-            json!({ "reason": "max_output_tokens" }),
+            json!({
+                "reason": if is_content_filter {
+                    "content_filter"
+                } else {
+                    "max_output_tokens"
+                }
+            }),
         );
     }
     obj.insert("model".into(), json!(resp.model));
@@ -2373,6 +2387,8 @@ pub fn to_openai_chat_sse(resp: &IrResponse) -> String {
     let finish_reason = if matches!(resp.finish_reason.as_str(), "length" | "max_tokens") {
         // 截断优先于「有工具调用」：半截调用不能当正常 tool_calls 下发。
         "length"
+    } else if resp.finish_reason == "content_filter" {
+        "content_filter"
     } else if resp.tool_calls.is_empty() {
         map_stop_to_openai_finish(&resp.finish_reason)
     } else {

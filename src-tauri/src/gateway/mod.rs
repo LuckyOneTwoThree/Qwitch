@@ -837,11 +837,13 @@ impl GatewayRuntime {
         let cooldown_until_ms = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             Self::purge_affinity_for_pool_model_locked(&mut g, &pool_id, &model_id);
-            let cool = g
-                .cooldowns
-                .get(&previous_account_id)
-                .copied()
-                .filter(|u| *u > now_ms);
+            let cool = crate::gateway::scheduler::effective_member_cooldown(
+                &g.cooldowns,
+                &previous_account_id,
+                &model_id,
+                None,
+            )
+            .filter(|u| *u > now_ms);
             g.manual_overrides.insert(
                 (pool_id.clone(), model_id.clone()),
                 cockpit::ManualRouteOverride {
@@ -945,10 +947,13 @@ impl GatewayRuntime {
                 {
                     return;
                 }
-                g.cooldowns
-                    .get(previous_account_id)
-                    .copied()
-                    .filter(|until| *until > now_ms)
+                crate::gateway::scheduler::effective_member_cooldown(
+                    &g.cooldowns,
+                    previous_account_id,
+                    model_id,
+                    None,
+                )
+                .filter(|until| *until > now_ms)
             };
             if let Some(until_ms) = extended_cooldown_until {
                 if reason == "cooldown_ended" {
@@ -1884,9 +1889,18 @@ impl GatewayRuntime {
                         let db_c = Arc::clone(&db);
                         let ad_c = Arc::clone(&_adapters);
                         if let Ok(permit) = conn_sem.clone().try_acquire_owned() {
+                            let sem = Arc::clone(&conn_sem);
                             tokio::spawn(async move {
-                                let _permit = permit;
-                                let _ = handle_http_connection(stream, rt, db_c, master_key, ad_c).await;
+                                let _ = handle_http_connection(
+                                    stream,
+                                    rt,
+                                    db_c,
+                                    master_key,
+                                    ad_c,
+                                    Some(permit),
+                                    Some(sem),
+                                )
+                                .await;
                             });
                             continue;
                         }
@@ -1912,7 +1926,7 @@ impl GatewayRuntime {
                             let _waiter = waiter_permit;
                             let permit = match tokio::time::timeout(
                                 std::time::Duration::from_secs(2),
-                                conn_sem_c.acquire_owned(),
+                                conn_sem_c.clone().acquire_owned(),
                             )
                             .await
                             {
@@ -1933,8 +1947,16 @@ impl GatewayRuntime {
                                 }
                             };
                             drop(_waiter);
-                            let _permit = permit;
-                            let _ = handle_http_connection(stream, rt, db_c, master_key, ad_c).await;
+                            let _ = handle_http_connection(
+                                stream,
+                                rt,
+                                db_c,
+                                master_key,
+                                ad_c,
+                                Some(permit),
+                                Some(conn_sem_c),
+                            )
+                            .await;
                         });
                     }
                 }
@@ -2569,16 +2591,18 @@ fn declared_tool_name(tool_names: &[String], name: &str) -> String {
 
 fn map_finish_openai_to_anthropic(fr: &str) -> &'static str {
     match fr {
-        "length" => "max_tokens",
-        "tool_calls" => "tool_use",
+        "length" | "max_tokens" => "max_tokens",
+        "tool_calls" | "tool_use" => "tool_use",
+        "content_filter" | "refusal" => "refusal",
         _ => "end_turn",
     }
 }
 
 fn map_stop_anthropic_to_openai(stop: &str) -> &'static str {
     match stop {
-        "max_tokens" => "length",
-        "tool_use" => "tool_calls",
+        "max_tokens" | "length" => "length",
+        "tool_use" | "tool_calls" => "tool_calls",
+        "refusal" | "content_filter" => "content_filter",
         _ => "stop",
     }
 }

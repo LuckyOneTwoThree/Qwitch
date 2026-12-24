@@ -543,7 +543,7 @@ pub(super) fn qoder_sse_to_openai(raw: &str, model: &str, tool_names: &[String])
             // 单调用旧形态：首片给 id/name，后续片只给 arguments
             saw_native = true;
             let name = fc.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = fc.get("arguments").and_then(Value::as_str).unwrap_or("");
+            let args = super::tool_arguments_to_string(fc.get("arguments"), "");
             if legacy_call_id.is_some() {
                 if !args.is_empty() {
                     out_delta.insert(

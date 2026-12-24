@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 658 个错误码。
+共 657 个错误码。
 
 ## account
 
@@ -598,7 +598,6 @@
 | `oauth_blank_auth_url_failed` | 构造空白授权初始地址失败：{detail} | Failed to build the blank authorization start URL: {detail} |
 | `oauth_claude_login_incomplete` | claude auth login 未完成（状态：{detail}） | claude auth login did not complete (status: {detail}). |
 | `oauth_claude_login_wait_failed` | 等待 claude auth login 失败：{detail} | Failed while waiting for claude auth login: {detail} |
-| `oauth_codex_callback_listen_failed` | 启动 Codex 本地回调监听失败：{detail} | Failed to start the local Codex callback listener: {detail} |
 | `oauth_invalid_uid` | 授权返回的账号 UID 无效（疑似非字符串身份字段），已拒绝导入 | Authorization returned an invalid account UID (the identity field may not be a string); import rejected |
 | `oauth_navigation_failed` | 导航至授权页失败：{detail} | Failed to navigate to the authorization page: {detail} |
 | `oauth_save_failed` | 保存账号失败：{detail} | Failed to save the account: {detail} |

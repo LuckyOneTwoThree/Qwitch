@@ -5315,6 +5315,8 @@ async fn http_ingress_rejects_duplicate_host_and_te_cl_conflict_with_400() {
                 db_c,
                 [0u8; 32],
                 ad_c,
+                None,
+                None,
             )
             .await;
         });
@@ -6095,4 +6097,108 @@ async fn responses_compact_returns_501_for_non_responses_egress() {
 
     rt.stop_server();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn trae_4011_refusal_requires_code_boundary() {
+    assert!(super::trae::is_trae_4011_refusal(Some("4011"), "anything"));
+    assert!(super::trae::is_trae_4011_refusal(None, r#"{"code":4011}"#));
+    assert!(super::trae::is_trae_4011_refusal(None, "4011"));
+    assert!(!super::trae::is_trae_4011_refusal(
+        None,
+        "request 14011 failed"
+    ));
+    assert!(!super::trae::is_trae_4011_refusal(
+        None,
+        "request 40110 failed"
+    ));
+    assert!(!super::trae::is_trae_4011_refusal(None, "req_4011_abc"));
+    assert!(super::trae::is_trae_4011_refusal(
+        None,
+        "access_rejected [U002]"
+    ));
+}
+
+#[test]
+fn risk_challenge_message_matches_without_http_status() {
+    assert!(super::upstream_classify::is_risk_challenge_message(
+        "access_rejected [U002]"
+    ));
+    assert!(super::upstream_classify::is_risk_challenge_message(
+        "风控验证"
+    ));
+    assert!(!super::upstream_classify::is_risk_challenge_message(
+        "ordinary upstream error"
+    ));
+}
+
+#[test]
+fn minimax_1008_success_body_normalizes_to_429() {
+    let mut res = Ok((
+        200u16,
+        r#"{"base_resp":{"status_code":1008,"status_msg":"insufficient balance"}}"#.to_string(),
+    ));
+    normalize_success_body_error(&mut res);
+    assert_eq!(res.unwrap().0, 429);
+}
+
+#[test]
+fn utf8_sse_decoder_normalizes_cr_and_crlf_frames() {
+    let mut decoder = Utf8SseDecoder::default();
+    let mut out = String::new();
+    decoder.push_chunk(
+        b"event: output\r\ndata: {\"content\":\"a\"}\r\n\r\n",
+        &mut out,
+    );
+    assert!(out.contains("\n\n"));
+    assert!(!out.contains('\r'));
+
+    let mut decoder = Utf8SseDecoder::default();
+    let mut out = String::new();
+    decoder.push_chunk(
+        b"event: output\r\r\ndata: {\"content\":\"b\"}\r\r\n",
+        &mut out,
+    );
+    assert!(out.contains("\n\n"));
+    assert!(!out.contains('\r'));
+}
+
+#[test]
+fn content_filter_finish_reason_survives_outbound_protocols() {
+    let resp = crate::gateway::ir::IrResponse {
+        id: "r1".into(),
+        model: "m".into(),
+        text: "blocked".into(),
+        thinking: None,
+        tool_calls: Vec::new(),
+        finish_reason: "content_filter".into(),
+        usage: crate::gateway::ir::IrUsage {
+            input_tokens: 1,
+            output_tokens: 1,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            measured: true,
+            cache_reported: false,
+            cache_unknown: false,
+        },
+    };
+    let anthropic = crate::gateway::ir::to_anthropic_messages_response(&resp);
+    assert_eq!(anthropic["stop_reason"], "refusal");
+    let chat = crate::gateway::ir::to_openai_chat_response(&resp);
+    assert_eq!(chat["choices"][0]["finish_reason"], "content_filter");
+    let responses = crate::gateway::ir::to_openai_responses_response(&resp);
+    assert_eq!(responses["status"], "incomplete");
+    assert_eq!(responses["incomplete_details"]["reason"], "content_filter");
+}
+
+#[test]
+fn trae_retry_merges_first_round_usage() {
+    let mut writer = crate::gateway::privstream::TraeStreamWriter::new("m", Vec::new());
+    writer.on_block("event: token_usage\ndata: {\"prompt_tokens\":10,\"completion_tokens\":2}\n\n");
+    writer.reset_for_retry();
+    writer.on_block("event: token_usage\ndata: {\"prompt_tokens\":20,\"completion_tokens\":3}\n\n");
+    let out = String::from_utf8(writer.settle()).unwrap();
+    assert!(out.contains("\"prompt_tokens\":30"));
+    assert!(out.contains("\"completion_tokens\":5"));
 }

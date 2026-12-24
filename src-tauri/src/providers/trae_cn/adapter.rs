@@ -56,7 +56,6 @@ struct TraeDeviceHeaders {
 pub struct TraeChatIdentity {
     pub device_id: String,
     pub uid: String,
-    pub app_version: String,
     pub device_type: String,
     pub os_version: String,
     pub device_brand: Option<String>,
@@ -197,7 +196,10 @@ impl TraeAdapter {
     }
 
     fn sanitize_header_value(raw: &str) -> Option<String> {
-        let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+        let cleaned: String = raw
+            .chars()
+            .filter(|c| c.is_ascii() && !c.is_ascii_control())
+            .collect();
         let trimmed = cleaned.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_string())
     }
@@ -242,11 +244,15 @@ impl TraeAdapter {
         }
     }
 
-    #[cfg(target_os = "macos")]
     fn detect_device_brand() -> Option<String> {
-        // 注：`sysctl`/`sw_vers` 为一次性、毫秒级只读探测，仅在 macOS 本机导入/切号的
-        // 设备指纹采集时调用。位于同步指纹构建链中，改异步将波及 import/apply_session
-        // 全链路，收益不抵风险，故保留同步调用。
+        static CACHE: OnceLock<Option<String>> = OnceLock::new();
+        CACHE
+            .get_or_init(Self::detect_device_brand_uncached)
+            .clone()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn detect_device_brand_uncached() -> Option<String> {
         let output = std::process::Command::new("sysctl")
             .args(["-n", "hw.model"])
             .output()
@@ -258,7 +264,7 @@ impl TraeAdapter {
     }
 
     #[cfg(target_os = "windows")]
-    fn detect_device_brand() -> Option<String> {
+    fn detect_device_brand_uncached() -> Option<String> {
         // 与 macOS 的 `hw.model` 对应：取 OEM 厂商名（LENOVO / Dell Inc. 等）。
         // 只读注册表，不 spawn 子进程，避免在 GPU 指纹链路里引入控制台闪烁。
         use winreg::enums::HKEY_LOCAL_MACHINE;
@@ -270,12 +276,17 @@ impl TraeAdapter {
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    fn detect_device_brand() -> Option<String> {
+    fn detect_device_brand_uncached() -> Option<String> {
         None
     }
 
-    #[cfg(target_os = "macos")]
     fn detect_os_version() -> Option<String> {
+        static CACHE: OnceLock<Option<String>> = OnceLock::new();
+        CACHE.get_or_init(Self::detect_os_version_uncached).clone()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn detect_os_version_uncached() -> Option<String> {
         let output = std::process::Command::new("sw_vers")
             .arg("-productVersion")
             .output()
@@ -291,7 +302,7 @@ impl TraeAdapter {
     }
 
     #[cfg(target_os = "windows")]
-    fn detect_os_version() -> Option<String> {
+    fn detect_os_version_uncached() -> Option<String> {
         // 只取 ASCII 字段拼装（`DisplayVersion` = 23H2，`CurrentBuildNumber` = 22631）。
         // `ProductName` 在中文系统是本地化文本（"Windows 11 专业版"），直接塞进
         // HTTP header 会因非 ASCII 被上游判成畸形请求，故不用。
@@ -317,7 +328,7 @@ impl TraeAdapter {
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    fn detect_os_version() -> Option<String> {
+    fn detect_os_version_uncached() -> Option<String> {
         None
     }
 
@@ -406,7 +417,6 @@ impl TraeAdapter {
         let mut id = TraeChatIdentity {
             device_id: String::new(),
             uid: String::new(),
-            app_version: DEFAULT_TRAE_APP_VERSION.to_string(),
             device_type: Self::device_type_tag().to_string(),
             os_version: default_os,
             device_brand: Self::detect_device_brand(),
@@ -417,25 +427,26 @@ impl TraeAdapter {
                     if let Ok(bytes) = BASE64.decode(b64) {
                         if let Ok(identity) = serde_json::from_slice::<TraeDeviceIdentity>(&bytes) {
                             id.device_id = identity.device_id.clone();
-                            if let Some(v) = identity.app_version {
-                                if !v.trim().is_empty() {
-                                    id.app_version = v;
-                                }
+                            if let Some(v) = identity
+                                .device_type
+                                .as_deref()
+                                .and_then(Self::sanitize_header_value)
+                            {
+                                id.device_type = v;
                             }
-                            if let Some(v) = identity.device_type {
-                                if !v.trim().is_empty() {
-                                    id.device_type = v;
-                                }
+                            if let Some(v) = identity
+                                .os_version
+                                .as_deref()
+                                .and_then(Self::sanitize_header_value)
+                            {
+                                id.os_version = v;
                             }
-                            if let Some(v) = identity.os_version {
-                                if !v.trim().is_empty() {
-                                    id.os_version = v;
-                                }
-                            }
-                            if let Some(v) = identity.device_brand {
-                                if !v.trim().is_empty() {
-                                    id.device_brand = Some(v);
-                                }
+                            if let Some(v) = identity
+                                .device_brand
+                                .as_deref()
+                                .and_then(Self::sanitize_header_value)
+                            {
+                                id.device_brand = Some(v);
                             }
                         }
                     }
@@ -450,32 +461,25 @@ impl TraeAdapter {
                     id.device_id = did.to_string();
                 }
                 if let Some(v) = extra
-                    .get("app_version")
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                {
-                    id.app_version = v.to_string();
-                }
-                if let Some(v) = extra
                     .get("device_type")
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
+                    .map(String::as_str)
+                    .and_then(Self::sanitize_header_value)
                 {
-                    id.device_type = v.to_string();
+                    id.device_type = v;
                 }
                 if let Some(v) = extra
                     .get("os_version")
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
+                    .map(String::as_str)
+                    .and_then(Self::sanitize_header_value)
                 {
-                    id.os_version = v.to_string();
+                    id.os_version = v;
                 }
                 if let Some(v) = extra
                     .get("device_brand")
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
+                    .map(String::as_str)
+                    .and_then(Self::sanitize_header_value)
                 {
-                    id.device_brand = Some(v.to_string());
+                    id.device_brand = Some(v);
                 }
             }
             _ => {}
@@ -4239,7 +4243,6 @@ mod tests {
         assert_eq!(headers.device_id, "dev-oauth-1");
         let chat_id = TraeAdapter::chat_request_identity(&cred, "tok");
         assert_eq!(chat_id.device_id, "dev-oauth-1");
-        assert_eq!(chat_id.app_version, "2.3.4");
     }
 
     #[test]
@@ -4268,6 +4271,5 @@ mod tests {
         assert_eq!(chat_id.device_type, "mac");
         assert_eq!(chat_id.os_version, "macOS 15.2");
         assert_eq!(chat_id.device_brand.as_deref(), Some("Mac15,12"));
-        assert_eq!(chat_id.app_version, "3.4.42");
     }
 }

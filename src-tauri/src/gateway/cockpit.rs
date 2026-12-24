@@ -616,13 +616,7 @@ fn pool_urgency_rank(
         let acc = accounts_by_id.get(m.account_id.as_str()).copied();
         let bucket = pick_account_bottleneck_bucket(acc.and_then(|a| a.latest_quota.as_ref()));
         let fails = effective_failure_count(rt.consecutive_failures, &m.account_id, now_ms);
-        let cool = [
-            rt.cooldowns.get(&m.account_id).copied(),
-            m.cooldown_until_ms,
-        ]
-        .into_iter()
-        .flatten()
-        .max();
+        let cool = account_cooldown_until(rt.cooldowns, &m.account_id, m.cooldown_until_ms);
         let lvl = account_health_level(&bucket, fails, cool, now_ms, threshold_pct);
         if lvl > worst {
             worst = lvl;
@@ -774,6 +768,23 @@ type ScoredPoolMember<'a> = (
     CockpitHealthLevel,
 );
 
+fn account_cooldown_until(
+    cooldowns: &HashMap<String, i64>,
+    account_id: &str,
+    member_cool: Option<i64>,
+) -> Option<i64> {
+    let model_prefix = format!("{account_id}::model::");
+    let model_max = cooldowns
+        .iter()
+        .filter(|(k, _)| k.starts_with(&model_prefix))
+        .map(|(_, v)| *v)
+        .max();
+    [cooldowns.get(account_id).copied(), model_max, member_cool]
+        .into_iter()
+        .flatten()
+        .max()
+}
+
 fn score_pool_member<'a>(
     m: &'a PoolMember,
     accounts_by_id: &HashMap<&'a str, &'a AccountSummary>,
@@ -784,13 +795,7 @@ fn score_pool_member<'a>(
     let acc = accounts_by_id.get(m.account_id.as_str()).copied();
     let bucket = pick_account_bottleneck_bucket(acc.and_then(|a| a.latest_quota.as_ref()));
     let fails = effective_failure_count(rt.consecutive_failures, &m.account_id, now_ms);
-    let cool = [
-        rt.cooldowns.get(&m.account_id).copied(),
-        m.cooldown_until_ms,
-    ]
-    .into_iter()
-    .flatten()
-    .max();
+    let cool = account_cooldown_until(rt.cooldowns, &m.account_id, m.cooldown_until_ms);
     let lvl = account_health_level(&bucket, fails, cool, now_ms, threshold_pct);
     (m, acc, bucket, fails, cool, lvl)
 }
@@ -1097,7 +1102,7 @@ pub fn compute_cockpit_snapshot(
             .map(|a| {
                 let bucket = pick_account_bottleneck_bucket(a.latest_quota.as_ref());
                 let fails = effective_failure_count(rt.consecutive_failures, &a.id, now_ms);
-                let cool = rt.cooldowns.get(&a.id).copied();
+                let cool = account_cooldown_until(rt.cooldowns, &a.id, None);
                 let lvl = account_health_level(&bucket, fails, cool, now_ms, threshold_pct);
                 (a, bucket, fails, cool, lvl)
             })

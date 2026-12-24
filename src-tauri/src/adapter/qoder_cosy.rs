@@ -477,6 +477,9 @@ pub(crate) fn resolve_schema_refs(schema: &Value) -> Value {
                 }
                 let mut out = serde_json::Map::with_capacity(map.len());
                 for (k, v) in map {
+                    if k == "$defs" || k == "definitions" {
+                        continue;
+                    }
                     out.insert(k.clone(), walk(v, root, visiting, depth + 1));
                 }
                 Value::Object(out)

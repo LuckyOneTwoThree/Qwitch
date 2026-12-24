@@ -25,13 +25,14 @@ use super::io_frames::{read_bounded_response_text, send_with_head_timeout};
 use super::ir::{declared_tool_names, tool_calls_disabled, IrPart, IrRequest, IrRole};
 use super::privstream::{self, SseBlockReader, SseSink};
 use super::trae::{stable_session_uuid, trae_error_response};
+use crate::adapter::trae::TraeChatIdentity;
 use crate::domain::{PoolMember, TraeRouteMeta};
 
 pub(crate) const TRAE_V3_BILLING_HOST: &str = "https://api5-normal.mchost.guru";
 pub(crate) const TRAE_V3_PATH: &str = "/api/agent/v3/create_agent_task";
 const TRAE_V3_UPLOAD_URL_PATH: &str = "/api/ide/v1/get_resource_upload_url";
 const TRAE_V3_UPLOAD_COMMIT_PATH: &str = "/api/ide/v1/commit_resource_upload_result";
-const OLD_IMAGE_PLACEHOLDER: &str = "[历史图片（早前轮次已发过，本轮未重新附上）]";
+const OLD_IMAGE_PLACEHOLDER: &str = "[Image from an earlier turn, not re-attached]";
 const TRAE_V3_CLIENT_VERSION: &str = "3.4.38";
 const TRAE_V3_CLIENT_CODE: &str = "20261124";
 const TRAE_V3_APP_ID: &str = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8";
@@ -314,13 +315,50 @@ fn unwrap_upload_response(mut val: Value) -> Value {
     val
 }
 
+fn normalize_v3_upload_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.starts_with("http://") {
+        return None;
+    }
+    let candidate = if trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let url = reqwest::Url::parse(&candidate).ok()?;
+    if url.scheme() != "https" {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    const ALLOWED_SUFFIXES: &[&str] = &[
+        "mchost.guru",
+        "byteintlapi.com",
+        "volces.com",
+        "byteimg.com",
+        "bytedance.com",
+        "snssdk.com",
+        "zijieapi.com",
+        "bytegoofy.com",
+        "bytetos.com",
+        "doubao.com",
+        "doubaocdn.com",
+    ];
+    let allowed = ALLOWED_SUFFIXES
+        .iter()
+        .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")));
+    if !allowed {
+        return None;
+    }
+    Some(url.origin().ascii_serialization())
+}
+
 pub(crate) async fn upload_v3_image(
     client: &reqwest::Client,
     token: &str,
-    uid: &str,
-    device_id: &str,
+    identity: &TraeChatIdentity,
     blob: &V3ImageBlob,
 ) -> Result<String, String> {
+    let uid = identity.uid.as_str();
     let cache_key = format!(
         "{}|{}",
         if !uid.trim().is_empty() { uid } else { token },
@@ -340,8 +378,7 @@ pub(crate) async fn upload_v3_image(
 
     let ask = |path: &'static str, payload: Value| {
         let url = format!("{TRAE_V3_BILLING_HOST}{path}");
-        let req =
-            build_v3_headers_base(client.post(&url), token, uid, device_id, None).json(&payload);
+        let req = build_v3_headers_base(client.post(&url), token, identity, None).json(&payload);
         async move {
             let resp = send_with_head_timeout(req, "Trae agent-v3 upload ").await?;
             let status = resp.status();
@@ -380,11 +417,8 @@ pub(crate) async fn upload_v3_image(
     }
     .filter(|s| !s.trim().is_empty())
     .ok_or_else(|| "upload response missing upload_hosts".to_string())?;
-    let put_host = if raw_host.starts_with("http://") || raw_host.starts_with("https://") {
-        raw_host.trim_end_matches('/').to_string()
-    } else {
-        format!("https://{}", raw_host.trim_end_matches('/'))
-    };
+    let put_host = normalize_v3_upload_host(raw_host)
+        .ok_or_else(|| format!("upload host not allowed: {raw_host}"))?;
     let put_url = format!("{put_host}/{}", store_uri.trim_start_matches('/'));
     let put_resp = send_with_head_timeout(
         client
@@ -562,6 +596,7 @@ pub(crate) fn flatten_ir_for_v3(ir_req: &IrRequest) -> Option<V3Flattened> {
             }
             IrRole::Tool => {
                 let mut pushed_result = false;
+                let mut extra_parts: Vec<IrPart> = Vec::new();
                 for part in &msg.parts {
                     if let IrPart::ToolResult {
                         call_id, content, ..
@@ -575,9 +610,16 @@ pub(crate) fn flatten_ir_for_v3(ir_req: &IrRequest) -> Option<V3Flattened> {
                         blocks.push(format!(
                             "Tool result (call_id={call_id}{name_suffix}):\n{content}"
                         ));
+                    } else {
+                        extra_parts.push(part.clone());
                     }
                 }
-                if !pushed_result {
+                if !extra_parts.is_empty() {
+                    let text = collect_parts(&extra_parts, at, &mut images, &mut lost_latest_image);
+                    if !text.is_empty() {
+                        blocks.push(format!("Tool result:\n{text}"));
+                    }
+                } else if !pushed_result {
                     let text = collect_parts(&msg.parts, at, &mut images, &mut lost_latest_image);
                     if !text.is_empty() {
                         blocks.push(format!("Tool result:\n{text}"));
@@ -710,12 +752,44 @@ fn random_hex_12() -> String {
     hex::encode(b)
 }
 
+fn v3_platform_fields(identity: &TraeChatIdentity) -> (&str, &str, &str, &str) {
+    let device_type = if identity.device_type.trim().is_empty() {
+        "windows"
+    } else {
+        identity.device_type.trim()
+    };
+    let system_type = match device_type.to_ascii_lowercase().as_str() {
+        "mac" | "macos" | "darwin" => "macOS",
+        "win" | "windows" => "Windows",
+        _ => "Linux",
+    };
+    let os_version = if identity.os_version.trim().is_empty() {
+        "Windows 11 Pro"
+    } else {
+        identity.os_version.trim()
+    };
+    let terminal_shell_type = match system_type {
+        "Windows" => "powershell7+",
+        "macOS" => "zsh",
+        _ => "bash",
+    };
+    (device_type, system_type, os_version, terminal_shell_type)
+}
+
+fn v3_header_value(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii() && !c.is_ascii_control())
+        .collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_v3_task_body(
     ir_req: &IrRequest,
     token: &str,
-    uid: &str,
-    device_id: &str,
+    identity: &TraeChatIdentity,
     base_model: &str,
     conv_id: &str,
     effort: Option<&str>,
@@ -725,6 +799,9 @@ pub(crate) fn build_v3_task_body(
     if flat.images.len() != image_ids.len() {
         return None;
     }
+    let uid = identity.uid.as_str();
+    let device_id = identity.device_id.as_str();
+    let (_device_type, system_type, os_version, terminal_shell_type) = v3_platform_fields(identity);
     let system = &flat.system;
     let (mcp_tool_list, mcp_tool_name, tool_names) = pack_v3_tools(ir_req);
     let note = tool_note(&tool_names);
@@ -784,11 +861,11 @@ pub(crate) fn build_v3_task_body(
             "parent_agent_instruction": Value::Null,
             "user_auto_run_prompt": Value::Null,
             "custom_agent_prompt": if system.is_empty() { Value::Null } else { json!(system) },
-            "system_type": "Windows",
+            "system_type": system_type,
             "locale": "zh-cn",
             "language_settings": "zh-cn",
             "environment_context": "",
-            "os_version": "Windows 11 Pro",
+            "os_version": os_version,
             "available_commands": Value::Null,
             "actived_environments": "",
             "supported_environments": "",
@@ -797,7 +874,7 @@ pub(crate) fn build_v3_task_body(
             "max_terminals_count": 5,
             "available_terminals_count": 0,
             "available_terminals": "<available_terminal>\nNo available terminals. Running command will automatically create a new terminal.\n</available_terminal>",
-            "terminal_shell_type": "powershell7+",
+            "terminal_shell_type": terminal_shell_type,
             "memory_info": Value::Null,
         }),
         json!({
@@ -941,8 +1018,7 @@ pub(crate) fn build_v3_task_body(
 fn build_v3_headers_base(
     req: reqwest::RequestBuilder,
     token: &str,
-    uid: &str,
-    device_id: &str,
+    identity: &TraeChatIdentity,
     sealed: Option<&SealedV3Body>,
 ) -> reqwest::RequestBuilder {
     use rand::RngCore;
@@ -953,6 +1029,20 @@ fn build_v3_headers_base(
     rng.fill_bytes(&mut span_b);
     let trace = hex::encode(trace_b);
     let span = hex::encode(span_b);
+    let (device_type, _system_type, os_version, _terminal_shell_type) =
+        v3_platform_fields(identity);
+    let device_type = v3_header_value(device_type).unwrap_or_else(|| "windows".to_string());
+    let os_version = v3_header_value(os_version).unwrap_or_else(|| "Windows 11 Pro".to_string());
+    let device_brand = identity
+        .device_brand
+        .as_deref()
+        .and_then(v3_header_value)
+        .unwrap_or_else(|| "All%20Series".to_string());
+    let device_cpu = if std::env::consts::ARCH == "aarch64" {
+        "ARM64"
+    } else {
+        "x64"
+    };
     let mut out = req
         .header("Content-Type", "application/json")
         .header(
@@ -967,7 +1057,7 @@ fn build_v3_headers_base(
         .header("Authorization", format!("Cloud-IDE-JWT {token}"))
         .header("X-Cloudide-Token", token)
         .header("X-Ide-Token", token)
-        .header("X-Uid", uid)
+        .header("X-Uid", &identity.uid)
         .header("X-App-Id", TRAE_V3_APP_ID)
         .header("App-Version", TRAE_V3_CLIENT_VERSION)
         .header("X-App-Version", TRAE_V3_CLIENT_VERSION)
@@ -977,12 +1067,12 @@ fn build_v3_headers_base(
         .header("X-Ide-Version-Type", "stable")
         .header("X-Plugin-Channel", "stable_cn")
         .header("Package-Type", "stable_cn")
-        .header("X-Device-Id", device_id)
-        .header("X-Machine-Id", device_id)
-        .header("X-Device-Type", "windows")
-        .header("X-Device-Cpu", "Intel")
-        .header("X-OS-Version", "Windows 11 Pro")
-        .header("X-Device-Brand", "All%20Series")
+        .header("X-Device-Id", &identity.device_id)
+        .header("X-Machine-Id", &identity.device_id)
+        .header("X-Device-Type", &device_type)
+        .header("X-Device-Cpu", device_cpu)
+        .header("X-OS-Version", &os_version)
+        .header("X-Device-Brand", &device_brand)
         .header("Request-Traffic-Type", "prod")
         .header("X-User-Region", "CN")
         .header("X-Harness", "1")
@@ -1008,12 +1098,10 @@ pub(crate) fn build_v3_request(
     client: &reqwest::Client,
     url: &str,
     token: &str,
-    uid: &str,
-    device_id: &str,
+    identity: &TraeChatIdentity,
     sealed: &SealedV3Body,
 ) -> reqwest::RequestBuilder {
-    build_v3_headers_base(client.post(url), token, uid, device_id, Some(sealed))
-        .body(sealed.body.clone())
+    build_v3_headers_base(client.post(url), token, identity, Some(sealed)).body(sealed.body.clone())
 }
 
 // ---------------------------------------------------------------------------
@@ -1369,8 +1457,9 @@ impl V3StreamState {
                     d.get("thought").and_then(Value::as_str)
                 } else {
                     d.get("response")
-                        .or_else(|| d.get("content"))
                         .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| d.get("content").and_then(Value::as_str))
                 };
                 if let Some(t) = text {
                     if !t.is_empty() {
@@ -1406,7 +1495,15 @@ impl V3StreamState {
                 } else {
                     format!("name:{name}")
                 };
-                let idx = if let Some(&i) = self.call_idx_by_key.get(&key) {
+                let existing = if !id.is_empty() {
+                    self.call_idx_by_key.get(&key).copied()
+                } else {
+                    self.calls
+                        .iter()
+                        .position(|c| c.name == name)
+                        .or_else(|| self.call_idx_by_key.get(&key).copied())
+                };
+                let idx = if let Some(i) = existing {
                     i
                 } else {
                     let i = self.calls.len();
@@ -1489,28 +1586,30 @@ impl V3StreamState {
                 }
             });
             out.extend_from_slice(format!("data: {err}\n\n").as_bytes());
+            return out;
+        }
+        let finish = if !self.saw_done {
+            "length"
+        } else if emitted_calls > 0 && self.finish_reason != Some("length") {
+            "tool_calls"
         } else {
-            let finish = if emitted_calls > 0 && self.finish_reason != Some("length") {
-                "tool_calls"
-            } else {
-                self.finish_reason.unwrap_or("stop")
-            };
-            out.extend_from_slice(&sse_chunk(
-                &self.resp_id,
-                &self.model,
-                json!({}),
-                json!(finish),
-            ));
-            if let Some(usage) = aggregate_v3_usage(&self.usages) {
-                let payload = json!({
-                    "id": self.resp_id,
-                    "object": "chat.completion.chunk",
-                    "model": self.model,
-                    "choices": [],
-                    "usage": usage,
-                });
-                out.extend_from_slice(format!("data: {payload}\n\n").as_bytes());
-            }
+            self.finish_reason.unwrap_or("stop")
+        };
+        out.extend_from_slice(&sse_chunk(
+            &self.resp_id,
+            &self.model,
+            json!({}),
+            json!(finish),
+        ));
+        if let Some(usage) = aggregate_v3_usage(&self.usages) {
+            let payload = json!({
+                "id": self.resp_id,
+                "object": "chat.completion.chunk",
+                "model": self.model,
+                "choices": [],
+                "usage": usage,
+            });
+            out.extend_from_slice(format!("data: {payload}\n\n").as_bytes());
         }
         out.extend_from_slice(b"data: [DONE]\n\n");
         out
@@ -1540,9 +1639,7 @@ async fn run_trae_v3_stream(
             let err = json!({
                 "error": { "code": code, "message": msg, "type": "trae_error" }
             });
-            let _ = sink
-                .send(format!("data: {err}\n\ndata: [DONE]\n\n").into_bytes())
-                .await;
+            let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
             return;
         }
         let chunk = state.on_block(&block);
@@ -1567,12 +1664,19 @@ async fn run_trae_v3_stream(
                     Ok(Some(bytes)) => {
                         idle_deadline = tokio::time::Instant::now() + super::io_frames::SSE_RELAY_IDLE_TIMEOUT;
                         reader.push(&bytes);
+                        if reader.overflowed() {
+                            let err = json!({
+                                "error": { "message": "Trae agent-v3 SSE frame exceeded the buffer limit", "type": "trae_error" }
+                            });
+                            let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
+                            return;
+                        }
                         while let Some(block) = reader.pop_block() {
                             if let Some((code, msg)) = v3_block_error(&block) {
                                 let err = json!({
                                     "error": { "code": code, "message": msg, "type": "trae_error" }
                                 });
-                                let _ = sink.send(format!("data: {err}\n\ndata: [DONE]\n\n").into_bytes()).await;
+                                let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
                                 return;
                             }
                             let chunk = state.on_block(&block);
@@ -1583,7 +1687,21 @@ async fn run_trae_v3_stream(
                     }
                     Ok(None) => {
                         reader.finish();
+                        if reader.overflowed() {
+                            let err = json!({
+                                "error": { "message": "Trae agent-v3 SSE frame exceeded the buffer limit", "type": "trae_error" }
+                            });
+                            let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
+                            return;
+                        }
                         while let Some(block) = reader.pop_block() {
+                            if let Some((code, msg)) = v3_block_error(&block) {
+                                let err = json!({
+                                    "error": { "code": code, "message": msg, "type": "trae_error" }
+                                });
+                                let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
+                                return;
+                            }
                             let chunk = state.on_block(&block);
                             if !sink.send(chunk).await {
                                 return;
@@ -1598,7 +1716,7 @@ async fn run_trae_v3_stream(
                                 "type": "trae_error"
                             }
                         });
-                        let _ = sink.send(format!("data: {err}\n\ndata: [DONE]\n\n").into_bytes()).await;
+                        let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
                         return;
                     }
                 }
@@ -1607,7 +1725,7 @@ async fn run_trae_v3_stream(
                 let err = json!({
                     "error": { "message": "Trae agent-v3 stream idle timeout", "type": "trae_error" }
                 });
-                let _ = sink.send(format!("data: {err}\n\ndata: [DONE]\n\n").into_bytes()).await;
+                let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
                 return;
             }
         }
@@ -1620,9 +1738,7 @@ fn is_v3_rotatable_4011(status: u16, code: Option<&str>, msg: &str) -> bool {
     if status == 429 {
         return false;
     }
-    code == Some("4011")
-        || msg.contains("4011")
-        || msg.to_ascii_lowercase().contains("access_rejected")
+    super::trae::is_trae_4011_refusal(code, msg)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1630,8 +1746,7 @@ pub(crate) async fn send_trae_agent_v3_stream(
     client: &reqwest::Client,
     member: &PoolMember,
     token: &str,
-    uid: &str,
-    device_id: &str,
+    identity: &TraeChatIdentity,
     ir_req: &IrRequest,
     route: &TraeRouteMeta,
 ) -> Result<Option<reqwest::Response>, String> {
@@ -1640,7 +1755,7 @@ pub(crate) async fn send_trae_agent_v3_stream(
     };
     let mut image_ids = Vec::with_capacity(flat.images.len());
     for blob in &flat.images {
-        match upload_v3_image(client, token, uid, device_id, blob).await {
+        match upload_v3_image(client, token, identity, blob).await {
             Ok(id) => image_ids.push(id),
             Err(err) => {
                 eprintln!("Qwitch Trae agent-v3 图片上传失败，回退 llm_utils_chat: {err}");
@@ -1661,23 +1776,25 @@ pub(crate) async fn send_trae_agent_v3_stream(
 
     for attempt in 0..2 {
         let Some(body_val) = build_v3_task_body(
-            ir_req, token, uid, device_id, base_model, &conv_id, effort, &flat, &image_ids,
+            ir_req, token, identity, base_model, &conv_id, effort, &flat, &image_ids,
         ) else {
             return Ok(None);
         };
         let plain = serde_json::to_string(&body_val).map_err(|e| e.to_string())?;
         let sealed = seal_v3_body(&plain)?;
-        let req = build_v3_request(client, &url, token, uid, device_id, &sealed);
+        let req = build_v3_request(client, &url, token, identity, &sealed);
         let mut resp = send_with_head_timeout(req, "Trae agent-v3 ").await?;
         let status = resp.status();
         if !status.is_success() {
             let raw = read_bounded_response_text(resp, "Trae agent-v3").await?;
             let msg = raw.trim().to_string();
-            if attempt == 0 && is_v3_rotatable_4011(status.as_u16(), None, &msg) {
+            let rotatable = is_v3_rotatable_4011(status.as_u16(), None, &msg);
+            if attempt == 0 && rotatable {
                 conv_id = rotate_v3_conversation_id(&member.account_id, ir_req.session.as_deref());
                 continue;
             }
-            return Ok(Some(trae_error_response(status.as_u16(), None, &msg)));
+            let code = rotatable.then(|| "4011".to_string());
+            return Ok(Some(trae_error_response(status.as_u16(), code, &msg)));
         }
 
         let mut reader = SseBlockReader::default();
@@ -1689,10 +1806,16 @@ pub(crate) async fn send_trae_agent_v3_stream(
         )
         .await?;
         if let Some((code, msg)) = peek.error {
-            if attempt == 0 && is_v3_rotatable_4011(status.as_u16(), code.as_deref(), &msg) {
+            let rotatable = is_v3_rotatable_4011(status.as_u16(), code.as_deref(), &msg);
+            if attempt == 0 && rotatable {
                 conv_id = rotate_v3_conversation_id(&member.account_id, ir_req.session.as_deref());
                 continue;
             }
+            let code = if rotatable && code.is_none() {
+                Some("4011".to_string())
+            } else {
+                code
+            };
             return Ok(Some(trae_error_response(status.as_u16(), code, &msg)));
         }
 
@@ -1714,6 +1837,16 @@ mod tests {
     use super::*;
     use crate::domain::WireProtocolKind;
     use crate::gateway::ir::{IrMessage, IrPart, IrRole};
+
+    fn sample_identity() -> TraeChatIdentity {
+        TraeChatIdentity {
+            device_id: "dev-1".into(),
+            uid: "uid-1".into(),
+            device_type: "mac".into(),
+            os_version: "macOS 15.2".into(),
+            device_brand: Some("Mac15,12".into()),
+        }
+    }
 
     fn sample_ir(with_tool: bool) -> IrRequest {
         IrRequest {
@@ -1768,8 +1901,7 @@ mod tests {
         let body = build_v3_task_body(
             &ir,
             "tok",
-            "uid-1",
-            "dev-1",
+            &sample_identity(),
             "deepseek-v4.1-flash",
             "conv-1",
             Some("high"),
@@ -1856,8 +1988,7 @@ mod tests {
         let body = build_v3_task_body(
             &ir,
             "tok",
-            "uid-1",
-            "dev-1",
+            &sample_identity(),
             "deepseek-v4.1-flash",
             "conv-1",
             None,
@@ -1925,5 +2056,67 @@ mod tests {
         assert!(text.contains("\"completion_tokens\":50"));
         assert!(text.contains("\"cached_tokens\":60"));
         assert!(text.contains("data: [DONE]"));
+    }
+
+    #[test]
+    fn v3_stream_truncated_reports_length_and_error_has_no_done() {
+        let mut st = V3StreamState::new("trae_cn/deepseek-v4.1-flash", HashSet::new());
+        let mut all = Vec::new();
+        all.extend_from_slice(&st.on_block("event: output\ndata: {\"content\":\"partial\"}\n\n"));
+        all.extend_from_slice(&st.finish());
+        let text = String::from_utf8(all).unwrap();
+        assert!(text.contains("\"finish_reason\":\"length\""));
+        assert!(!text.contains("\"finish_reason\":\"stop\""));
+
+        let empty = V3StreamState::new("trae_cn/deepseek-v4.1-flash", HashSet::new());
+        let err = String::from_utf8(empty.finish()).unwrap();
+        assert!(err.contains("\"error\""));
+        assert!(!err.contains("data: [DONE]"));
+    }
+
+    #[test]
+    fn v3_tool_call_continuation_without_id_merges_into_existing_call() {
+        let declared = HashSet::from(["list_dir".to_string()]);
+        let mut st = V3StreamState::new("trae_cn/deepseek-v4.1-flash", declared);
+        let mut all = Vec::new();
+        all.extend_from_slice(&st.on_block(
+            "event: tool_call\ndata: {\"toolcall_id\":\"c1\",\"tool_name\":\"list_dir\",\"arguments\":{\"path\":\"a\"}}\n\n",
+        ));
+        all.extend_from_slice(&st.on_block(
+            "event: tool_call\ndata: {\"tool_name\":\"list_dir\",\"arguments\":{\"depth\":2}}\n\n",
+        ));
+        all.extend_from_slice(
+            &st.on_block("event: turn_completion\ndata: {\"finish_reason\":\"tool_use\"}\n\n"),
+        );
+        all.extend_from_slice(&st.finish());
+        let text = String::from_utf8(all).unwrap();
+        assert_eq!(text.matches("\"name\":\"list_dir\"").count(), 1);
+        assert!(text.contains("\\\"path\\\":\\\"a\\\""));
+        assert!(text.contains("\\\"depth\\\":2"));
+    }
+
+    #[test]
+    fn v3_upload_host_allowlist_rejects_http_and_unknown_hosts() {
+        assert_eq!(
+            normalize_v3_upload_host("https://upload.mchost.guru/"),
+            Some("https://upload.mchost.guru".to_string())
+        );
+        assert_eq!(
+            normalize_v3_upload_host("upload.mchost.guru"),
+            Some("https://upload.mchost.guru".to_string())
+        );
+        assert!(normalize_v3_upload_host("http://upload.mchost.guru").is_none());
+        assert!(normalize_v3_upload_host("https://evil.example.com").is_none());
+        assert!(normalize_v3_upload_host("https://mchost.guru.evil.example.com").is_none());
+    }
+
+    #[test]
+    fn v3_platform_fields_follow_identity() {
+        let identity = sample_identity();
+        let (device_type, system_type, os_version, shell) = v3_platform_fields(&identity);
+        assert_eq!(device_type, "mac");
+        assert_eq!(system_type, "macOS");
+        assert_eq!(os_version, "macOS 15.2");
+        assert_eq!(shell, "zsh");
     }
 }

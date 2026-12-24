@@ -438,6 +438,42 @@ pub(crate) fn sse_response(
 // Trae
 // ---------------------------------------------------------------------------
 
+fn merge_usage_into(
+    target: &mut serde_json::Map<String, Value>,
+    source: serde_json::Map<String, Value>,
+) {
+    for (k, v) in source {
+        match (target.get_mut(&k), v) {
+            (Some(Value::Number(n)), Value::Number(m)) => {
+                if let (Some(x), Some(y)) = (n.as_u64(), m.as_u64()) {
+                    *n = serde_json::Number::from(x.saturating_add(y));
+                }
+            }
+            (Some(Value::Object(inner)), Value::Object(other)) => {
+                merge_usage_into(inner, other);
+            }
+            (Some(existing), other) => {
+                *existing = other;
+            }
+            (None, other) => {
+                target.insert(k, other);
+            }
+        }
+    }
+}
+
+fn merge_usage_values(a: Option<Value>, b: Option<Value>) -> Option<Value> {
+    match (a, b) {
+        (None, None) => None,
+        (Some(v), None) | (None, Some(v)) => Some(v),
+        (Some(Value::Object(mut a)), Some(Value::Object(b))) => {
+            merge_usage_into(&mut a, b);
+            Some(Value::Object(a))
+        }
+        (Some(_), Some(b)) => Some(b),
+    }
+}
+
 /// Trae 原生 SSE → OpenAI chunk 的逐帧转换器。
 pub(crate) struct TraeStreamWriter {
     chunks: ChunkWriter,
@@ -448,6 +484,7 @@ pub(crate) struct TraeStreamWriter {
     /// 上游给的结束原因
     finish_reason: Option<String>,
     usage: Option<Value>,
+    carried_usage: Option<Value>,
     /// 是否见过上游的终止事件
     terminated: bool,
 }
@@ -461,6 +498,7 @@ impl TraeStreamWriter {
             native: Vec::new(),
             finish_reason: None,
             usage: None,
+            carried_usage: None,
             terminated: false,
         }
     }
@@ -561,7 +599,7 @@ impl TraeStreamWriter {
         self.hold.reset();
         self.native.clear();
         self.finish_reason = None;
-        self.usage = None;
+        self.carried_usage = merge_usage_values(self.carried_usage.take(), self.usage.take());
         self.terminated = false;
     }
 
@@ -597,11 +635,8 @@ impl TraeStreamWriter {
             out.extend(self.text_tool_call_frames(&calls));
             finish_reason = "tool_calls".to_string();
         }
-        out.extend(finish_bytes(
-            &self.chunks,
-            &finish_reason,
-            self.usage.as_ref(),
-        ));
+        let usage = merge_usage_values(self.carried_usage.take(), self.usage.take());
+        out.extend(finish_bytes(&self.chunks, &finish_reason, usage.as_ref()));
         out.extend(done_bytes());
         out
     }
@@ -996,7 +1031,7 @@ impl QoderStreamWriter {
             // 单调用旧形态：首片给 id/name，后续片只给 arguments
             self.saw_native = true;
             let name = fc.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = fc.get("arguments").and_then(Value::as_str).unwrap_or("");
+            let args = super::tool_arguments_to_string(fc.get("arguments"), "");
             if self.legacy_call_id.is_some() {
                 if !args.is_empty() {
                     out.extend(self.chunks.frame(

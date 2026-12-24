@@ -80,6 +80,10 @@ pub(super) fn is_risk_challenge_response(code: u16, body: &str) -> bool {
     if code != 403 && code != 429 {
         return false;
     }
+    is_risk_challenge_message(body)
+}
+
+pub(super) fn is_risk_challenge_message(body: &str) -> bool {
     let lower = body.to_ascii_lowercase();
     body.contains("风控")
         || body.contains("人机验证")
@@ -473,6 +477,9 @@ pub(super) fn error_code_in_success_body(body_txt: &str) -> Option<u16> {
     };
     if !v.is_object() {
         return None;
+    }
+    if is_minimax_1008_body(trimmed) {
+        return Some(429);
     }
     // `"error": null` / `"error": {}` 在部分兼容实现里是正常响应的字段，不能当错误
     let has_error_field = v.get("error").is_some_and(|e| match e {

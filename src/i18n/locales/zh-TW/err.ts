@@ -382,7 +382,6 @@ export const errMessages = {
   "err.gateway_model_not_open": "帳號沒有開放該模型：{detail}；請在「Agent 綁定」中勾選模型",
   "err.oauth_trae_callback_listen_failed": "啟動 Trae 本機回呼監聽失敗：{detail}",
   "err.oauth_trae_callback_port_failed": "取得 Trae 回呼連接埠失敗：{detail}",
-  "err.oauth_codex_callback_listen_failed": "啟動 Codex 本機回呼監聽失敗：{detail}",
   "err.oauth_url_parse_failed": "URL 解析失敗：{detail}",
   "err.oauth_blank_auth_url_failed": "建構空白授權初始位址失敗：{detail}",
   "err.oauth_window_open_failed": "開啟內建授權視窗失敗：{detail}",

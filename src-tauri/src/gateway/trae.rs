@@ -23,10 +23,24 @@ fn can_use_agent_v3(member: &PoolMember) -> bool {
     member.tool_id == "trae_cn"
 }
 
-fn is_trae_4011_refusal(code: Option<&str>, msg: &str) -> bool {
+pub(super) fn is_trae_4011_refusal(code: Option<&str>, msg: &str) -> bool {
     code == Some("4011")
-        || msg.contains("4011")
+        || contains_4011_code(msg)
         || msg.to_ascii_lowercase().contains("access_rejected")
+}
+
+fn contains_4011_code(msg: &str) -> bool {
+    let bytes = msg.as_bytes();
+    let needle = b"4011";
+    bytes.windows(needle.len()).enumerate().any(|(i, w)| {
+        w == needle
+            && (i == 0 || !is_code_boundary(bytes[i - 1]))
+            && (i + needle.len() == bytes.len() || !is_code_boundary(bytes[i + needle.len()]))
+    })
+}
+
+fn is_code_boundary(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
 /// 由会话 key 派生**稳定**、UUID 形态的 Trae `session_id`：同一对话多轮得到同一个值，
@@ -599,6 +613,7 @@ pub(crate) async fn send_trae_stream(
     }
 
     let (token_opt, custom_base, _extra) = extract_bearer_and_base_url(cred);
+    let has_custom_base = custom_base.is_some();
     let token =
         token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
     let host = validate_custom_base_url(
@@ -613,19 +628,13 @@ pub(crate) async fn send_trae_stream(
     // 「内容块数组」（LLMRawMessageContent），string 会触发 Go 反序列化错误，而
     // 用 text 字段则被服务端判为 4001 参数非法。
     let route = resolve_trae_route_meta(&member.tool_id, wire_model);
-    let use_v3 = can_use_agent_v3(member);
+    let use_v3 = can_use_agent_v3(member) && !has_custom_base;
 
     // 若该账号近 1 小时内已通过 agent-v3 成功对话，直接优先走 agent-v3，避免每次先白撞一次 4011。
     // 若因外链图片或上传失败返回 Ok(None)，不清空偏好并回退 llm_utils_chat。
     if use_v3 && trae_agent_v3::should_prefer_v3(&member.account_id) {
         if let Some(v3_resp) = trae_agent_v3::send_trae_agent_v3_stream(
-            client,
-            member,
-            &token,
-            &identity.uid,
-            &identity.device_id,
-            ir_req,
-            &route,
+            client, member, &token, &identity, ir_req, &route,
         )
         .await?
         {
@@ -651,9 +660,9 @@ pub(crate) async fn send_trae_stream(
         token: token.clone(),
         device_id: identity.device_id.clone(),
         uid: identity.uid.clone(),
-        device_type: identity.device_type,
-        os_version: identity.os_version,
-        device_brand: identity.device_brand,
+        device_type: identity.device_type.clone(),
+        os_version: identity.os_version.clone(),
+        device_brand: identity.device_brand.clone(),
         region,
         body: body.clone(),
     };
@@ -663,15 +672,10 @@ pub(crate) async fn send_trae_stream(
     if !status.is_success() {
         let raw = read_bounded_response_text(resp, "Trae").await?;
         let trimmed = raw.trim();
-        if use_v3 && is_trae_4011_refusal(None, trimmed) {
+        let refusal = is_trae_4011_refusal(None, trimmed);
+        if use_v3 && refusal {
             if let Ok(Some(v3_resp)) = trae_agent_v3::send_trae_agent_v3_stream(
-                client,
-                member,
-                &token,
-                &identity.uid,
-                &identity.device_id,
-                ir_req,
-                &route,
+                client, member, &token, &identity, ir_req, &route,
             )
             .await
             {
@@ -681,7 +685,8 @@ pub(crate) async fn send_trae_stream(
                 return Ok(v3_resp);
             }
         }
-        return Ok(trae_error_response(status.as_u16(), None, trimmed));
+        let code = refusal.then(|| "4011".to_string());
+        return Ok(trae_error_response(status.as_u16(), code, trimmed));
     }
 
     // 预读首帧：Trae 出错也回 HTTP 200 + `event:error`，必须在发出响应头**之前**拦住，
@@ -695,15 +700,10 @@ pub(crate) async fn send_trae_stream(
     )
     .await?;
     if let Some((code, msg)) = peek.error {
-        if use_v3 && is_trae_4011_refusal(code.as_deref(), &msg) {
+        let refusal = is_trae_4011_refusal(code.as_deref(), &msg);
+        if use_v3 && refusal {
             if let Ok(Some(v3_resp)) = trae_agent_v3::send_trae_agent_v3_stream(
-                client,
-                member,
-                &token,
-                &identity.uid,
-                &identity.device_id,
-                ir_req,
-                &route,
+                client, member, &token, &identity, ir_req, &route,
             )
             .await
             {
@@ -713,21 +713,21 @@ pub(crate) async fn send_trae_stream(
                 return Ok(v3_resp);
             }
         }
+        let code = if refusal && code.is_none() {
+            Some("4011".to_string())
+        } else {
+            code
+        };
         return Ok(trae_error_response(status.as_u16(), code, &msg));
     }
     if peek.eof {
         // 上游可能回一个非 SSE 的纯 JSON 错误体（HTTP 200）
         let plain: String = reader.pending().iter().cloned().collect();
         if let Some((code, msg)) = trae_plain_json_error(&plain) {
-            if use_v3 && is_trae_4011_refusal(code.as_deref(), &msg) {
+            let refusal = is_trae_4011_refusal(code.as_deref(), &msg);
+            if use_v3 && refusal {
                 if let Ok(Some(v3_resp)) = trae_agent_v3::send_trae_agent_v3_stream(
-                    client,
-                    member,
-                    &token,
-                    &identity.uid,
-                    &identity.device_id,
-                    ir_req,
-                    &route,
+                    client, member, &token, &identity, ir_req, &route,
                 )
                 .await
                 {
@@ -737,6 +737,11 @@ pub(crate) async fn send_trae_stream(
                     return Ok(v3_resp);
                 }
             }
+            let code = if refusal && code.is_none() {
+                Some("4011".to_string())
+            } else {
+                code
+            };
             return Ok(trae_error_response(status.as_u16(), code, &msg));
         }
     }
@@ -780,12 +785,46 @@ pub(crate) struct TraeRetryCtx {
     pub(crate) body: Value,
 }
 
+fn sanitize_trae_header(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii() && !c.is_ascii_control())
+        .collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn default_trae_device_type() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "mac"
+    } else if cfg!(target_os = "windows") {
+        "win"
+    } else {
+        "linux"
+    }
+}
+
+fn default_trae_os_version() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macOS"
+    } else if cfg!(target_os = "windows") {
+        "Windows 10"
+    } else {
+        "Linux"
+    }
+}
+
 /// 构造一次 Trae 对话请求（首轮与「空回合追问」共用，保证头一致）。
 pub(crate) fn trae_request_builder(ctx: &TraeRetryCtx, body: &Value) -> reqwest::RequestBuilder {
     const TRAE_SOLO_CLIENT_VERSION: &str = "0.1.69";
     const TRAE_SOLO_CLIENT_VERSION_CODE: &str = "20260917";
 
-    let system_type = match ctx.device_type.trim().to_ascii_lowercase().as_str() {
+    let device_type = sanitize_trae_header(&ctx.device_type)
+        .unwrap_or_else(|| default_trae_device_type().to_string());
+    let os_version = sanitize_trae_header(&ctx.os_version)
+        .unwrap_or_else(|| default_trae_os_version().to_string());
+    let device_brand = ctx.device_brand.as_deref().and_then(sanitize_trae_header);
+    let system_type = match device_type.to_ascii_lowercase().as_str() {
         "mac" | "macos" | "darwin" => "macOS",
         "win" | "windows" => "Windows",
         _ => "Linux",
@@ -812,8 +851,8 @@ pub(crate) fn trae_request_builder(ctx: &TraeRetryCtx, body: &Value) -> reqwest:
         .header("x-ide-version", TRAE_SOLO_CLIENT_VERSION)
         .header("x-ide-version-code", TRAE_SOLO_CLIENT_VERSION_CODE)
         .header("x-ide-version-type", "stable")
-        .header("x-device-type", ctx.device_type.trim())
-        .header("x-os-version", ctx.os_version.trim())
+        .header("x-device-type", &device_type)
+        .header("x-os-version", &os_version)
         .header("x-system-type", system_type)
         .header("x-device-cpu", device_cpu)
         .header("x-request-id", Uuid::new_v4().to_string())
@@ -821,7 +860,7 @@ pub(crate) fn trae_request_builder(ctx: &TraeRetryCtx, body: &Value) -> reqwest:
     if let Some(region) = ctx.region.as_deref().filter(|s| !s.trim().is_empty()) {
         req = req.header("X-User-Region", region);
     }
-    if let Some(brand) = ctx.device_brand.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(brand) = device_brand {
         req = req.header("x-device-brand", brand);
     }
     if !ctx.device_id.trim().is_empty() {

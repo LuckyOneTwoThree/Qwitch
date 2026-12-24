@@ -30,6 +30,10 @@ pub(super) struct Utf8SseDecoder {
     pending: Vec<u8>,
 }
 
+fn normalize_sse_newlines(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 impl Utf8SseDecoder {
     pub(super) fn push_chunk(&mut self, bytes: &[u8], out: &mut String) {
         self.pending.extend_from_slice(bytes);
@@ -38,13 +42,13 @@ impl Utf8SseDecoder {
                 Ok(valid) => {
                     if let Some(prefix) = valid.strip_suffix('\r') {
                         if !prefix.is_empty() {
-                            out.push_str(&prefix.replace("\r\n", "\n"));
+                            out.push_str(&normalize_sse_newlines(prefix));
                         }
                         self.pending.clear();
                         self.pending.push(b'\r');
                     } else {
                         if !valid.is_empty() {
-                            out.push_str(&valid.replace("\r\n", "\n"));
+                            out.push_str(&normalize_sse_newlines(valid));
                         }
                         self.pending.clear();
                     }
@@ -54,7 +58,7 @@ impl Utf8SseDecoder {
                     let valid_up_to = err.valid_up_to();
                     if valid_up_to > 0 {
                         if let Ok(prefix) = std::str::from_utf8(&self.pending[..valid_up_to]) {
-                            out.push_str(&prefix.replace("\r\n", "\n"));
+                            out.push_str(&normalize_sse_newlines(prefix));
                         }
                     }
                     if let Some(bad_len) = err.error_len() {
@@ -71,7 +75,9 @@ impl Utf8SseDecoder {
 
     pub(super) fn finish(&mut self, out: &mut String) {
         if !self.pending.is_empty() {
-            out.push_str(&String::from_utf8_lossy(&self.pending).replace("\r\n", "\n"));
+            out.push_str(&normalize_sse_newlines(&String::from_utf8_lossy(
+                &self.pending,
+            )));
             self.pending.clear();
         }
     }
@@ -508,7 +514,7 @@ pub(super) async fn relay_openai_chat_to_anthropic(
         )
         .await?;
     }
-    let stop = if tools.is_empty() {
+    let stop = if tools.is_empty() || matches!(st.stop_reason.as_str(), "max_tokens" | "refusal") {
         st.stop_reason.clone()
     } else {
         "tool_use".to_string()
@@ -769,11 +775,12 @@ pub(super) async fn relay_anthropic_to_openai_chat(
             write_sse_frame(stream, None, &args_chunk.to_string()).await?;
         }
     }
-    let finish = if tools.is_empty() {
-        st.stop_reason.clone()
-    } else {
-        "tool_calls".to_string()
-    };
+    let finish =
+        if tools.is_empty() || matches!(st.stop_reason.as_str(), "length" | "content_filter") {
+            st.stop_reason.clone()
+        } else {
+            "tool_calls".to_string()
+        };
     let mut usage_obj = serde_json::Map::new();
     usage_obj.insert(
         "prompt_tokens".into(),
@@ -1073,10 +1080,10 @@ pub(super) async fn responses_finish(
         .filter(|(_, (_, _, name, _))| !name.trim().is_empty())
         .map(|(i, (_oi, c, n, a))| (tool_call_id_or_index(c, i), n.clone(), a.clone()))
         .collect();
-    let finish_reason = if !valid_tools.is_empty() {
-        "tool_calls".into()
-    } else {
-        st.finish_reason.clone().unwrap_or_else(|| "stop".into())
+    let finish_reason = match st.finish_reason.as_deref() {
+        Some("length") | Some("content_filter") => st.finish_reason.clone().unwrap(),
+        _ if !valid_tools.is_empty() => "tool_calls".into(),
+        _ => st.finish_reason.clone().unwrap_or_else(|| "stop".into()),
     };
     let ir = IrResponse {
         id: st.resp_id.clone(),

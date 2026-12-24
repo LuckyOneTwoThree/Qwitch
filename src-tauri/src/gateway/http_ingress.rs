@@ -10,6 +10,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::net::TcpStream;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use super::codex_signin::{forward_codex_own_signin_request, resolve_codex_own_auth};
@@ -37,8 +38,8 @@ use super::upstream_call::{
 use super::upstream_classify::{
     auth_expired_reason, is_account_unusable_message, is_auth_expired_response,
     is_concurrency_limit_response, is_doubao_moderation_block, is_model_scoped_rate_limit,
-    is_risk_challenge_response, is_session_cap_body, is_transient_transport_error,
-    normalize_success_body_error, redact_upstream_body,
+    is_risk_challenge_message, is_risk_challenge_response, is_session_cap_body,
+    is_transient_transport_error, normalize_success_body_error, redact_upstream_body,
 };
 use super::upstream_send::send_upstream_stream;
 use super::urlguard::is_valid_loopback_host;
@@ -294,6 +295,8 @@ pub(super) async fn handle_http_connection(
     db: Arc<QwitchDatabase>,
     master_key: [u8; 32],
     _adapters: Arc<HashMap<String, Arc<dyn ToolAdapter>>>,
+    mut conn_permit: Option<OwnedSemaphorePermit>,
+    conn_sem: Option<Arc<Semaphore>>,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(&mut stream);
     let mut request_line = String::new();
@@ -956,9 +959,7 @@ pub(super) async fn handle_http_connection(
                             Ok((code, resp_len)) => {
                                 let ok = (200..300).contains(&code);
                                 let latency_ms = t_start.elapsed().as_millis() as u64;
-                                let input_est =
-                                    String::from_utf8_lossy(&body_bytes).chars().count().max(16)
-                                        as u64;
+                                let input_est = (body_bytes.len() / 4).max(16) as u64;
                                 let output_est = (resp_len / 4) as u64;
                                 let trace = RoutingTraceItem {
                                     id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
@@ -1130,8 +1131,30 @@ pub(super) async fn handle_http_connection(
                     use rand::Rng;
                     rand::thread_rng().gen_range(0..=400u64)
                 };
+                let held_permit = conn_permit.take();
+                drop(held_permit);
                 tokio::time::sleep(std::time::Duration::from_millis(wait_ms + 60 + jitter_ms))
                     .await;
+                if let Some(sem) = conn_sem.as_ref() {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        sem.clone().acquire_owned(),
+                    )
+                    .await
+                    {
+                        Ok(Ok(permit)) => conn_permit = Some(permit),
+                        _ => {
+                            return write_http_response(
+                                stream,
+                                "503 Service Unavailable",
+                                "application/json",
+                                br#"{"error":"Gateway connection limit reached"}"#,
+                                &[("Retry-After", "1")],
+                            )
+                            .await;
+                        }
+                    }
+                }
                 // 冷却宽限期可能长达十余秒：醒来后再确认 Agent 未被用户手动暂停，
                 // 否则会在暂停期间继续把请求打给上游。
                 if runtime.is_agent_paused(&caller_agent_id) {
@@ -1219,6 +1242,7 @@ pub(super) async fn handle_http_connection(
                 }
             }
         }
+        let _permit_guard = conn_permit;
     }
 
     if plan.candidates.is_empty() {
@@ -1721,7 +1745,7 @@ pub(super) async fn handle_http_connection(
                                                 chrono::Utc::now().timestamp_millis()
                                                     + (cool_sec as i64) * 1000,
                                             );
-                                        } else if is_risk_challenge_response(200, reason) {
+                                        } else if is_risk_challenge_message(reason) {
                                             let cool_sec = pool.cooldown_seconds.max(60);
                                             runtime.set_member_cooldown(
                                                 &cand.account_id,

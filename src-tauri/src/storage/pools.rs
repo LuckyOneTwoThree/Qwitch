@@ -731,6 +731,12 @@ impl QwitchDatabase {
             } else {
                 parse_tier(&tier_raw)
             };
+            let model_prefix = format!("{}::model::", cand.account_id);
+            let model_cool = cooldowns
+                .iter()
+                .filter(|(k, _)| k.starts_with(&model_prefix))
+                .map(|(_, v)| *v)
+                .max();
             members_by_pool.entry(pid).or_default().push(PoolMember {
                 id: mid,
                 account_id: cand.account_id.clone(),
@@ -745,7 +751,10 @@ impl QwitchDatabase {
                 quota_percent: cand.quota_percent,
                 quota_text: cand.quota_text.clone(),
                 quota_sort_value: cand.quota_sort_value,
-                cooldown_until_ms: cooldowns.get(&cand.account_id).copied(),
+                cooldown_until_ms: [cooldowns.get(&cand.account_id).copied(), model_cool]
+                    .into_iter()
+                    .flatten()
+                    .max(),
                 is_active_on_client: cand.is_active_on_client,
                 account_status: Some(cand.account_status.clone()),
                 code_arts_mode: cand.code_arts_mode,

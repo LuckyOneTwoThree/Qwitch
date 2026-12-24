@@ -792,11 +792,8 @@ pub fn parse_openai_responses_request(body: &Value) -> Result<IrRequest, String>
                             .and_then(|v| v.as_str())
                             .unwrap_or("tool")
                             .to_string();
-                        let args_json = item
-                            .get("arguments")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("{}")
-                            .to_string();
+                        let args_json =
+                            super::tool_arguments_to_string(item.get("arguments"), "{}");
                         let part = IrPart::ToolCall {
                             id: call_id,
                             name,
@@ -1842,11 +1839,7 @@ pub fn parse_openai_responses_json(parsed: &Value, model: &str) -> Option<IrResp
                             .and_then(Value::as_str)
                             .unwrap_or("call_0")
                             .to_string();
-                        let args = item
-                            .get("arguments")
-                            .and_then(Value::as_str)
-                            .unwrap_or("{}")
-                            .to_string();
+                        let args = super::tool_arguments_to_string(item.get("arguments"), "{}");
                         tool_calls.push((call_id, name.to_string(), args));
                     }
                 }

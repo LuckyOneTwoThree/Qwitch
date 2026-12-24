@@ -2593,10 +2593,24 @@ impl QwitchDatabase {
             if let Some(mid) = tool_member_by_acc.get(aid) {
                 let prio = tool_slots.get(idx).copied().unwrap_or((idx + 1) as i64);
                 let is_en = enabled_set.contains(aid.as_str()) as i64;
-                tx.execute(
-                    "UPDATE pool_members SET priority = ?1, enabled = ?2 WHERE id = ?3",
-                    params![prio, is_en, mid],
-                )?;
+                if tool_id == "custom_api_key" {
+                    tx.execute(
+                        "UPDATE pool_members SET priority = ?1, enabled = ?2 WHERE id = ?3",
+                        params![prio, is_en, mid],
+                    )?;
+                } else {
+                    // 优先级队列把 idx=0 显示为主号，同时按 priority 展示顺序。
+                    // 归一化历史 t2_backup 为 t1_primary，避免旧梯队压制排在前面的账号；
+                    // 非首位显式设成 t3_fallback 的兜底 Key 保留原梯队。
+                    tx.execute(
+                        "UPDATE pool_members
+                         SET priority = ?1,
+                             enabled = ?2,
+                             tier = CASE WHEN tier = 't3_fallback' AND ?4 != 0 THEN tier ELSE 't1_primary' END
+                         WHERE id = ?3",
+                        params![prio, is_en, mid, idx as i64],
+                    )?;
+                }
             }
         }
         tx.commit()?;
@@ -3139,7 +3153,7 @@ mod tests {
         (db, [9u8; 32], dir)
     }
 
-    fn seed_account(
+    pub(super) fn seed_account(
         db: &QwitchDatabase,
         key: &[u8; 32],
         tool_id: &str,
@@ -4370,6 +4384,63 @@ mod redaction_tests {
             .expect("second migration");
         let after = db.list_pools(&key, &HashMap::new()).expect("list after");
         assert!(after.iter().any(|p| p.id == DEFAULT_PLAN_ID));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_pool_tool_schedule_normalizes_t2_backup_so_primary_wins() {
+        let (db, key, dir) = temp_db("normalize_tier");
+        let acc1 = tests::seed_account(&db, &key, "workbuddy", "wb_t2", "WB-T2");
+        let acc2 = tests::seed_account(&db, &key, "workbuddy", "wb_t1", "WB-T1");
+
+        let pool_id = db.ensure_default_plan(&key).expect("ensure default");
+        db.set_pool_tool_models(&key, &pool_id, "workbuddy", &["deepseek-v4".into()])
+            .expect("set models");
+
+        // 模拟历史数据：acc1 为 t2_backup，acc2 为 t1_primary
+        db.conn()
+            .execute(
+                "UPDATE pool_members SET tier = 't2_backup' WHERE pool_id = ?1 AND account_id = ?2",
+                params![pool_id, acc1],
+            )
+            .expect("mark acc1 t2_backup");
+        db.conn()
+            .execute(
+                "UPDATE pool_members SET tier = 't1_primary' WHERE pool_id = ?1 AND account_id = ?2",
+                params![pool_id, acc2],
+            )
+            .expect("mark acc2 t1_primary");
+
+        // 把 acc1 排到首位（设为「主号」）
+        db.update_pool_tool_account_schedule(
+            &key,
+            &pool_id,
+            "workbuddy",
+            &[acc1.clone(), acc2.clone()],
+            &[acc1.clone(), acc2.clone()],
+            Some(PoolStrategy::Order),
+            Some(false),
+            Some(60),
+        )
+        .expect("update schedule");
+
+        let pools = db.list_pools(&key, &HashMap::new()).expect("list pools");
+        let pool = pools.iter().find(|p| p.id == pool_id).unwrap();
+        let m1 = pool.members.iter().find(|m| m.account_id == acc1).unwrap();
+        let m2 = pool.members.iter().find(|m| m.account_id == acc2).unwrap();
+        assert_eq!(m1.tier, MemberTier::T1Primary);
+        assert_eq!(m2.tier, MemberTier::T1Primary);
+
+        let plan = crate::gateway::scheduler::select_candidates_for_request(
+            pool,
+            "workbuddy/deepseek-v4",
+            None,
+            &HashMap::new(),
+            &HashMap::new(),
+            1_766_300_000_000,
+        );
+        assert_eq!(plan.candidates[0].account_id, acc1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

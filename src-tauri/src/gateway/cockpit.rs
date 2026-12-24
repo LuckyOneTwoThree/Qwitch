@@ -3810,4 +3810,79 @@ mod tests {
                 .contains_key("p1::workbuddy/deepseek-v4::s2"));
         }
     }
+
+    #[test]
+    fn clear_runtime_stickiness_clears_matching_pool_tool_only() {
+        use crate::gateway::GatewayRuntime;
+
+        let rt = Arc::new(GatewayRuntime::new());
+        let mk_override = |pool_id: &str, model_id: &str, pinned: &str| ManualRouteOverride {
+            pool_id: pool_id.into(),
+            model_id: model_id.into(),
+            pinned_account_id: pinned.into(),
+            previous_account_id: "prev".into(),
+            pinned_at_ms: 100,
+            previous_reset_at_at_switch: None,
+            previous_bucket_key: None,
+            previous_remaining_percent: None,
+            previous_recovered: false,
+            recovery_reason: None,
+        };
+        {
+            let mut g = rt.inner.lock().unwrap();
+            for (k, v) in [
+                ("p1::workbuddy/deepseek-v4::s1", "wb-2"),
+                ("p1::deepseek-v4::s2", "wb-1"),
+                ("p1::trae_cn/glm-4.6::s3", "trae-1"),
+                ("p2::workbuddy/deepseek-v4::s4", "wb-2"),
+            ] {
+                g.session_affinity.insert(k.into(), v.into());
+                g.affinity_order.push_back(k.into());
+            }
+            g.manual_overrides.insert(
+                ("p1".into(), "workbuddy/deepseek-v4".into()),
+                mk_override("p1", "workbuddy/deepseek-v4", "wb-2"),
+            );
+            g.manual_overrides.insert(
+                ("p1".into(), "deepseek-v4".into()),
+                mk_override("p1", "deepseek-v4", "wb-1"),
+            );
+            g.manual_overrides.insert(
+                ("p1".into(), "trae_cn/glm-4.6".into()),
+                mk_override("p1", "trae_cn/glm-4.6", "trae-1"),
+            );
+            g.manual_overrides.insert(
+                ("p2".into(), "workbuddy/deepseek-v4".into()),
+                mk_override("p2", "workbuddy/deepseek-v4", "wb-2"),
+            );
+        }
+
+        rt.clear_runtime_stickiness_for_pool_tool("p1", "workbuddy", &["wb-1".into()]);
+
+        let g = rt.inner.lock().unwrap();
+        assert!(!g
+            .session_affinity
+            .contains_key("p1::workbuddy/deepseek-v4::s1"));
+        assert!(!g.session_affinity.contains_key("p1::deepseek-v4::s2"));
+        assert!(g.session_affinity.contains_key("p1::trae_cn/glm-4.6::s3"));
+        assert!(g
+            .session_affinity
+            .contains_key("p2::workbuddy/deepseek-v4::s4"));
+        assert!(!g
+            .affinity_order
+            .iter()
+            .any(|k| k == "p1::workbuddy/deepseek-v4::s1" || k == "p1::deepseek-v4::s2"));
+        assert!(!g
+            .manual_overrides
+            .contains_key(&("p1".into(), "workbuddy/deepseek-v4".into())));
+        assert!(!g
+            .manual_overrides
+            .contains_key(&("p1".into(), "deepseek-v4".into())));
+        assert!(g
+            .manual_overrides
+            .contains_key(&("p1".into(), "trae_cn/glm-4.6".into())));
+        assert!(g
+            .manual_overrides
+            .contains_key(&("p2".into(), "workbuddy/deepseek-v4".into())));
+    }
 }

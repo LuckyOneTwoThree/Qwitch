@@ -1712,6 +1712,7 @@ pub async fn update_plan_tool_schedule_cmd(
             cooldown_seconds,
         )
         .map_err(|e| e.to_string())?;
+        gateway.clear_runtime_stickiness_for_pool_tool(&pool_id, &tool_id, &ordered_account_ids);
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;

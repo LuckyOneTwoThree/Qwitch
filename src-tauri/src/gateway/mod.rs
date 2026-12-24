@@ -1166,6 +1166,50 @@ impl GatewayRuntime {
         self.set_selected_cockpit_context(pool_id, None);
     }
 
+    /// 方案内某工具的账号顺位或启停调整后，清理关联的会话亲和与运行期手动切号锁定，
+    /// 确保新设定的主号与顺位立即在驾驶舱和下一次真实请求中生效。
+    pub fn clear_runtime_stickiness_for_pool_tool(
+        &self,
+        pool_id: &str,
+        tool_id: &str,
+        account_ids: &[String],
+    ) {
+        let acc_set: std::collections::HashSet<&str> =
+            account_ids.iter().map(String::as_str).collect();
+        let pool_prefix = format!("{pool_id}::");
+        let tool_model_prefix = format!("{tool_id}/");
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let stale_keys: std::collections::HashSet<String> = g
+            .session_affinity
+            .iter()
+            .filter_map(|(k, sticky_acc)| {
+                if !k.starts_with(&pool_prefix) {
+                    return None;
+                }
+                let model_seg = k.split("::").nth(1).unwrap_or("");
+                if acc_set.contains(sticky_acc.as_str())
+                    || model_seg.starts_with(&tool_model_prefix)
+                {
+                    Some(k.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !stale_keys.is_empty() {
+            g.session_affinity.retain(|k, _| !stale_keys.contains(k));
+            g.affinity_order.retain(|k| !stale_keys.contains(k));
+        }
+        g.manual_overrides.retain(|_, ov| {
+            if ov.pool_id != pool_id {
+                return true;
+            }
+            let same_tool_model =
+                crate::domain::split_scoped_model_id(&ov.model_id).0 == Some(tool_id);
+            !(acc_set.contains(ov.pinned_account_id.as_str()) || same_tool_model)
+        });
+    }
+
     /// 配置/绑定变更后清理失效的驾驶舱运行态记忆（不抹除未受影响 Agent 的速度与活跃记录）。
     pub fn prune_cockpit_runtime_after_config_change(&self) {
         if let Some(sink) = self.cockpit_sink.get() {

@@ -460,6 +460,7 @@ pub async fn start_webview_oauth(
         TraeCallback {
             flow: crate::adapter::trae::TraeOAuthFlow,
             listener: tokio::net::TcpListener,
+            handled: Arc<std::sync::atomic::AtomicBool>,
         },
         LobsterAiCallback,
         DoubaoCookiePoll,
@@ -502,7 +503,11 @@ pub async fn start_webview_oauth(
             let flow = TraeAdapter::create_oauth_flow(callback_port).map_err(|e| format!("{e}"))?;
             (
                 flow.auth_url.clone(),
-                OAuthMode::TraeCallback { flow, listener },
+                OAuthMode::TraeCallback {
+                    flow,
+                    listener,
+                    handled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                },
             )
         }
         "lobsterai" => {
@@ -689,16 +694,92 @@ pub async fn start_webview_oauth(
         builder = builder.initialization_script(&init_js);
     }
 
-    if let OAuthMode::TraeCallback { flow, .. } = &mode {
+    if let OAuthMode::TraeCallback { flow, handled, .. } = &mode {
+        let app_nav = app_handle.clone();
+        let db_nav = Arc::clone(&db);
+        let scheduler_nav = Arc::clone(&scheduler_arc);
+        let host_nav = Arc::clone(&host_arc);
+        let adapter_nav = Arc::clone(&adapter);
+        let flow_seq_nav = Arc::clone(&flow_seq);
+        let handled_nav = Arc::clone(handled);
+        let tid_nav = tool_id_owned.clone();
+        let lbl_nav = label_owned.clone();
+        let target_nav = target_id_owned.clone();
+        let win_label_nav = win_label.clone();
         let callback_port = flow.callback_port;
+        let device_id = flow.device_id.clone();
+        let machine_id = flow.machine_id.clone();
+
         builder = builder.on_navigation(move |nav_url| {
-            let is_cb = nav_url.scheme() == "http"
-                && nav_url.host_str() == Some("127.0.0.1")
-                && nav_url.port() == Some(callback_port)
-                && nav_url.path() == "/authorize";
-            is_cb
-                || nav_url.as_str() == "about:blank"
-                || is_allowed_oauth_url(nav_url, allowed_hosts)
+            // Trae 授权页在扫码/验证码成功后会做 HTTPS → HTTP 顶层跳转至
+            // http://127.0.0.1:<port>/authorize?userJwt=...&refreshToken=...，
+            // 浏览器会剥离 Referer 且不发 Origin，直接放行会被本机回调服务 403 拦截。
+            // 在 Qwitch 自有的隔离 OAuth 窗口内直接拦截并取消导航，既消除 403 又不放宽
+            // 本机 TCP 监听的 Origin 校验。
+            if is_trae_callback_url(nav_url, callback_port) {
+                if let Ok(cb_url) = reqwest::Url::parse(nav_url.as_str()) {
+                    if trae_callback_has_payload(&cb_url)
+                        && flow_seq_nav.load(Ordering::SeqCst) == flow_id
+                        && !handled_nav.swap(true, Ordering::SeqCst)
+                    {
+                        let app_clone = app_nav.clone();
+                        let db_clone = Arc::clone(&db_nav);
+                        let scheduler_clone = Arc::clone(&scheduler_nav);
+                        let host_clone = Arc::clone(&host_nav);
+                        let adapter_clone = Arc::clone(&adapter_nav);
+                        let flow_seq_clone = Arc::clone(&flow_seq_nav);
+                        let tid = tid_nav.clone();
+                        let lbl = lbl_nav.clone();
+                        let target_id = target_nav.clone();
+                        let win_l = win_label_nav.clone();
+                        let dev_id = device_id.clone();
+                        let mach_id = machine_id.clone();
+
+                        // 始终在异步任务内完成交换与关窗，避免 Windows WebView2 在
+                        // NavigationStarting 同步回调内重入关窗导致崩溃/死锁。
+                        tauri::async_runtime::spawn(async move {
+                            match TraeAdapter::new(true)
+                                .exchange_oauth_callback(&cb_url, &dev_id, &mach_id)
+                                .await
+                            {
+                                Ok(envelope) => {
+                                    persist_oauth_envelope(
+                                        &app_clone,
+                                        &db_clone,
+                                        &host_clone,
+                                        &master_key,
+                                        &adapter_clone,
+                                        &scheduler_clone,
+                                        &flow_seq_clone,
+                                        flow_id,
+                                        &win_l,
+                                        &tid,
+                                        &lbl,
+                                        target_id.as_deref(),
+                                        envelope,
+                                    )
+                                    .await;
+                                }
+                                Err(e) => {
+                                    if flow_seq_clone.load(Ordering::SeqCst) == flow_id {
+                                        let _ = app_clone.emit(
+                                            "qwitch://oauth-error",
+                                            crate::storage::crypto::sanitize_log_message(&format!(
+                                                "{e}"
+                                            )),
+                                        );
+                                        if let Some(win) = app_clone.get_webview_window(&win_l) {
+                                            let _ = win.close();
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
+                return false;
+            }
+            nav_url.as_str() == "about:blank" || is_allowed_oauth_url(nav_url, allowed_hosts)
         });
     } else if let OAuthMode::CodexCallback { flow, .. } = &mode {
         let callback_port = flow.callback_port;
@@ -964,13 +1045,18 @@ pub async fn start_webview_oauth(
 
     match mode {
         OAuthMode::LobsterAiCallback | OAuthMode::CodeArtsCallback { .. } => {}
-        OAuthMode::TraeCallback { flow, listener } => {
+        OAuthMode::TraeCallback {
+            flow,
+            listener,
+            handled,
+        } => {
             tauri::async_runtime::spawn(async move {
                 let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
                 let mut finished = false;
 
                 while tokio::time::Instant::now() < deadline {
-                    if flow_seq.load(Ordering::SeqCst) != flow_id
+                    if handled.load(Ordering::SeqCst)
+                        || flow_seq.load(Ordering::SeqCst) != flow_id
                         || app_handle.get_webview_window(&win_label).is_none()
                     {
                         finished = true;
@@ -1048,10 +1134,7 @@ pub async fn start_webview_oauth(
                         continue;
                     }
 
-                    let has_payload = cb_url.query_pairs().any(|(k, v)| {
-                        !v.trim().is_empty()
-                            && matches!(k.as_ref(), "userJwt" | "refreshToken" | "error")
-                    });
+                    let has_payload = trae_callback_has_payload(&cb_url);
                     if !has_payload {
                         let body = "<!doctype html><meta charset=\"utf-8\"><p>未收到授权凭据，请返回重试。</p>";
                         let resp = format!(
@@ -1071,6 +1154,9 @@ pub async fn start_webview_oauth(
                     let _ = socket.shutdown().await;
 
                     finished = true;
+                    if handled.swap(true, Ordering::SeqCst) {
+                        break;
+                    }
                     match TraeAdapter::new(true)
                         .exchange_oauth_callback(&cb_url, &flow.device_id, &flow.machine_id)
                         .await
@@ -1929,6 +2015,19 @@ pub(crate) fn consume_oauth_nonce(
     Ok(guard.insert(nonce.to_string()))
 }
 
+fn is_trae_callback_url(url: &tauri::Url, expected_port: u16) -> bool {
+    url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1")
+        && url.port() == Some(expected_port)
+        && url.path() == "/authorize"
+}
+
+fn trae_callback_has_payload(url: &reqwest::Url) -> bool {
+    url.query_pairs().any(|(k, v)| {
+        !v.trim().is_empty() && matches!(k.as_ref(), "userJwt" | "refreshToken" | "error")
+    })
+}
+
 fn is_allowed_trae_callback_source(raw_url: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(raw_url.trim()) else {
         return false;
@@ -2334,5 +2433,48 @@ mod tests {
         let hdrs = trae_cors_headers(Some("https://www.trae.cn"));
         assert!(hdrs.contains("Access-Control-Allow-Origin: https://www.trae.cn"));
         assert!(!hdrs.contains("Access-Control-Allow-Origin: *"));
+    }
+
+    #[test]
+    fn trae_callback_url_and_payload_matching() {
+        let ok: tauri::Url = "http://127.0.0.1:43210/authorize?userJwt=jwt123"
+            .parse()
+            .unwrap();
+        assert!(is_trae_callback_url(&ok, 43210));
+        assert!(!is_trae_callback_url(&ok, 43211));
+        assert!(!is_trae_callback_url(
+            &"https://127.0.0.1:43210/authorize?userJwt=jwt123"
+                .parse()
+                .unwrap(),
+            43210
+        ));
+        assert!(!is_trae_callback_url(
+            &"http://localhost:43210/authorize?userJwt=jwt123"
+                .parse()
+                .unwrap(),
+            43210
+        ));
+        assert!(!is_trae_callback_url(
+            &"http://127.0.0.1:43210/other?userJwt=jwt123"
+                .parse()
+                .unwrap(),
+            43210
+        ));
+
+        assert!(trae_callback_has_payload(
+            &reqwest::Url::parse("http://127.0.0.1:43210/authorize?userJwt=abc").unwrap()
+        ));
+        assert!(trae_callback_has_payload(
+            &reqwest::Url::parse("http://127.0.0.1:43210/authorize?refreshToken=rt").unwrap()
+        ));
+        assert!(trae_callback_has_payload(
+            &reqwest::Url::parse("http://127.0.0.1:43210/authorize?error=denied").unwrap()
+        ));
+        assert!(!trae_callback_has_payload(
+            &reqwest::Url::parse("http://127.0.0.1:43210/authorize").unwrap()
+        ));
+        assert!(!trae_callback_has_payload(
+            &reqwest::Url::parse("http://127.0.0.1:43210/authorize?userJwt=%20").unwrap()
+        ));
     }
 }

@@ -587,6 +587,10 @@ pub(super) fn qoder_sse_to_openai(raw: &str, model: &str, tool_names: &[String])
                    "choices":[{"index":0,"delta":{"content":split.text},"finish_reason":Value::Null}]})
         ));
     }
+    let preserve_finish = matches!(
+        finish_reason.as_ref().and_then(Value::as_str),
+        Some("length" | "max_tokens" | "content_filter" | "refusal")
+    );
     if !saw_native && !split.calls.is_empty() {
         for (i, call) in split.calls.iter().enumerate() {
             let call_id = format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]);
@@ -604,7 +608,9 @@ pub(super) fn qoder_sse_to_openai(raw: &str, model: &str, tool_names: &[String])
                            "index": i, "function": { "arguments": call.arguments }}]},"finish_reason":Value::Null}]})
             ));
         }
-        finish_reason = Some(json!("tool_calls"));
+        if !preserve_finish {
+            finish_reason = Some(json!("tool_calls"));
+        }
     }
     // 原生通道给了调用 → 结束原因必须**无条件**标成 tool_calls。
     //
@@ -612,7 +618,7 @@ pub(super) fn qoder_sse_to_openai(raw: &str, model: &str, tool_names: &[String])
     // 旧实现只在「上游完全没报结束原因」时才纠正，于是这类回合以 stop 收尾。
     // 客户端按 OpenAI 语义把 stop 当成「本轮没有工具调用」→ 整条工具调用被丢弃，
     // Agent 卡住不执行（Trae 路径一直是无条件纠正的，这里对齐）。
-    if saw_native {
+    if saw_native && !preserve_finish {
         finish_reason = Some(json!("tool_calls"));
     }
     // 结束帧：带上 finish_reason 与累积到的 usage（Qoder 的 usage 常在 finish 之后的

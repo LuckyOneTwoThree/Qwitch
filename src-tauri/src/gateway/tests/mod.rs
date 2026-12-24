@@ -1403,6 +1403,14 @@ fn sse_error_frames_are_detected_in_all_upstream_shapes() {
     assert!(!msg.contains("sk-abcdefghijklmnopqrst"), "{msg}");
 }
 
+#[test]
+fn raw_json_error_body_is_detected_as_upstream_error_frame() {
+    let body = br#"{"error":{"message":"upstream overloaded","type":"server_error"}}"#;
+    let msg = upstream_error_frame_message(body).expect("raw json error");
+    assert!(msg.contains("upstream overloaded"), "{msg}");
+    assert!(upstream_error_frame_message(br#"{"choices":[]}"#).is_none());
+}
+
 /// drain 命中错误帧必须立刻中止并回传错误，而不是继续按成功收尾。
 #[tokio::test]
 async fn drain_aborts_on_upstream_error_frame() {
@@ -6201,4 +6209,108 @@ fn trae_retry_merges_first_round_usage() {
     let out = String::from_utf8(writer.settle()).unwrap();
     assert!(out.contains("\"prompt_tokens\":30"));
     assert!(out.contains("\"completion_tokens\":5"));
+}
+
+#[test]
+fn truncated_tool_call_turns_keep_length_finish_reason() {
+    let raw = "event: output\ndata: {\"response\":\"\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function_call\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"pwd\\\"}\"}}]}\n\n";
+    let mut writer = crate::gateway::privstream::TraeStreamWriter::new("m", vec!["bash".into()]);
+    writer.on_block(raw);
+    let streamed = String::from_utf8(writer.settle()).unwrap();
+    assert!(
+        streamed.contains("\"finish_reason\":\"length\""),
+        "{streamed}"
+    );
+    assert!(
+        !streamed.contains("\"finish_reason\":\"tool_calls\""),
+        "{streamed}"
+    );
+
+    let raw_with_length = format!(
+        "{}event: done\ndata: {{\"finish_reason\":\"length\"}}\n\n",
+        raw
+    );
+    let buffered =
+        crate::gateway::trae::trae_sse_to_openai(&raw_with_length, "m", "m", &["bash".into()]);
+    assert!(
+        buffered.contains("\"finish_reason\":\"length\""),
+        "{buffered}"
+    );
+    assert!(
+        !buffered.contains("\"finish_reason\":\"tool_calls\""),
+        "{buffered}"
+    );
+}
+
+#[test]
+fn truncated_responses_with_tool_calls_is_incomplete() {
+    let resp = crate::gateway::ir::IrResponse {
+        id: "r1".into(),
+        model: "m".into(),
+        text: String::new(),
+        thinking: None,
+        tool_calls: vec![(
+            "call_1".into(),
+            "bash".into(),
+            "{\"command\":\"pwd\"}".into(),
+        )],
+        finish_reason: "length".into(),
+        usage: crate::gateway::ir::IrUsage::default(),
+    };
+    let out = crate::gateway::ir::to_openai_responses_response(&resp);
+    assert_eq!(out["status"], "incomplete");
+    assert_eq!(out["incomplete_details"]["reason"], "max_output_tokens");
+
+    let parsed = crate::gateway::ir::parse_openai_responses_json(
+        &serde_json::json!({
+            "object": "response",
+            "status": "incomplete",
+            "incomplete_details": { "reason": "max_output_tokens" },
+            "output": [{
+                "type": "function_call",
+                "call_id": "call_1",
+                "name": "bash",
+                "arguments": "{\"command\":\"pwd\"}"
+            }]
+        }),
+        "m",
+    )
+    .expect("responses json");
+    assert_eq!(parsed.finish_reason, "max_tokens");
+
+    let filtered = crate::gateway::ir::parse_openai_responses_json(
+        &serde_json::json!({
+            "object": "response",
+            "status": "incomplete",
+            "incomplete_details": { "reason": "content_filter" },
+            "output": [{
+                "type": "function_call",
+                "call_id": "call_1",
+                "name": "bash",
+                "arguments": "{}"
+            }]
+        }),
+        "m",
+    )
+    .expect("responses json");
+    assert_eq!(filtered.finish_reason, "content_filter");
+}
+
+#[test]
+fn textguard_aligns_native_tool_calls_with_stop_finish_reason() {
+    let mut guard = crate::gateway::textguard::TextCallGuard::new(vec!["bash".into()], "m");
+    let tool_frame = b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"}}]}}]}\n\n";
+    let _ = guard.on_frame(tool_frame);
+    let finish_frame = b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+    let out = String::from_utf8(guard.on_frame(finish_frame)).unwrap();
+    assert!(out.contains("\"finish_reason\":\"tool_calls\""), "{out}");
+    assert!(!out.contains("\"finish_reason\":\"stop\""), "{out}");
+}
+
+#[test]
+fn qoder_truncated_tool_call_keeps_length_finish_reason() {
+    let raw = "data: {\"statusCodeValue\":200,\"body\":\"{\\\"choices\\\":[{\\\"delta\\\":{\\\"tool_calls\\\":[{\\\"index\\\":0,\\\"id\\\":\\\"call_x\\\",\\\"type\\\":\\\"function\\\",\\\"function\\\":{\\\"name\\\":\\\"bash\\\",\\\"arguments\\\":\\\"{}\\\"}}]},\\\"finish_reason\\\":\\\"length\\\"}]}\"}\n\n";
+    let out = qoder_sse_to_openai(raw, "m", &["bash".into()]);
+    assert!(out.contains("\"finish_reason\":\"length\""), "{out}");
+    assert!(!out.contains("\"finish_reason\":\"tool_calls\""), "{out}");
 }

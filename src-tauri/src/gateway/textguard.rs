@@ -156,10 +156,19 @@ impl TextCallGuard {
                 if !split.text.is_empty() {
                     out.extend(self.content_frame(&split.text));
                 }
-                out.extend_from_slice(raw);
+                let raw_aligned = if finish.as_deref() == Some("stop") {
+                    let mut fixed = v.clone();
+                    if let Some(choice) = fixed.pointer_mut("/choices/0") {
+                        choice["finish_reason"] = json!("tool_calls");
+                    }
+                    format!("data: {fixed}\n\n").into_bytes()
+                } else {
+                    raw.to_vec()
+                };
+                out.extend_from_slice(&raw_aligned);
                 return self.passthrough(out, &finish);
             }
-            return self.passthrough(raw.to_vec(), &finish);
+            return self.passthrough_with_aligned_finish(raw.to_vec(), &v, &finish);
         }
 
         let content = delta
@@ -251,7 +260,7 @@ impl TextCallGuard {
         // 只修正 "stop"：它表示「正常说完」，与已下发的工具调用直接冲突。
         // "length"（被 max_tokens 截断）/"content_filter" 是另一类语义，必须原样保留，
         // 否则客户端会误以为本轮完整结束并照常执行调用。
-        if !self.emitted_tool_calls || finish.as_deref() != Some("stop") {
+        if !(self.emitted_tool_calls || self.native_calls) || finish.as_deref() != Some("stop") {
             return raw;
         }
         let mut fixed = v.clone();
@@ -294,7 +303,11 @@ impl TextCallGuard {
             // 但放回时 `finish_reason` 被一并剥掉了。这里必须把收尾帧补回来，否则
             // 客户端整轮收不到任何终结帧，会把这一轮当成「被截断」。
             if emit_finish && self.finish_suppressed {
-                let finish = if self.emitted_tool_calls {
+                let finish = if (self.emitted_tool_calls || self.native_calls)
+                    && !matches!(
+                        self.finish_reason.as_deref(),
+                        Some("length" | "max_tokens" | "content_filter" | "refusal")
+                    ) {
                     "tool_calls".to_string()
                 } else {
                     self.finish_reason
@@ -322,7 +335,12 @@ impl TextCallGuard {
         if emit_finish {
             // 只要这一轮下发过任何结构化调用（含超限放回那批），收尾就必须是
             // `tool_calls`：否则客户端会以 `stop` 判定本轮已正常结束，丢掉工具调用。
-            let finish = if split.calls.is_empty() && !self.emitted_tool_calls {
+            let finish = if (split.calls.is_empty()
+                && !(self.emitted_tool_calls || self.native_calls))
+                || matches!(
+                    self.finish_reason.as_deref(),
+                    Some("length" | "max_tokens" | "content_filter" | "refusal")
+                ) {
                 self.finish_reason
                     .clone()
                     .unwrap_or_else(|| "stop".to_string())

@@ -507,6 +507,11 @@ pub(super) async fn send_trae_stream_buffered(
 
     // 若 HTTP 非 2xx 或首个有效事件是 event:error，则合成一个非 2xx 响应喂给上层的失败分支
     if let Some((code, msg)) = trae_first_error(status.as_u16(), &raw) {
+        let code = if is_trae_4011_refusal(code.as_deref(), &msg) {
+            Some("4011".to_string())
+        } else {
+            code
+        };
         let http_status = match code.as_deref() {
             // 4011：Trae 的「requests have exceeded the rate limit」错误码。
             Some("429") | Some("4290") | Some("4011") => reqwest::StatusCode::TOO_MANY_REQUESTS,
@@ -713,7 +718,7 @@ pub(crate) async fn send_trae_stream(
                 return Ok(v3_resp);
             }
         }
-        let code = if refusal && code.is_none() {
+        let code = if refusal {
             Some("4011".to_string())
         } else {
             code
@@ -737,7 +742,7 @@ pub(crate) async fn send_trae_stream(
                     return Ok(v3_resp);
                 }
             }
-            let code = if refusal && code.is_none() {
+            let code = if refusal {
                 Some("4011".to_string())
             } else {
                 code
@@ -1297,7 +1302,9 @@ pub(super) fn render_trae_turn(turn: TraeTurn, model: &str, tool_names: &[String
                     &no_usage,
                 );
             }
-            finish_reason = "tool_calls".to_string();
+            if !matches!(finish_reason.as_str(), "length" | "content_filter") {
+                finish_reason = "tool_calls".to_string();
+            }
         }
     } else {
         // 原生调用优先：`split.text` 已把正文里的 DSML 剥掉，此时再按文本反解
@@ -1334,7 +1341,9 @@ pub(super) fn render_trae_turn(turn: TraeTurn, model: &str, tool_names: &[String
                 &no_usage,
             );
         }
-        finish_reason = "tool_calls".to_string();
+        if !matches!(finish_reason.as_str(), "length" | "content_filter") {
+            finish_reason = "tool_calls".to_string();
+        }
     }
     // 结束帧
     let mut end = json!({

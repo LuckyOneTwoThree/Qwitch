@@ -1242,8 +1242,8 @@ pub(super) async fn handle_http_connection(
                 }
             }
         }
-        let _permit_guard = conn_permit;
     }
+    let _permit_guard = conn_permit;
 
     if plan.candidates.is_empty() {
         let msg = plan

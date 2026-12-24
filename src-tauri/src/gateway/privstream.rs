@@ -630,10 +630,14 @@ impl TraeStreamWriter {
         }
         if native_present {
             out.extend(self.native_tool_call_frames());
-            finish_reason = "tool_calls".to_string();
+            if !matches!(finish_reason.as_str(), "length" | "content_filter") {
+                finish_reason = "tool_calls".to_string();
+            }
         } else if !calls.is_empty() {
             out.extend(self.text_tool_call_frames(&calls));
-            finish_reason = "tool_calls".to_string();
+            if !matches!(finish_reason.as_str(), "length" | "content_filter") {
+                finish_reason = "tool_calls".to_string();
+            }
         }
         let usage = merge_usage_values(self.carried_usage.take(), self.usage.take());
         out.extend(finish_bytes(&self.chunks, &finish_reason, usage.as_ref()));
@@ -1086,6 +1090,10 @@ impl QoderStreamWriter {
             );
         }
         let mut finish = self.finish_reason.clone();
+        let preserve_finish = matches!(
+            finish.as_ref().and_then(Value::as_str),
+            Some("length" | "max_tokens" | "content_filter" | "refusal")
+        );
         if !native_present && !calls.is_empty() {
             for (i, call) in calls.iter().enumerate() {
                 let call_id = format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]);
@@ -1103,7 +1111,9 @@ impl QoderStreamWriter {
                     None,
                 ));
             }
-            finish = Some(json!("tool_calls"));
+            if !preserve_finish {
+                finish = Some(json!("tool_calls"));
+            }
         }
         // 原生通道给了调用 → 结束原因必须**无条件**标成 tool_calls。
         //
@@ -1111,7 +1121,7 @@ impl QoderStreamWriter {
         // 旧实现只在「上游完全没报结束原因」时才纠正，于是这类回合以 stop 收尾。
         // 客户端按 OpenAI 语义把 stop 当成「本轮没有工具调用」→ 整条工具调用被丢弃，
         // Agent 卡住不执行（Trae 路径一直是无条件纠正的，这里对齐）。
-        if native_present {
+        if native_present && !preserve_finish {
             finish = Some(json!("tool_calls"));
         }
         let finish = finish.unwrap_or_else(|| json!("stop"));

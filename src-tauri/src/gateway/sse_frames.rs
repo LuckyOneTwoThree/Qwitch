@@ -279,5 +279,11 @@ pub(super) fn upstream_error_frame_message(frame: &[u8]) -> Option<String> {
             return Some(msg);
         }
     }
+    let trimmed = text.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            return sse_error_frame_message(&v);
+        }
+    }
     None
 }

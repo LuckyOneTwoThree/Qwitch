@@ -329,7 +329,7 @@ fn map_finish_to_anthropic_stop(finish: &str, has_tools: bool) -> &'static str {
     if matches!(finish, "length" | "max_tokens") {
         return "max_tokens";
     }
-    if finish == "content_filter" {
+    if matches!(finish, "content_filter" | "refusal") {
         return "refusal";
     }
     if has_tools {
@@ -557,11 +557,10 @@ pub fn parse_openai_chat_request(body: &Value) -> Result<IrRequest, String> {
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("tool")
                                 .to_string();
-                            let args_json = tc
-                                .pointer("/function/arguments")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("{}")
-                                .to_string();
+                            let args_json = super::tool_arguments_to_string(
+                                tc.pointer("/function/arguments"),
+                                "{}",
+                            );
                             parts.push(IrPart::ToolCall {
                                 id,
                                 name,
@@ -1885,12 +1884,11 @@ pub fn parse_openai_responses_json(parsed: &Value, model: &str) -> Option<IrResp
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or("completed");
-    let finish_reason = if !tool_calls.is_empty() {
-        "tool_calls".to_string()
-    } else if status == "incomplete" {
+    let finish_reason = if status == "incomplete" {
         // Responses 的 `incomplete` 有多种原因：`max_output_tokens`（截断）与
         // `content_filter`（被审核拦截）语义完全不同。后者若误报为截断，客户端会
         // 反复重发被拦内容。按 `incomplete_details.reason` 区分，未知原因按截断处理。
+        // 截断/审核优先于「有工具调用」：半截调用不能当正常 tool_calls 下发。
         match parsed
             .pointer("/incomplete_details/reason")
             .and_then(Value::as_str)
@@ -1898,6 +1896,8 @@ pub fn parse_openai_responses_json(parsed: &Value, model: &str) -> Option<IrResp
             Some("content_filter") => "content_filter".to_string(),
             _ => "max_tokens".to_string(),
         }
+    } else if !tool_calls.is_empty() {
+        "tool_calls".to_string()
     } else {
         "stop".to_string()
     };
@@ -2003,10 +2003,9 @@ pub fn parse_openai_responses_sse(raw: &str, model: &str) -> Option<IrResponse> 
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    let done_args = ev
-                        .pointer("/item/arguments")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty());
+                    let done_args =
+                        super::tool_arguments_to_string(ev.pointer("/item/arguments"), "");
+                    let done_args = (!done_args.is_empty()).then_some(done_args);
                     let entry = tool_calls_map.entry(idx).or_insert_with(|| {
                         let cid = if call_id.is_empty() {
                             format!("call_{idx}")
@@ -2047,7 +2046,12 @@ pub fn parse_openai_responses_sse(raw: &str, model: &str) -> Option<IrResponse> 
                 .into_values()
                 .filter(|(_, n, _)| !n.is_empty())
                 .collect();
-            if !comp.tool_calls.is_empty() {
+            if !comp.tool_calls.is_empty()
+                && !matches!(
+                    comp.finish_reason.as_str(),
+                    "length" | "max_tokens" | "content_filter" | "refusal"
+                )
+            {
                 comp.finish_reason = "tool_calls".to_string();
             }
         }
@@ -2188,7 +2192,7 @@ pub fn to_openai_chat_response(resp: &IrResponse) -> Value {
     let finish_reason = if matches!(resp.finish_reason.as_str(), "length" | "max_tokens") {
         // 截断优先于「有工具调用」：半截调用不能当正常 tool_calls 下发。
         "length"
-    } else if resp.finish_reason == "content_filter" {
+    } else if matches!(resp.finish_reason.as_str(), "content_filter" | "refusal") {
         "content_filter"
     } else if has_tools {
         "tool_calls"
@@ -2270,9 +2274,9 @@ pub fn to_openai_responses_response(resp: &IrResponse) -> Value {
             "arguments": args
         }));
     }
-    let is_content_filter = resp.finish_reason == "content_filter";
-    let is_incomplete = resp.tool_calls.is_empty()
-        && (matches!(resp.finish_reason.as_str(), "length" | "max_tokens") || is_content_filter);
+    let is_content_filter = matches!(resp.finish_reason.as_str(), "content_filter" | "refusal");
+    let is_incomplete =
+        matches!(resp.finish_reason.as_str(), "length" | "max_tokens") || is_content_filter;
     let mut obj = serde_json::Map::new();
     obj.insert("id".into(), json!(format!("resp_{}", resp.id)));
     obj.insert("object".into(), json!("response"));
@@ -2387,7 +2391,7 @@ pub fn to_openai_chat_sse(resp: &IrResponse) -> String {
     let finish_reason = if matches!(resp.finish_reason.as_str(), "length" | "max_tokens") {
         // 截断优先于「有工具调用」：半截调用不能当正常 tool_calls 下发。
         "length"
-    } else if resp.finish_reason == "content_filter" {
+    } else if matches!(resp.finish_reason.as_str(), "content_filter" | "refusal") {
         "content_filter"
     } else if resp.tool_calls.is_empty() {
         map_stop_to_openai_finish(&resp.finish_reason)

@@ -1081,7 +1081,8 @@ pub(super) async fn responses_finish(
         .map(|(i, (_oi, c, n, a))| (tool_call_id_or_index(c, i), n.clone(), a.clone()))
         .collect();
     let finish_reason = match st.finish_reason.as_deref() {
-        Some("length") | Some("content_filter") => st.finish_reason.clone().unwrap(),
+        Some("length") | Some("max_tokens") => "length".into(),
+        Some("content_filter") | Some("refusal") => "content_filter".into(),
         _ if !valid_tools.is_empty() => "tool_calls".into(),
         _ => st.finish_reason.clone().unwrap_or_else(|| "stop".into()),
     };

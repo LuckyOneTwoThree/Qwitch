@@ -1590,7 +1590,9 @@ impl V3StreamState {
         }
         let finish = if !self.saw_done {
             "length"
-        } else if emitted_calls > 0 && self.finish_reason != Some("length") {
+        } else if emitted_calls > 0
+            && !matches!(self.finish_reason, Some("length") | Some("content_filter"))
+        {
             "tool_calls"
         } else {
             self.finish_reason.unwrap_or("stop")
@@ -1811,7 +1813,7 @@ pub(crate) async fn send_trae_agent_v3_stream(
                 conv_id = rotate_v3_conversation_id(&member.account_id, ir_req.session.as_deref());
                 continue;
             }
-            let code = if rotatable && code.is_none() {
+            let code = if rotatable {
                 Some("4011".to_string())
             } else {
                 code

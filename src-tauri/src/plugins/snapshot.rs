@@ -185,9 +185,17 @@ fn builtin_capabilities() -> &'static HashMap<String, EgressAccountCapabilities>
 
 /// 取某工具声明的账号能力：优先当前注册表快照（含外部插件），
 /// 测试或快照未建立时回退到内置清单。未知工具返回 `None`。
+///
+/// 已停用 / 未加入的插件不暴露能力声明：与 `GlobalRegistryView` 对停用的处理保持一致，
+/// 避免停用插件的账号仍被当作具备切换/令牌能力。
 fn declared_capabilities(tool_id: &str) -> Option<EgressAccountCapabilities> {
     let key = canonical_id(tool_id);
     if let Some(snapshot) = global_registry_snapshot() {
+        // 快照的 `record()` 会做 canonical 归一，先精确查记录，再判断是否停用。
+        let disabled = snapshot.disabled.contains(key) || snapshot.disabled.contains(tool_id);
+        if disabled {
+            return None;
+        }
         if let Some(profile) = snapshot
             .record(key)
             .and_then(|rec| rec.manifest.egress_profile.as_ref())

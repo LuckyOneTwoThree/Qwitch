@@ -514,6 +514,7 @@ pub fn plugin_install_dialog(
     hash_preview: &str,
     entry_command: Option<&str>,
     base_url: Option<&str>,
+    unknown_fields: &[String],
 ) -> (String, String) {
     // 入口命令与 base_url 是这份插件「真正会执行什么 / 会把凭据发到哪里」的直接证据，
     // 确认框必须列出来，否则用户只能凭名字判断来源可信度。
@@ -547,8 +548,16 @@ pub fn plugin_install_dialog(
             } else {
                 ""
             };
+            let unknown_notice = if unknown_fields.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\n⚠️ 注意：清单含未识别字段（将按未知字段忽略，可能是拼写错误）：{}\n",
+                    unknown_fields.join(", ")
+                )
+            };
             let detail = format!(
-                "插件名称：{name}\n插件 ID：{id}\n版本：{version}\n类型：{kind} / {transport}\n{extra}SHA-256 指纹：{hash_preview}…{override_notice}\n\n仅在你确认该插件来源可信时继续安装。"
+                "插件名称：{name}\n插件 ID：{id}\n版本：{version}\n类型：{kind} / {transport}\n{extra}SHA-256 指纹：{hash_preview}…{override_notice}{unknown_notice}\n\n仅在你确认该插件来源可信时继续安装。"
             );
             (title.to_string(), detail)
         }
@@ -563,8 +572,16 @@ pub fn plugin_install_dialog(
             } else {
                 ""
             };
+            let unknown_notice = if unknown_fields.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\n⚠️ 注意：清單含未識別欄位（將按未知欄位忽略，可能是拼寫錯誤）：{}\n",
+                    unknown_fields.join(", ")
+                )
+            };
             let detail = format!(
-                "外掛名稱：{name}\n外掛 ID：{id}\n版本：{version}\n類型：{kind} / {transport}\n{extra}SHA-256 指紋：{hash_preview}…{override_notice}\n\n僅在你確認此外掛來源可信時繼續安裝。"
+                "外掛名稱：{name}\n外掛 ID：{id}\n版本：{version}\n類型：{kind} / {transport}\n{extra}SHA-256 指紋：{hash_preview}…{override_notice}{unknown_notice}\n\n僅在你確認此外掛來源可信時繼續安裝。"
             );
             (title.to_string(), detail)
         }
@@ -579,8 +596,16 @@ pub fn plugin_install_dialog(
             } else {
                 ""
             };
+            let unknown_notice = if unknown_fields.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\nWarning: The manifest contains unrecognized fields (ignored as unknown fields; possibly typos): {}\n",
+                    unknown_fields.join(", ")
+                )
+            };
             let detail = format!(
-                "Plugin: {name}\nID: {id}\nVersion: {version}\nType: {kind} / {transport}\n{extra}SHA-256: {hash_preview}…{override_notice}\n\nContinue only if you trust the source of this plugin."
+                "Plugin: {name}\nID: {id}\nVersion: {version}\nType: {kind} / {transport}\n{extra}SHA-256: {hash_preview}…{override_notice}{unknown_notice}\n\nContinue only if you trust the source of this plugin."
             );
             (title.to_string(), detail)
         }
@@ -741,6 +766,8 @@ pub enum MigrationWarning {
     LegacyPiiRedaction(String),
     /// 启动扫描外部插件时被跳过的目录（每条为「目录名：原因」）
     ExternalPluginsSkipped(Vec<String>),
+    /// 启动扫描外部插件时清单含未识别顶层字段（每条为「插件 ID：字段列表」）
+    ExternalPluginsUnknownFields(Vec<String>),
 }
 
 /// 把结构化告警渲染成弹窗正文（多条之间空行分隔）。
@@ -772,6 +799,11 @@ fn migration_warning_line(locale: ResolvedLocale, warning: &MigrationWarning) ->
             list.len(),
             list.join("\n")
         ),
+        (ResolvedLocale::ZhCn, MigrationWarning::ExternalPluginsUnknownFields(list)) => format!(
+            "有 {} 个外部插件清单含未识别字段（将按未知字段忽略，可能是拼写错误）：\n{}",
+            list.len(),
+            list.join("\n")
+        ),
 
         (ResolvedLocale::ZhTw, MigrationWarning::CredentialSaltUpgrade(e)) => {
             format!("憑證指紋加鹽升級未完成：{e}")
@@ -788,6 +820,11 @@ fn migration_warning_line(locale: ResolvedLocale, warning: &MigrationWarning) ->
         }
         (ResolvedLocale::ZhTw, MigrationWarning::ExternalPluginsSkipped(list)) => format!(
             "有 {} 個外部外掛目錄在啟動時被跳過（可能因 schema 版本不相容或清單校驗失敗）：\n{}",
+            list.len(),
+            list.join("\n")
+        ),
+        (ResolvedLocale::ZhTw, MigrationWarning::ExternalPluginsUnknownFields(list)) => format!(
+            "有 {} 個外部外掛清單含未識別欄位（將按未知欄位忽略，可能是拼寫錯誤）：\n{}",
             list.len(),
             list.join("\n")
         ),
@@ -808,6 +845,11 @@ fn migration_warning_line(locale: ResolvedLocale, warning: &MigrationWarning) ->
         }
         (ResolvedLocale::En, MigrationWarning::ExternalPluginsSkipped(list)) => format!(
             "{} external plugin folder(s) were skipped on startup (possibly due to schema version mismatch or manifest validation failure):\n{}",
+            list.len(),
+            list.join("\n")
+        ),
+        (ResolvedLocale::En, MigrationWarning::ExternalPluginsUnknownFields(list)) => format!(
+            "{} external plugin manifest(s) contain unrecognized fields (ignored as unknown fields; possibly typos):\n{}",
             list.len(),
             list.join("\n")
         ),
@@ -924,10 +966,15 @@ mod tests {
         let warnings = vec![
             MigrationWarning::CredentialSaltUpgrade("disk full".to_string()),
             MigrationWarning::LegacyAadRows(3),
+            MigrationWarning::ExternalPluginsUnknownFields(vec![
+                "demo_plugin: wireProtocol".to_string()
+            ]),
         ];
         let detail = migration_warning_detail(ResolvedLocale::En, &warnings);
         assert!(detail.contains("disk full"));
         assert!(detail.contains("3 account(s)"));
+        assert!(detail.contains("unrecognized fields"));
+        assert!(detail.contains("demo_plugin: wireProtocol"));
         // 英文正文里不允许残留中文安全告警字样
         assert!(!detail.contains("未完成"));
         assert!(!detail.contains("账号"));
@@ -935,10 +982,13 @@ mod tests {
         let zh = migration_warning_detail(ResolvedLocale::ZhCn, &warnings);
         assert!(zh.contains("凭据指纹加盐升级未完成：disk full"));
         assert!(zh.contains("有 3 个账号"));
+        assert!(zh.contains("未识别字段"));
+        assert!(zh.contains("demo_plugin: wireProtocol"));
 
         let tw = migration_warning_detail(ResolvedLocale::ZhTw, &warnings);
         assert!(tw.contains("憑證指紋加鹽升級未完成"));
         assert!(tw.contains("個帳號"));
+        assert!(tw.contains("未識別欄位"));
 
         // 多条之间空行分隔，且顺序保持
         assert!(zh.contains("\n\n"));
@@ -1016,9 +1066,11 @@ mod tests {
                 "abcdef123456",
                 Some("node index.js --serve"),
                 Some("https://api.example.com"),
+                &["wireProtocol".to_string()],
             );
             assert!(!title.is_empty());
             assert!(detail.contains("my_plugin"));
+            assert!(detail.contains("wireProtocol"), "{detail}");
             // 入口命令与上游地址必须出现在确认框里，否则用户无法判断插件真正会做什么
             assert!(detail.contains("node index.js --serve"), "{detail}");
             assert!(detail.contains("https://api.example.com"), "{detail}");

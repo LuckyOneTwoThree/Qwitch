@@ -4,6 +4,7 @@ export const pluginsMessages = {
   "plugins.transport.declarative": "宣告式",
   "plugins.transport.subprocess": "子行程",
   "plugins.installedToast": "已安裝外掛 {name} ({id})",
+  "plugins.installedWithWarningsToast": "已安裝外掛 {name} ({id})，但清單有問題：{warnings}",
   "plugins.toggledToast": "{name} 已{state}",
   "plugins.removedOverrideToast": "已解除安裝外部覆蓋，{name} 已恢復為官方內建版本",
   "plugins.removedToast": "已解除安裝外部外掛 {name}",

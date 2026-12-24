@@ -4,6 +4,7 @@ export const pluginsMessages = {
   "plugins.transport.declarative": "Declarative",
   "plugins.transport.subprocess": "Subprocess",
   "plugins.installedToast": "Installed plugin {name} ({id})",
+  "plugins.installedWithWarningsToast": "Installed plugin {name} ({id}), but the manifest has issues: {warnings}",
   "plugins.toggledToast": "{name} {state}",
   "plugins.removedOverrideToast": "Removed external override; {name} restored to built-in",
   "plugins.removedToast": "Removed external plugin {name}",

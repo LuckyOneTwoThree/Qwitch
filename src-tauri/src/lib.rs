@@ -388,11 +388,12 @@ pub fn run() {
                 }
             }
             // 启动期扫描外部插件目录：被跳过的目录（schema 不兼容 / 清单校验失败）
-            // 必须走告警通道提示用户，而不是只在 stderr 里留下一行。
-            let (scanned_external_plugins, skipped_external_plugins) =
-                plugins::scan_external_plugins_v2_with_skips(&data_dir);
-            if !skipped_external_plugins.is_empty() {
-                let list: Vec<String> = skipped_external_plugins
+            // 与清单含未识别字段的插件都必须走告警通道提示用户，而不是只在 stderr 里留下一行。
+            let external_plugin_scan = plugins::scan_external_plugins_v2_with_skips(&data_dir);
+            let scanned_external_plugins = external_plugin_scan.plugins;
+            if !external_plugin_scan.skipped.is_empty() {
+                let list: Vec<String> = external_plugin_scan
+                    .skipped
                     .iter()
                     .map(|s| format!("{}: {}", s.dir_name, s.reason))
                     .collect();
@@ -401,6 +402,22 @@ pub fn run() {
                     &format!("{} external plugin dir(s) skipped", list.len()),
                 );
                 migration_warnings.push(i18n::MigrationWarning::ExternalPluginsSkipped(list));
+            }
+            if !external_plugin_scan.unknown_fields.is_empty() {
+                let list: Vec<String> = external_plugin_scan
+                    .unknown_fields
+                    .iter()
+                    .map(|w| format!("{}: {}", w.plugin_id, w.fields.join(", ")))
+                    .collect();
+                runtime_log::warn(
+                    "startup",
+                    &format!(
+                        "{} external plugin manifest(s) contain unknown fields",
+                        list.len()
+                    ),
+                );
+                migration_warnings
+                    .push(i18n::MigrationWarning::ExternalPluginsUnknownFields(list));
             }
             // 安全迁移未完成时，先暂存告警文案，等 RunEvent::Ready 事件循环就绪后在主线程弹窗，
             // 避免 macOS 下 NSApplication::isRunning() 尚为 false 时调用 rfd 触发 panic。

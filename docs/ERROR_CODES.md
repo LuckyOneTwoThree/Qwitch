@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 657 个错误码。
+共 659 个错误码。
 
 ## account
 
@@ -647,6 +647,7 @@
 | `plugin_add_failed` | 添加插件失败：{detail} | Failed to add the plugin: {detail} |
 | `plugin_api_provider_managed_elsewhere` | API 供应商由账号配置管理，不能在插件中心启停 | API providers are managed by account settings and cannot be toggled in the plugin center |
 | `plugin_api_provider_page` | API 厂商插件请在「API 厂商」页面管理 | API provider plugins are managed on the API Providers page |
+| `plugin_auth_method_unsupported` | 插件 {detail} 声明了外部插件不支持的登录方式：webview_oauth 仅内置厂商可用，请改用 local_import 或 token_paste | Plugin {detail} declares an auth method unsupported for external plugins: webview_oauth is available to built-in providers only; use local_import or token_paste |
 | `plugin_background_task_failed` | 后台任务执行失败：{detail} | Background task failed: {detail} |
 | `plugin_backup_old_dir_failed` | 备份旧版插件目录失败：{detail} | Failed to back up the old plugin directory: {detail} |
 | `plugin_builtin_cannot_delete` | 默认内置插件不可物理删除，请改用「停用」开关 | Default built-in plugins cannot be deleted; use the disable switch instead |
@@ -732,6 +733,7 @@
 | `plugin_trust_ticket_missing` | 插件 {detail} 缺少信任确认记录，请重新点击启用并在系统弹窗中确认 | Plugin {detail} has no trust confirmation on record; re-enable it and confirm in the system dialog |
 | `plugin_trust_timeout` | 插件 {detail} 的信任确认已超时，请重新点击启用并在系统弹窗中确认 | Trust confirmation for plugin {detail} timed out; re-enable it and confirm in the system dialog |
 | `plugin_trust_write_failed` | 写入插件授权失败：{detail} | Failed to save plugin trust: {detail} |
+| `plugin_unknown_field` | 插件 {detail} 含未识别字段（已按未知字段忽略，可能是拼写错误） | Plugin {detail} contains unrecognized fields (ignored as unknown fields; possibly typos) |
 | `plugin_zip_entry_read_failed` | 读取 ZIP 条目失败：{detail} | Failed to read the ZIP entry: {detail} |
 | `plugin_zip_expand_too_large` | ZIP 解压体积溢出 | The ZIP expands beyond the size limit. |
 | `plugin_zip_invalid` | 无效的 ZIP 压缩包：{detail} | Invalid ZIP archive: {detail} |

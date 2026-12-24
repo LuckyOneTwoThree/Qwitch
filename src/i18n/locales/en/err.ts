@@ -516,6 +516,8 @@ export const errMessages = {
   "err.plugin_id_reserved": "Plugin ID {detail} is reserved for API providers and cannot be installed as an external plugin",
   "err.plugin_entry_unsafe": "The entry command or arguments of plugin {detail} failed the safety check",
   "err.plugin_min_version": "Plugin {detail} requires a newer Qwitch version; upgrade before installing",
+  "err.plugin_auth_method_unsupported": "Plugin {detail} declares an auth method unsupported for external plugins: webview_oauth is available to built-in providers only; use local_import or token_paste",
+  "err.plugin_unknown_field": "Plugin {detail} contains unrecognized fields (ignored as unknown fields; possibly typos)",
   "err.archive_path_control_chars": "The archive path contains control characters",
   "err.archive_path_traversal": "Illegal path traversal detected: {detail}",
   "err.archive_empty_entry": "The archive contains an empty path entry",

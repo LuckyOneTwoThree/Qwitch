@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
 use crate::adapter::external::{adapter_content_hash, is_valid_entry_args, is_valid_entry_command};
+use crate::domain::AuthMethod;
 use crate::plugins::manifest::{is_valid_plugin_id, PluginKind, PluginManifest, PluginTransport};
 
 pub const MAX_PLUGIN_FILES: usize = 500;
@@ -18,6 +19,8 @@ pub struct StagedPlugin {
     pub staging_dir: PathBuf,
     pub content_hash: String,
     pub overrides_builtin: bool,
+    /// 清单顶层未识别字段（只告警不拒绝，安装确认框与前端提示据此展示）。
+    pub unknown_fields: Vec<String>,
 }
 
 pub fn plugins_root_dir(data_dir: &Path) -> PathBuf {
@@ -25,6 +28,16 @@ pub fn plugins_root_dir(data_dir: &Path) -> PathBuf {
 }
 
 pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), String> {
+    validate_plugin_dir_with_warnings(dir).map(|(manifest, hash, _)| (manifest, hash))
+}
+
+/// 与 [`validate_plugin_dir`] 相同，但额外返回清单顶层未识别字段列表。
+///
+/// 未知字段只告警不拒绝（保护前向兼容），调用方据此把告警送进用户可见通道：
+/// 安装确认框、安装结果提示与启动期 `MigrationWarning`。
+pub fn validate_plugin_dir_with_warnings(
+    dir: &Path,
+) -> Result<(PluginManifest, String, Vec<String>), String> {
     let manifest_path = dir.join("manifest.json");
     let meta = std::fs::symlink_metadata(&manifest_path)
         .map_err(|_| "ERR_PLUGIN_MANIFEST_MISSING".to_string())?;
@@ -84,8 +97,18 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
     }
 
     validate_min_qwitch_version(&manifest)?;
-    validate_manifest_semantics(&manifest)?;
-    warn_unknown_manifest_fields(&bytes, &manifest.id);
+    validate_manifest_semantics(&manifest, dir)?;
+    let unknown_fields = unknown_manifest_fields(&bytes);
+    if !unknown_fields.is_empty() {
+        crate::runtime_log::warn(
+            "plugins",
+            &format!(
+                "ERR_PLUGIN_UNKNOWN_FIELD|{}: {}",
+                manifest.id,
+                unknown_fields.join(", ")
+            ),
+        );
+    }
 
     if manifest.transport == PluginTransport::Subprocess {
         let entry = manifest
@@ -113,12 +136,12 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
     }
 
     let hash = adapter_content_hash(dir)?;
-    Ok((manifest, hash))
+    Ok((manifest, hash, unknown_fields))
 }
 
 /// 语义硬校验：与 `validate-manifests.mjs` 的规则对齐，补齐 Rust 运行时入口
 /// 此前放宽（甚至不校验）的几项——它们是内核能否加载插件的硬前置条件。
-fn validate_manifest_semantics(manifest: &PluginManifest) -> Result<(), String> {
+fn validate_manifest_semantics(manifest: &PluginManifest, dir: &Path) -> Result<(), String> {
     if semver::Version::parse(&manifest.version).is_err() {
         return Err(format!(
             "ERR_PLUGIN_MANIFEST_INVALID|{}: version `{}` is not valid semver",
@@ -170,6 +193,61 @@ fn validate_manifest_semantics(manifest: &PluginManifest) -> Result<(), String> 
             ));
         }
     }
+    if let Some(icon) = manifest.brand.icon.as_deref() {
+        validate_brand_icon(dir, &manifest.id, icon)?;
+    }
+    if let Some(profile) = &manifest.egress_profile {
+        if profile.auth_methods.contains(&AuthMethod::WebviewOauth) {
+            return Err(format!(
+                "ERR_PLUGIN_AUTH_METHOD_UNSUPPORTED|{}: webview_oauth",
+                manifest.id
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 外部插件 `brand.icon` 校验：与 `validate-manifests.mjs` 的 `validateBrand` 对齐。
+///
+/// 允许 `data:` / `http(s)://` 内联图标，其余必须是插件目录内的相对路径，
+/// 且文件存在、为普通文件、体积不超过 manifest 上限。
+fn validate_brand_icon(dir: &Path, plugin_id: &str, icon: &str) -> Result<(), String> {
+    if icon.trim().is_empty() {
+        return Err(format!(
+            "ERR_PLUGIN_MANIFEST_INVALID|{plugin_id}: brand.icon must be a non-empty string"
+        ));
+    }
+    if icon.starts_with("data:") || icon.starts_with("http://") || icon.starts_with("https://") {
+        return Ok(());
+    }
+    if icon.starts_with('/') || icon.starts_with('\\') || Path::new(icon).is_absolute() {
+        return Err(format!(
+            "ERR_PLUGIN_MANIFEST_INVALID|{plugin_id}: brand.icon must be a plugin-relative path, not an absolute path (got `{icon}`)"
+        ));
+    }
+    let rel = Path::new(icon);
+    if rel
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(format!(
+            "ERR_PLUGIN_MANIFEST_INVALID|{plugin_id}: brand.icon escapes the plugin directory (got `{icon}`)"
+        ));
+    }
+    let abs = dir.join(rel);
+    let meta = std::fs::symlink_metadata(&abs).map_err(|_| {
+        format!("ERR_PLUGIN_MANIFEST_INVALID|{plugin_id}: brand.icon file not found (got `{icon}`)")
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!(
+            "ERR_PLUGIN_MANIFEST_INVALID|{plugin_id}: brand.icon must be a regular file inside the plugin directory (got `{icon}`)"
+        ));
+    }
+    if meta.len() > MAX_MANIFEST_BYTES {
+        return Err(format!(
+            "ERR_PLUGIN_MANIFEST_INVALID|{plugin_id}: brand.icon exceeds 256KB (got `{icon}`)"
+        ));
+    }
     Ok(())
 }
 
@@ -191,24 +269,20 @@ const KNOWN_MANIFEST_KEYS: &[&str] = &[
 ];
 
 /// 字段拼写错误等未知顶层键：只告警不拒绝（保护前向兼容，旧版 Qwitch 不应拒收带新字段的插件）。
-fn warn_unknown_manifest_fields(bytes: &[u8], plugin_id: &str) {
+fn unknown_manifest_fields(bytes: &[u8]) -> Vec<String> {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
-        return;
+        return Vec::new();
     };
     let Some(obj) = value.as_object() else {
-        return;
+        return Vec::new();
     };
-    let unknown: Vec<&str> = obj
+    let mut unknown: Vec<String> = obj
         .keys()
-        .map(String::as_str)
-        .filter(|k| !KNOWN_MANIFEST_KEYS.contains(k))
+        .filter(|k| !KNOWN_MANIFEST_KEYS.contains(&k.as_str()))
+        .cloned()
         .collect();
-    if !unknown.is_empty() {
-        eprintln!(
-            "[Qwitch] 外部插件 {plugin_id} 含未识别字段（将按未知字段忽略，可能是拼写错误）：{}",
-            unknown.join(", ")
-        );
-    }
+    unknown.sort();
+    unknown
 }
 
 /// 校验插件声明的最低主程序版本（含）：不满足时在解包/落盘前拦截。
@@ -446,7 +520,8 @@ pub fn stage_zip_plugin(
         }
 
         // 防线 5：完整清单与哈希校验
-        let (manifest, content_hash) = validate_plugin_dir(&staging_dir)?;
+        let (manifest, content_hash, unknown_fields) =
+            validate_plugin_dir_with_warnings(&staging_dir)?;
         check_installed_slug_collision(data_dir, &manifest.id)?;
         let overrides_builtin = builtin_ids.contains(&manifest.id);
         Ok(StagedPlugin {
@@ -454,6 +529,7 @@ pub fn stage_zip_plugin(
             staging_dir: staging_dir.clone(),
             content_hash,
             overrides_builtin,
+            unknown_fields,
         })
     })();
 
@@ -484,7 +560,8 @@ pub fn stage_json_plugin(
     let res = (|| -> Result<StagedPlugin, String> {
         std::fs::write(staging_dir.join("manifest.json"), &bytes)
             .map_err(|e| format!("ERR_PLUGIN_STAGING_MANIFEST_WRITE_FAILED|{e}"))?;
-        let (validated, content_hash) = validate_plugin_dir(&staging_dir)?;
+        let (validated, content_hash, unknown_fields) =
+            validate_plugin_dir_with_warnings(&staging_dir)?;
         check_installed_slug_collision(data_dir, &validated.id)?;
         let overrides_builtin = builtin_ids.contains(&validated.id);
         Ok(StagedPlugin {
@@ -492,6 +569,7 @@ pub fn stage_json_plugin(
             staging_dir: staging_dir.clone(),
             content_hash,
             overrides_builtin,
+            unknown_fields,
         })
     })();
 
@@ -555,7 +633,8 @@ pub fn stage_dir_plugin(
         let mut count = 0usize;
         let mut total = 0u64;
         copy_dir_bounded(src_dir, &staging_dir, 0, &mut count, &mut total)?;
-        let (manifest, content_hash) = validate_plugin_dir(&staging_dir)?;
+        let (manifest, content_hash, unknown_fields) =
+            validate_plugin_dir_with_warnings(&staging_dir)?;
         check_installed_slug_collision(data_dir, &manifest.id)?;
         let overrides_builtin = builtin_ids.contains(&manifest.id);
         Ok(StagedPlugin {
@@ -563,6 +642,7 @@ pub fn stage_dir_plugin(
             staging_dir: staging_dir.clone(),
             content_hash,
             overrides_builtin,
+            unknown_fields,
         })
     })();
 
@@ -636,23 +716,35 @@ pub struct SkippedPluginDir {
     pub reason: String,
 }
 
-pub fn scan_external_plugins_v2(data_dir: &Path) -> Vec<(PathBuf, PluginManifest, String)> {
-    scan_external_plugins_v2_with_skips(data_dir).0
+/// 外部插件清单含未识别顶层字段的告警（只告警不拒绝，供启动期告警通道提示用户）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownFieldWarning {
+    pub plugin_id: String,
+    pub fields: Vec<String>,
 }
 
-/// 与 [`scan_external_plugins_v2`] 相同，但额外返回被跳过的目录及原因。
+/// 启动期外部插件扫描结果。
+#[derive(Debug, Clone, Default)]
+pub struct ExternalPluginScan {
+    pub plugins: Vec<(PathBuf, PluginManifest, String)>,
+    pub skipped: Vec<SkippedPluginDir>,
+    pub unknown_fields: Vec<UnknownFieldWarning>,
+}
+
+pub fn scan_external_plugins_v2(data_dir: &Path) -> Vec<(PathBuf, PluginManifest, String)> {
+    scan_external_plugins_v2_with_skips(data_dir).plugins
+}
+
+/// 与 [`scan_external_plugins_v2`] 相同，但额外返回被跳过的目录及原因、
+/// 以及清单含未识别字段的告警。
 ///
-/// 启动期调用方用这些跳过原因走 `MigrationWarning` 告警通道：否则升级 schema 后
-/// 旧插件会被静默跳过，用户只看到插件从列表消失、没有任何提示。
-pub fn scan_external_plugins_v2_with_skips(
-    data_dir: &Path,
-) -> (
-    Vec<(PathBuf, PluginManifest, String)>,
-    Vec<SkippedPluginDir>,
-) {
+/// 启动期调用方用这些结果走 `MigrationWarning` 告警通道：否则升级 schema 后
+/// 旧插件会被静默跳过，用户只看到插件从列表消失、没有任何提示；清单字段拼写
+/// 错误也只会被静默忽略。
+pub fn scan_external_plugins_v2_with_skips(data_dir: &Path) -> ExternalPluginScan {
     let root = plugins_root_dir(data_dir);
     let Ok(entries) = std::fs::read_dir(&root) else {
-        return (Vec::new(), Vec::new());
+        return ExternalPluginScan::default();
     };
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
@@ -670,13 +762,20 @@ pub fn scan_external_plugins_v2_with_skips(
 
     let mut out = Vec::new();
     let mut skipped = Vec::new();
+    let mut unknown_fields = Vec::new();
     for dir in dirs {
         let Some(dir_name) = dir.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        match validate_plugin_dir(&dir) {
-            Ok((manifest, hash)) => {
+        match validate_plugin_dir_with_warnings(&dir) {
+            Ok((manifest, hash, fields)) => {
                 if manifest.id == dir_name {
+                    if !fields.is_empty() {
+                        unknown_fields.push(UnknownFieldWarning {
+                            plugin_id: manifest.id.clone(),
+                            fields,
+                        });
+                    }
                     out.push((dir, manifest, hash));
                 } else {
                     eprintln!(
@@ -701,7 +800,11 @@ pub fn scan_external_plugins_v2_with_skips(
             }
         }
     }
-    (out, skipped)
+    ExternalPluginScan {
+        plugins: out,
+        skipped,
+        unknown_fields,
+    }
 }
 
 #[cfg(test)]
@@ -1017,15 +1120,18 @@ mod tests {
         )
         .unwrap();
 
-        let (scanned, skipped) = scan_external_plugins_v2_with_skips(&root);
-        assert!(scanned.is_empty());
-        assert_eq!(skipped.len(), 1, "skipped={skipped:?}");
-        assert_eq!(skipped[0].dir_name, "bad_plugin");
+        let scan = scan_external_plugins_v2_with_skips(&root);
+        assert!(scan.plugins.is_empty());
+        assert_eq!(scan.skipped.len(), 1, "skipped={:?}", scan.skipped);
+        assert_eq!(scan.skipped[0].dir_name, "bad_plugin");
         assert!(
-            skipped[0].reason.contains("ERR_PLUGIN_SCHEMA_UNSUPPORTED"),
+            scan.skipped[0]
+                .reason
+                .contains("ERR_PLUGIN_SCHEMA_UNSUPPORTED"),
             "unexpected reason: {}",
-            skipped[0].reason
+            scan.skipped[0].reason
         );
+        assert!(scan.unknown_fields.is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1070,9 +1176,98 @@ mod tests {
         let err = validate_plugin_dir(&root).unwrap_err();
         assert!(err.contains("ERR_PLUGIN_MANIFEST_INVALID"), "{err}");
 
-        // 未知顶层字段只告警不拒绝（前向兼容）
-        write(serde_json::json!({ "wireProtocol": ["openai_chat"] }));
+        // 未知顶层字段只告警不拒绝（前向兼容），并通过告警通道返回字段名
+        write(serde_json::json!({ "wireProtocol": ["openai_chat"], "zeta": 1 }));
+        let (_, _, unknown) = validate_plugin_dir_with_warnings(&root).unwrap();
+        assert_eq!(
+            unknown,
+            vec!["wireProtocol".to_string(), "zeta".to_string()]
+        );
+
+        // brand.icon：data: / http(s) 内联图标放行
+        write(serde_json::json!({ "brand": { "icon": "data:image/png;base64,AAAA" } }));
         assert!(validate_plugin_dir(&root).is_ok());
+        write(serde_json::json!({ "brand": { "icon": "https://example.com/icon.png" } }));
+        assert!(validate_plugin_dir(&root).is_ok());
+
+        // brand.icon：绝对路径与越界路径拒绝
+        write(serde_json::json!({ "brand": { "icon": "/icons/agent-codex.png" } }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("ERR_PLUGIN_MANIFEST_INVALID"), "{err}");
+        write(serde_json::json!({ "brand": { "icon": "../escape.png" } }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("ERR_PLUGIN_MANIFEST_INVALID"), "{err}");
+
+        // brand.icon：插件内相对路径必须存在、为普通文件且不超过 256KB
+        write(serde_json::json!({ "brand": { "icon": "assets/icon.png" } }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("ERR_PLUGIN_MANIFEST_INVALID"), "{err}");
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(root.join("assets/icon.png"), b"png").unwrap();
+        assert!(validate_plugin_dir(&root).is_ok());
+        std::fs::write(
+            root.join("assets/huge.png"),
+            vec![0u8; (MAX_MANIFEST_BYTES + 1) as usize],
+        )
+        .unwrap();
+        write(serde_json::json!({ "brand": { "icon": "assets/huge.png" } }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("ERR_PLUGIN_MANIFEST_INVALID"), "{err}");
+
+        // 外部插件不得声明 webview_oauth（仅内置厂商可用）
+        write(serde_json::json!({
+            "kind": "egress",
+            "ingressProfile": null,
+            "egressProfile": {
+                "wireProtocols": ["openai_chat"],
+                "authMethods": ["local_import", "webview_oauth"]
+            }
+        }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("ERR_PLUGIN_AUTH_METHOD_UNSUPPORTED"), "{err}");
+        write(serde_json::json!({
+            "kind": "egress",
+            "ingressProfile": null,
+            "egressProfile": {
+                "wireProtocols": ["openai_chat"],
+                "authMethods": ["local_import", "token_paste"]
+            }
+        }));
+        assert!(validate_plugin_dir(&root).is_ok());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_reports_unknown_manifest_fields() {
+        let root = std::env::temp_dir().join(format!("qwitch_scan_unknown_{}", Uuid::new_v4()));
+        let plugin_dir = plugins_root_dir(&root).join("warn_plugin");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("manifest.json"),
+            serde_json::json!({
+                "schemaVersion": 2,
+                "id": "warn_plugin",
+                "name": "Warn",
+                "version": "0.1.0",
+                "kind": "ingress",
+                "transport": "declarative",
+                "ingressProfile": { "wireProtocols": ["openai_chat"] },
+                "wireProtocol": ["openai_chat"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let scan = scan_external_plugins_v2_with_skips(&root);
+        assert_eq!(scan.plugins.len(), 1);
+        assert!(scan.skipped.is_empty());
+        assert_eq!(scan.unknown_fields.len(), 1);
+        assert_eq!(scan.unknown_fields[0].plugin_id, "warn_plugin");
+        assert_eq!(
+            scan.unknown_fields[0].fields,
+            vec!["wireProtocol".to_string()]
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

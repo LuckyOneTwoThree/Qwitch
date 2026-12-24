@@ -322,7 +322,7 @@ export function PluginCenterCard({
   onPluginsChanged,
 }: {
   isTauriRuntime: boolean;
-  onToast: (msg: string, tone?: "success" | "error" | "info") => void;
+  onToast: (msg: string, tone?: "success" | "error" | "warning" | "info") => void;
   onPluginsChanged?: () => void;
 }) {
   const { t } = useI18n();
@@ -419,7 +419,19 @@ export function PluginCenterCard({
       });
       await loadPlugins();
       onPluginsChanged?.();
-      onToast(t("plugins.installedToast", { name: installed.name, id: installed.id }), "success");
+      const warnings = (installed.warnings ?? []).map((w) => localizeBackendError(w));
+      if (warnings.length > 0) {
+        onToast(
+          t("plugins.installedWithWarningsToast", {
+            name: installed.name,
+            id: installed.id,
+            warnings: warnings.join("; "),
+          }),
+          "warning"
+        );
+      } else {
+        onToast(t("plugins.installedToast", { name: installed.name, id: installed.id }), "success");
+      }
     } catch (e) {
       const msg = localizeBackendError(String(e));
       const cancelled =

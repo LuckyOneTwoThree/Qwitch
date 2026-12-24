@@ -35,6 +35,9 @@ pub(crate) const ALLOWED_PLUGIN_ENV_VARS: &[&str] = &[
     "COMSPEC",
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
+    // Codex CLI / 订阅插件用 `CODEX_HOME` 覆盖凭据根目录（多实例/自定义安装）；
+    // 不放行时插件内 `process.env.CODEX_HOME` 恒为 undefined。
+    "CODEX_HOME",
 ];
 
 use crate::adapter::{

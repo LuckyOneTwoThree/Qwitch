@@ -212,6 +212,7 @@ export const errMessages = {
   "err.plugin_list_failed": "讀取外掛清單失敗：{detail}",
   "err.plugin_not_found": "找不到外掛：{detail}",
   "err.plugin_toggle_failed": "切換外掛狀態失敗：{detail}",
+  "err.plugin_disabled": "外掛已停用，無法執行該操作：{detail}",
   "err.plugin_add_failed": "新增外掛失敗：{detail}",
   "err.plugin_remove_failed": "移除外掛失敗：{detail}",
   "err.plugin_cleanup_failed": "清理外掛資料失敗：{detail}",

@@ -162,6 +162,20 @@ pub(crate) async fn perform_switch_core(
         .get_account_credential(master_key, account_id)
         .map_err(|e| e.to_string())?;
 
+    // 停用是用户对外置插件的唯一 kill-switch：即使它曾获授 client_switch 能力，
+    // 停用后也不能再改写本机客户端会话文件。
+    if !crate::plugins::registry::global_is_plugin_enabled(&summary.tool_id) {
+        let msg = format!("ERR_PLUGIN_DISABLED|{}", summary.tool_id);
+        log_switch_failure(
+            db,
+            app,
+            &summary,
+            UnifiedErrorCode::UnsupportedCapability,
+            &msg,
+        );
+        return Err(msg);
+    }
+
     let adapter = adapters
         .get(&summary.tool_id)
         .ok_or_else(|| format!("ERR_ADAPTER_NOT_REGISTERED|{}", summary.tool_id))?;

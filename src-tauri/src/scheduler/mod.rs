@@ -511,6 +511,13 @@ impl AntiRiskScheduler {
                 continue;
             }
 
+            // 停用的插件不再参与批量领取：停用是用户对外置插件的 kill-switch。
+            if !crate::plugins::registry::global_is_plugin_enabled(&summary.tool_id) {
+                skipped_count += 1;
+                sink.emit_account_updated(&summary.id);
+                continue;
+            }
+
             if !summary.has_api_token {
                 skipped_count += 1;
                 let _ = db.append_action_log_keyed(
@@ -1088,6 +1095,12 @@ impl AntiRiskScheduler {
                 }
             };
 
+            if !crate::plugins::registry::global_is_plugin_enabled(&summary.tool_id) {
+                skipped_count += 1;
+                sink.emit_account_updated(&summary.id);
+                continue;
+            }
+
             if risk_broken_tools.contains_key(&summary.tool_id) {
                 skipped_count += 1;
                 let _ = db.append_action_log_keyed(
@@ -1103,7 +1116,6 @@ impl AntiRiskScheduler {
                 sink.emit_account_updated(&summary.id);
                 continue;
             }
-
             // 若本机在登账号已是目标账号，跳过冷切，直接领取。
             // （必须在跳过判定之前计算：缺快照只拦「需要冷切」的账号，
             //   在登账号无需快照即可领取——旧顺序会把这种账号误跳过）
@@ -1560,6 +1572,12 @@ impl AntiRiskScheduler {
             };
 
             if summary.status != AccountStatus::Active || !summary.has_api_token {
+                skipped_count += 1;
+                continue;
+            }
+
+            // 停用的插件不再参与批量查额。
+            if !crate::plugins::registry::global_is_plugin_enabled(&summary.tool_id) {
                 skipped_count += 1;
                 continue;
             }

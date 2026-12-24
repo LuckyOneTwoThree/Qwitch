@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 651 个错误码。
+共 652 个错误码。
 
 ## account
 
@@ -664,6 +664,7 @@
 | `plugin_dir_too_deep` | 插件目录层级过深（超过 4 层） | The plugin directory is nested too deeply (over 4 levels) |
 | `plugin_dir_too_large` | 插件目录总大小超过 32MB 上限 | The plugin folder exceeds the 32 MB limit |
 | `plugin_direction_unknown` | 未知插件方向：{detail} | Unknown plugin direction: {detail} |
+| `plugin_disabled` | 插件已停用，无法执行该操作：{detail} | Plugin is disabled and cannot perform this action: {detail} |
 | `plugin_egress_transport_unbuildable` | 插件 {detail} 声明为出口插件，但无法构建出口 transport（请检查 egressProfile / declarativeHttp 或 entry） | Plugin {detail} is declared as an egress plugin but its egress transport cannot be built (check egressProfile / declarativeHttp or entry) |
 | `plugin_entry_unsafe` | 插件 {detail} 的入口命令或参数未通过安全校验 | The entry command or arguments of plugin {detail} failed the safety check |
 | `plugin_external_uninstall_directly` | 外部插件请直接卸载 | Uninstall the external plugin directly |

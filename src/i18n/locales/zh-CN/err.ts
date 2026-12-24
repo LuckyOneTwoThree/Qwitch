@@ -212,6 +212,7 @@ export const errMessages = {
   "err.plugin_list_failed": "读取插件列表失败：{detail}",
   "err.plugin_not_found": "找不到插件：{detail}",
   "err.plugin_toggle_failed": "切换插件状态失败：{detail}",
+  "err.plugin_disabled": "插件已停用，无法执行该操作：{detail}",
   "err.plugin_add_failed": "添加插件失败：{detail}",
   "err.plugin_remove_failed": "移除插件失败：{detail}",
   "err.plugin_cleanup_failed": "清理插件数据失败：{detail}",

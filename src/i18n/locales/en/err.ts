@@ -212,6 +212,7 @@ export const errMessages = {
   "err.plugin_list_failed": "Failed to read the plugin list: {detail}",
   "err.plugin_not_found": "Plugin not found: {detail}",
   "err.plugin_toggle_failed": "Failed to toggle the plugin: {detail}",
+  "err.plugin_disabled": "Plugin is disabled and cannot perform this action: {detail}",
   "err.plugin_add_failed": "Failed to add the plugin: {detail}",
   "err.plugin_remove_failed": "Failed to remove the plugin: {detail}",
   "err.plugin_cleanup_failed": "Failed to clean up plugin data: {detail}",

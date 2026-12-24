@@ -22,7 +22,14 @@ import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { Tooltip } from "../../components/ui/Tooltip";
 import { prefersReducedMotion } from "../../components/ui/gsap";
 import { useGSAP, gsap } from "../../components/ui/gsap";
-import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
+import {
+  usePoolActions,
+  usePoolBindings,
+  usePoolCandidates,
+  usePoolPools,
+  usePoolTraces,
+  usePoolWorkspaceStatus,
+} from "../../context/usePoolPrototypeStore";
 import { useOptionalQwitch } from "../../context/QwitchContext";
 import {
   MEMBER_TIER_META,
@@ -366,8 +373,12 @@ export function RoutingTraceView({
   onOpenSimulation: (poolId?: string) => void;
 }) {
   const { t, formatNumber } = useI18n();
-  const { traces, pools, agentBindings, candidates, isWorkspaceReady, refreshWorkspace } =
-    usePoolPrototype();
+  const { traces } = usePoolTraces();
+  const { pools } = usePoolPools();
+  const { candidates } = usePoolCandidates();
+  const { agentBindings } = usePoolBindings();
+  const { isWorkspaceReady } = usePoolWorkspaceStatus();
+  const { refreshWorkspace } = usePoolActions();
   const [subView, setSubView] = useState<"usage" | "traces">("usage");
   const [agentFilter, setAgentFilter] = useState<"all" | TargetAgentId>("all");
   const [toolFilter, setToolFilter] = useState<"all" | string>("all");

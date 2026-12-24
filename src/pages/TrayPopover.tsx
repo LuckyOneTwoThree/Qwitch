@@ -20,7 +20,15 @@ import {
 } from "lucide-react";
 import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { isApiProviderToolId } from "../types/apiProvider";
-import { usePoolPrototype } from "../context/usePoolPrototypeStore";
+import {
+  usePoolActions,
+  usePoolAgentActivity,
+  usePoolBindings,
+  usePoolGateway,
+  usePoolGatewayBusy,
+  usePoolPools,
+  usePoolTraces,
+} from "../context/usePoolPrototypeStore";
 import { isDemoUpdateEnabled } from "../context/useAppUpdate";
 import { useUpdateActions } from "../context/useUpdateActions";
 import { getToolBrandMeta, getVisibleTools } from "../domain/toolRegistry";
@@ -124,23 +132,22 @@ export function TrayPopover({
   }, [isTauriRuntime, switchDialog.account]);
   const [toolFilter, setToolFilter] = useState<"all" | ToolId>("all");
   const [batchRestarting, setBatchRestarting] = useState(false);
+  const { gateway } = usePoolGateway();
+  const { gatewayBusy } = usePoolGatewayBusy();
+  const { pools } = usePoolPools();
+  const { agentBindings: rawAgentBindings } = usePoolBindings();
+  const { traces } = usePoolTraces();
+  const { restartingAgentId, detectingAgents } = usePoolAgentActivity();
   const {
-    gateway,
-    pools,
-    agentBindings: rawAgentBindings,
-    traces,
     toggleGateway,
-    gatewayBusy,
     setAgentDefaultModel,
     unbindAgent,
     repairAgentDrift,
     restartAgentClient,
-    restartingAgentId,
     detectAgentEnvironment,
-    detectingAgents,
     restartRunningDesktopAgents,
     refreshAgentRunning,
-  } = usePoolPrototype();
+  } = usePoolActions();
   const agentBindings = useMemo(() => {
     void pluginCatalog;
     return rawAgentBindings.filter((binding) => {

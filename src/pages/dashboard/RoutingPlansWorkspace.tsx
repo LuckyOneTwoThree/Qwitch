@@ -29,7 +29,11 @@ import {
   DEFAULT_PLAN_ID,
   useCooldownBoundaryMs,
   useCooldownNowMs,
-  usePoolPrototype,
+  usePoolActions,
+  usePoolBindings,
+  usePoolGetters,
+  usePoolModelRefresh,
+  usePoolPools,
 } from "../../context/usePoolPrototypeStore";
 import {
   countPoolEnabledModels,
@@ -443,18 +447,14 @@ export function RoutingPlansWorkspace({
 }: RoutingPlansWorkspaceProps) {
   const { t } = useI18n();
   const nowMs = useCooldownBoundaryMs();
+  const { pools } = usePoolPools();
+  const { agentBindings } = usePoolBindings();
+  const { isRefreshingModels } = usePoolModelRefresh();
   const {
-    pools,
-    agentBindings,
-    isRefreshingModels,
     refreshUpstreamModels,
     ensureUpstreamModels,
     applyToolPresetModels,
     bindAgentToPlan,
-    getPlanBoundAgents,
-    getAgentToolModelOptions,
-    getPlanToolEnabledModelIds,
-    getPlanToolAccounts,
     setPlanToolModels,
     selectAllPlanToolModels,
     selectLowRatePlanToolModels,
@@ -467,7 +467,13 @@ export function RoutingPlansWorkspace({
     setAllPlanToolAccountsEnabled,
     sortPlanToolAccountsByQuota,
     updatePlanToolRoutingOptions,
-  } = usePoolPrototype();
+  } = usePoolActions();
+  const {
+    getPlanBoundAgents,
+    getAgentToolModelOptions,
+    getPlanToolEnabledModelIds,
+    getPlanToolAccounts,
+  } = usePoolGetters();
 
   const activePlan = useMemo(
     () =>

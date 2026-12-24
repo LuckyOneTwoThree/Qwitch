@@ -100,7 +100,14 @@ import { PoolSimulationModal } from "../components/pool/PoolSimulationModal";
 import { CockpitActionBanner } from "../components/cockpit/CockpitActionBanner";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { useViewScene } from "../components/ui/gsap";
-import { usePoolPrototype } from "../context/usePoolPrototypeStore";
+import {
+  usePoolActions,
+  usePoolBindings,
+  usePoolGateway,
+  usePoolGatewayBusy,
+  usePoolTraces,
+  usePoolWorkspaceStatus,
+} from "../context/usePoolPrototypeStore";
 import { useClientStatusPolling } from "./dashboard/useClientStatusPolling";
 import { useKeepAliveViews } from "./dashboard/useKeepAliveViews";
 import type { TargetAgentId, TrayNavigateTarget } from "../types/pool";
@@ -223,17 +230,12 @@ export function Dashboard({
   } = useUpdateActions();
   const hasUpdate = Boolean(updateInfo?.updateAvailable);
 
-  const {
-    gateway,
-    agentBindings,
-    isWorkspaceReady,
-    hasWorkspaceSnapshot,
-    refreshWorkspace,
-    traces,
-    toggleGateway,
-    gatewayBusy,
-    ensureUpstreamModels,
-  } = usePoolPrototype();
+  const { gateway } = usePoolGateway();
+  const { gatewayBusy } = usePoolGatewayBusy();
+  const { agentBindings } = usePoolBindings();
+  const { isWorkspaceReady, hasWorkspaceSnapshot } = usePoolWorkspaceStatus();
+  const { traces } = usePoolTraces();
+  const { refreshWorkspace, toggleGateway, ensureUpstreamModels } = usePoolActions();
   // 订阅插件目录：启停/排序变化后工具列表与引导判定立即重算，而不是等适配器重新拉取。
   const pluginCatalog = usePluginCatalog();
   const hasPluginCatalog = useHasPluginCatalogSnapshot();

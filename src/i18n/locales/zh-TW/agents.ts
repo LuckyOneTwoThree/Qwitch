@@ -168,6 +168,8 @@ export const agentsMessages = {
   "agents.ui.clearAllPlanModels": "清空全部模型",
   "agents.ui.clearToolModels": "清空本工具",
   "agents.ui.collapseRail": "收合 Agent 清單",
+  "agents.ui.cooldownBadge": "冷卻 {sec}s",
+  "agents.ui.cooldownBadgeTooltip": "該帳號剛觸發上游限流或異常，暫避 {sec} 秒（自動切至其他帳號），倒數結束後自動恢復參與調度",
   "agents.ui.cooldownLabel": "冷卻時長",
   "agents.ui.enableAllAccounts": "全部啟用",
   "agents.ui.expandRail": "展開 Agent 清單",

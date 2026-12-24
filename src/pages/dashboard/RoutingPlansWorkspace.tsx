@@ -81,6 +81,7 @@ function isFlagshipModel(opt: ModelLike) {
 }
 
 function AccountCooldownBadge({ cooldownUntilMs }: { cooldownUntilMs?: number | null }) {
+  const { t } = useI18n();
   const nowMs = useCooldownNowMs();
   const remainSec =
     typeof cooldownUntilMs === "number" && cooldownUntilMs > nowMs
@@ -88,9 +89,12 @@ function AccountCooldownBadge({ cooldownUntilMs }: { cooldownUntilMs?: number | 
       : 0;
   if (remainSec <= 0) return null;
   return (
-    <span className="badge badge-danger gap-0.5 font-mono tabular-nums">
+    <span
+      className="badge badge-danger gap-0.5 font-mono tabular-nums"
+      title={t("agents.ui.cooldownBadgeTooltip", { sec: remainSec })}
+    >
       <Flame className="h-2.5 w-2.5" aria-hidden="true" />
-      {remainSec}s
+      {t("agents.ui.cooldownBadge", { sec: remainSec })}
     </span>
   );
 }

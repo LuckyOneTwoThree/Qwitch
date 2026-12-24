@@ -168,6 +168,8 @@ export const agentsMessages = {
   "agents.ui.clearAllPlanModels": "Clear all models",
   "agents.ui.clearToolModels": "Clear tool",
   "agents.ui.collapseRail": "Collapse Agent list",
+  "agents.ui.cooldownBadge": "Cooldown {sec}s",
+  "agents.ui.cooldownBadgeTooltip": "Temporarily cooling down for {sec}s after an upstream rate limit or error (traffic fails over automatically); resumes once countdown ends",
   "agents.ui.cooldownLabel": "Cooldown",
   "agents.ui.enableAllAccounts": "Enable all",
   "agents.ui.expandRail": "Expand Agent list",

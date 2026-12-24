@@ -1850,11 +1850,11 @@ pub(super) async fn handle_http_connection(
                                     tier: Some(cand.tier),
                                     outcome: RoutingAttemptOutcome::Cooldown429,
                                     latency_ms: t_hop.elapsed().as_millis() as u64,
-                                    detail: if is_session_cap {
-                                        format!("ERR_GATEWAY_SESSION_CAP|{cool_sec}s")
-                                    } else {
-                                        format!("ERR_GATEWAY_RATE_LIMITED_429|{cool_sec}s")
-                                    },
+                                    detail: format_rate_limit_trace_detail(
+                                        is_session_cap,
+                                        cool_sec,
+                                        &body_txt,
+                                    ),
                                 });
                                 break;
                             } else if is_risk_challenge_response(code, &body_txt) {
@@ -2458,11 +2458,7 @@ pub(super) async fn handle_http_connection(
                         tier: Some(cand.tier),
                         outcome: RoutingAttemptOutcome::Cooldown429,
                         latency_ms: t_hop.elapsed().as_millis() as u64,
-                        detail: if is_session_cap {
-                            format!("ERR_GATEWAY_SESSION_CAP|{cool_sec}s")
-                        } else {
-                            format!("ERR_GATEWAY_RATE_LIMITED_429|{cool_sec}s")
-                        },
+                        detail: format_rate_limit_trace_detail(is_session_cap, cool_sec, &err_body),
                     });
                 }
                 Ok((code, err_body)) if is_risk_challenge_response(code, &err_body) => {
@@ -2970,6 +2966,28 @@ pub(super) fn stream_from_reader(reader: BufReader<&mut TcpStream>) -> &mut TcpS
     reader.into_inner()
 }
 
+/// 构造 429 / 并发上限轨迹明细：保留标准错误码前缀，并附带脱敏截断后的上游响应摘要，
+/// 便于在路由观测里区分 RPM / TPM / 业务额度限流；`|` 替换为 `/` 避免干扰前端分段本地化。
+fn format_rate_limit_trace_detail(is_session_cap: bool, cool_sec: u64, body_txt: &str) -> String {
+    let base = if is_session_cap {
+        format!("ERR_GATEWAY_SESSION_CAP|{cool_sec}s")
+    } else {
+        format!("ERR_GATEWAY_RATE_LIMITED_429|{cool_sec}s")
+    };
+    let redacted = redact_upstream_body(body_txt, 240);
+    let collapsed = redacted
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('|', "/");
+    let snippet: String = collapsed.chars().take(160).collect();
+    if snippet.is_empty() {
+        base
+    } else {
+        format!("{base} | {snippet}")
+    }
+}
+
 /// 仅当刷新明确返回终态鉴权错误时才应标记账号为 `Expired`；
 /// 网络抖动/超时/5xx 等瞬时错误不得误杀账号状态。
 fn is_terminal_refresh_error(err: &crate::adapter::AdapterError) -> bool {
@@ -2985,9 +3003,29 @@ fn is_terminal_refresh_error(err: &crate::adapter::AdapterError) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_terminal_refresh_error;
+    use super::{format_rate_limit_trace_detail, is_terminal_refresh_error};
     use crate::adapter::AdapterError;
     use crate::domain::UnifiedErrorCode;
+
+    #[test]
+    fn rate_limit_trace_detail_appends_redacted_snippet_and_skips_empty_body() {
+        assert_eq!(
+            format_rate_limit_trace_detail(false, 60, "   \n\t "),
+            "ERR_GATEWAY_RATE_LIMITED_429|60s"
+        );
+        assert_eq!(
+            format_rate_limit_trace_detail(true, 15, ""),
+            "ERR_GATEWAY_SESSION_CAP|15s"
+        );
+        let detail = format_rate_limit_trace_detail(
+            false,
+            60,
+            "{\"code\":429,\"msg\":\"daily quota | exceeded\",\"api_key\":\"sk-1234567890abcdef1234\"}",
+        );
+        assert!(detail.starts_with("ERR_GATEWAY_RATE_LIMITED_429|60s | "));
+        assert!(detail.contains("daily quota / exceeded"));
+        assert!(!detail.contains("sk-1234567890abcdef1234"));
+    }
 
     #[test]
     fn terminal_refresh_error_only_matches_auth_or_invalid_credential() {

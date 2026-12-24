@@ -55,6 +55,16 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
             return Err(format!("ERR_PLUGIN_ID_TOKEN_CONFLICT|{}", manifest.id));
         }
     }
+    // 外部插件 ID 不得等于任何内置 Egress 厂商的历史别名（`trae` / `qoder` 等）。
+    // 精确覆盖内置规范 ID（如 `trae_cn`）仍是受支持的覆盖特性，故这里只拦别名：
+    // 别名会让 `providers::canonical_id` 把外部插件归一成内置 ID，权限读写键与
+    // 调度/账号路径从此错位（用户被永久拒之门外且无从得知原因）。
+    if crate::providers::all()
+        .iter()
+        .any(|p| p.aliases.contains(&manifest.id.as_str()))
+    {
+        return Err(format!("ERR_PLUGIN_ID_ALIAS_CONFLICT|{}", manifest.id));
+    }
     if manifest.schema_version != crate::plugins::MANIFEST_SCHEMA_VERSION {
         return Err(format!(
             "ERR_PLUGIN_SCHEMA_UNSUPPORTED|{} ({})",
@@ -818,6 +828,31 @@ mod tests {
             assert!(
                 err.contains("ERR_PLUGIN_ID_TOKEN_CONFLICT"),
                 "expected ERR_PLUGIN_ID_TOKEN_CONFLICT for {conflicting}, got: {err}"
+            );
+        }
+
+        // 外部插件 ID 不得等于内置 Egress 厂商的历史别名（trae / qoder）：
+        // 别名会被 canonical_id 归一成内置 ID，导致权限读写键错位。
+        for alias in ["trae", "qoder"] {
+            let alias_path = root.join(format!("{alias}.json"));
+            std::fs::write(
+                &alias_path,
+                serde_json::json!({
+                    "schemaVersion": 2,
+                    "id": alias,
+                    "name": "Alias Conflict",
+                    "version": "0.1.0",
+                    "kind": "egress",
+                    "transport": "declarative",
+                    "egressProfile": { "wireProtocols": ["openai_chat"] }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let err = stage_json_plugin(&alias_path, &root, &builtins).unwrap_err();
+            assert!(
+                err.contains("ERR_PLUGIN_ID_ALIAS_CONFLICT"),
+                "expected ERR_PLUGIN_ID_ALIAS_CONFLICT for {alias}, got: {err}"
             );
         }
 

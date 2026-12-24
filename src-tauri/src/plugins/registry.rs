@@ -1114,6 +1114,54 @@ pub fn global_is_plugin_enabled(plugin_id: &str) -> bool {
     true
 }
 
+/// 该工具 ID 的**记录来源**是否为外部插件。
+///
+/// 权限闸门必须按记录来源判定，而不是按 `adapter.manifest().is_builtin`：外部插件
+/// 覆盖内置 ID 且本身是声明式（不自带 adapter）时，启动期会把内置 adapter 补挂到
+/// 这条 External 记录上，此时 adapter 的 `is_builtin` 为 true，按适配器判定会让
+/// 授权/限流/审计三道闸门全部被跳过。
+///
+/// 注册表快照尚未建立（测试 / 启动早期）时返回 `false`（按内置放行），与判定前一致。
+pub fn global_plugin_is_external(plugin_id: &str) -> bool {
+    crate::plugins::snapshot::global_registry_snapshot()
+        .is_some_and(|snapshot| {
+            // 必须用精确键：`record()` 内部会先做 canonical 归一，
+            // 外部插件取名 `trae` 时会误命中内置 `trae_cn` 的记录。
+            snapshot
+                .records
+                .get(plugin_id)
+                .is_some_and(|rec| rec.source == PluginSource::External)
+        })
+}
+
+/// 权限读写用的插件键。
+///
+/// 权限写入（`set_plugin_permissions`）与展示（`apply_plugin_permissions`）都用原始
+/// `plugin_id`；读取若一律走 `canonical_id`，外部插件取名 `trae` / `qoder` 这类
+/// 合法别名时会永远读不到自己的授权。这里优先用精确 ID（且它确实是一条外部插件记录），
+/// 否则回退到规范工具 ID以兼容老库里按规范 ID 存权限的别名账号。
+pub fn permission_lookup_id(tool_id: &str) -> String {
+    if let Some(snapshot) = crate::plugins::snapshot::global_registry_snapshot() {
+        if let Some(rec) = snapshot.records.get(tool_id) {
+            if rec.source == PluginSource::External {
+                return tool_id.to_string();
+            }
+        }
+    }
+    crate::providers::canonical_id(tool_id).to_string()
+}
+
+/// 该工具 ID 的记录来源（用于权限闸门判定）。
+///
+/// 注册表快照未建立时按内置处理，保持与旧的 `adapter.is_builtin` 判定在启动早期一致。
+pub fn plugin_source_for(tool_id: &str) -> PluginSource {
+    if global_plugin_is_external(tool_id) {
+        PluginSource::External
+    } else {
+        PluginSource::Builtin
+    }
+}
+
 /// 内置 Egress Transport 的静态兜底表：`providers::all()` 是唯一来源。
 ///
 /// 高频路径（每请求 `global_egress_transport`）在注册表快照尚未发布时会走到这里，

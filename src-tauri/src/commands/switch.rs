@@ -192,11 +192,13 @@ pub(crate) async fn perform_switch_core(
     }
 
     // 外部插件默认无写权限：冷切前必须已在插件中心显式授权。
+    // 判据是记录来源，不能用 `adapter.manifest().is_builtin`：声明式外部插件覆盖内置
+    // ID 时，启动期补挂的内置 adapter 仍是 is_builtin=true，会把闸门整体跳过。
     if let Err((code, msg)) = crate::plugins::authorize_external_write(
         db,
         Some(&summary.id),
         &summary.tool_id,
-        adapter.manifest().is_builtin,
+        crate::plugins::registry::plugin_source_for(&summary.tool_id),
         crate::plugins::PluginCapability::ClientSwitch,
     ) {
         log_switch_failure(db, app, &summary, code, &msg);

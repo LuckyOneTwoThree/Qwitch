@@ -810,7 +810,7 @@ impl AntiRiskScheduler {
                             db.as_ref(),
                             Some(&summary.id),
                             &summary.tool_id,
-                            adapter.manifest().is_builtin,
+                            crate::plugins::registry::plugin_source_for(&summary.tool_id),
                             crate::plugins::PluginCapability::DailyClaim,
                         ) {
                             Ok(()) => adapter.claim_daily(&cred, Some(&quota)).await,
@@ -1278,7 +1278,7 @@ impl AntiRiskScheduler {
                 db.as_ref(),
                 Some(&summary.id),
                 &summary.tool_id,
-                adapter.manifest().is_builtin,
+                crate::plugins::registry::plugin_source_for(&summary.tool_id),
                 crate::plugins::PluginCapability::DailyClaim,
             ) {
                 Ok(()) => (adapter.claim_daily(&cred, None).await, true),

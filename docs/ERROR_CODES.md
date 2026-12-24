@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 652 个错误码。
+共 653 个错误码。
 
 ## account
 
@@ -678,6 +678,7 @@
 | `plugin_hash_changed` | 暂存插件内容哈希在确认期间发生变更，已中止安装 | The staged plugin's content hash changed during confirmation; installation aborted |
 | `plugin_hash_mismatch` | 外部插件 {detail} 的内容校验哈希与磁盘不一致，可能已被修改，请刷新后重试 | The content hash of external plugin {detail} no longer matches what is on disk; it may have been modified — refresh and try again |
 | `plugin_hybrid_unsupported` | 暂不支持 Hybrid 入口插件 {detail}（当前仅支持 declarative Ingress） | Hybrid ingress plugins are not supported yet: {detail} (only declarative ingress works today) |
+| `plugin_id_alias_conflict` | 插件 ID {detail} 是内置厂商的历史别名，请更换 ID | Plugin ID {detail} is a legacy alias of a built-in provider; choose another ID |
 | `plugin_id_illegal` | 非法插件 ID：{detail} | Illegal plugin ID: {detail} |
 | `plugin_id_invalid` | 非法或保留的外部插件 ID：{detail} | Invalid or reserved external plugin ID: {detail} |
 | `plugin_id_invalid_for_trust` | 非法或保留的外部插件 ID，无法加入信任列表：{detail} | Invalid or reserved external plugin ID; it cannot be added to the trust list: {detail} |

@@ -4,6 +4,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::domain::UnifiedErrorCode;
+use crate::plugins::manifest::PluginSource;
 use crate::storage::QwitchDatabase;
 
 /// 外部插件可申请的写操作能力。
@@ -69,23 +70,27 @@ pub fn check_write_rate(tool_id: &str, capability: PluginCapability) -> Result<(
 
 /// 外部插件写操作统一闸门：授权校验 + 限流 + 审计日志。
 ///
-/// 内置适配器直接放行；外部插件必须先在插件中心显式授权对应能力。
+/// 判据是**记录来源**（`PluginSource::External`），而不是适配器来源：
+/// 外部插件覆盖内置 ID 且为声明式（不自带 adapter）时，启动期会把内置 adapter
+/// 补挂到这条 External 记录上，若按 `adapter.manifest().is_builtin` 判定，
+/// 用户看到的是「外部插件」但授权 / 限流 / 审计三道闸门会被整体跳过。
 pub fn authorize_external_write(
     db: &QwitchDatabase,
     account_id: Option<&str>,
     tool_id: &str,
-    is_builtin: bool,
+    source: PluginSource,
     capability: PluginCapability,
 ) -> Result<(), (UnifiedErrorCode, String)> {
-    if is_builtin {
+    if source == PluginSource::Builtin {
         return Ok(());
     }
 
-    // 账号表可能残留历史别名（trae/qoder），权限按规范工具 ID 查询，
-    // 否则老库账号会永远查不到已授权的插件能力。
-    let granted = db
-        .plugin_permissions(crate::providers::canonical_id(tool_id))
-        .unwrap_or_default();
+    // 权限写入/展示都用原始 plugin_id，读取也必须优先用精确 ID：
+    // 厂商别名 `trae` / `qoder` 是合法的外部插件名，`canonical_id("trae")` 会归一成
+    // `trae_cn`，导致外部插件 `trae` 的授权永远读不到。仅当精确 ID 不是一条外部
+    // 插件记录时，才回退到规范工具 ID（兼容老库里按规范 ID 存下的别名账号权限）。
+    let key = crate::plugins::registry::permission_lookup_id(tool_id);
+    let granted = db.plugin_permissions(&key).unwrap_or_default();
     if !granted.contains(&capability) {
         let message = format!(
             "外部插件 {tool_id} 未获授权执行{}，请在插件中心授权后重试",
@@ -170,8 +175,13 @@ mod tests {
         })
         .unwrap();
 
-        let denied =
-            authorize_external_write(&db, None, "acct_sub", false, PluginCapability::DailyClaim);
+        let denied = authorize_external_write(
+            &db,
+            None,
+            "acct_sub",
+            PluginSource::External,
+            PluginCapability::DailyClaim,
+        );
         assert!(denied.is_err());
         let logs = db
             .list_action_logs(crate::domain::LogScope::All, 10, 0, None)
@@ -186,15 +196,19 @@ mod tests {
             &db,
             None,
             "acct_sub",
-            false,
+            PluginSource::External,
             PluginCapability::DailyClaim
         )
         .is_ok());
         // 内置适配器不需要授权。
-        assert!(
-            authorize_external_write(&db, None, "trae_cn", true, PluginCapability::DailyClaim)
-                .is_ok()
-        );
+        assert!(authorize_external_write(
+            &db,
+            None,
+            "trae_cn",
+            PluginSource::Builtin,
+            PluginCapability::DailyClaim
+        )
+        .is_ok());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

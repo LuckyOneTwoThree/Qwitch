@@ -33,6 +33,7 @@ import {
 } from "../components/ledger/ledgerModel";
 import { useI18n, type LocalePreference } from "../i18n";
 import { accountDisplayLabel } from "../domain/accountLabel";
+import { formatLogMessage } from "../domain/logText";
 import { BatchClaimBanner } from "../components/BatchClaimBanner";
 import { ColdSwitchModal } from "../components/ColdSwitchModal";
 import { OnboardingWizard } from "../components/onboarding/OnboardingWizard";
@@ -825,12 +826,14 @@ export function Dashboard({
       if (logResultFilter !== "all" && log.resultStatus !== logResultFilter) return false;
       if (!q) return true;
       const toolName = getToolBrandMeta(log.toolId, adapters).name;
-      return [log.messageSanitized, toolName, log.toolId, log.errorCode ?? ""]
+      // 同时匹配写入时的中文原文与当前语种的渲染文本，避免英文界面搜不到日志。
+      const rendered = formatLogMessage(log, resolvedLocale);
+      return [log.messageSanitized, rendered, toolName, log.toolId, log.errorCode ?? ""]
         .join(" ")
         .toLowerCase()
         .includes(q);
     });
-  }, [nav, logs, logToolFilter, logActionFilter, logResultFilter, deferredLogSearch, adapters]);
+  }, [nav, logs, logToolFilter, logActionFilter, logResultFilter, deferredLogSearch, adapters, resolvedLocale]);
 
   useEffect(() => {
     if (nav !== "logs") return;

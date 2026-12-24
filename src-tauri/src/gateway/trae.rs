@@ -899,8 +899,13 @@ impl TraeTurn {
         self.native = next.native;
         self.finish_reason = next.finish_reason;
         self.terminated = next.terminated;
-        if next.usage.is_some() {
-            self.usage = next.usage;
+        if let Some(next_usage) = next.usage {
+            // 追问是独立的上游计费请求：两轮的用量要相加，而不是用第二轮覆盖第一轮，
+            // 否则轨迹里的 token 账面少计了第一轮。
+            self.usage = Some(match self.usage.take() {
+                Some(prev) => merge_trae_usage(&prev, &next_usage),
+                None => next_usage,
+            });
         }
     }
 }
@@ -1319,6 +1324,24 @@ pub(super) fn merge_trae_arguments(accumulated: &mut String, next: &str) {
     merge_tool_arguments(accumulated, next);
 }
 
+/// 把两轮 Trae 用量相加（追问是独立计费请求）。
+///
+/// 只累加约定字段：`prompt_tokens` / `completion_tokens` / `total_tokens`，
+/// 以及出现过的缓存分项（`cache_read_input_tokens` / `cache_creation_input_tokens`）；
+/// 其余字段以新一轮为准（数值累加，非数值保留 `next`）。
+fn merge_trae_usage(prev: &Value, next: &Value) -> Value {
+    let mut merged = next.clone();
+    if let (Some(p), Some(n)) = (prev.as_object(), merged.as_object_mut()) {
+        for (key, value) in p {
+            if let Some(nv) = value.as_u64() {
+                let summed = nv.saturating_add(n.get(key).and_then(Value::as_u64).unwrap_or(0));
+                n.insert(key.clone(), json!(summed));
+            }
+        }
+    }
+    merged
+}
+
 pub(super) fn tokens_of_trae(u: &Value) -> Option<Value> {
     // Trae 不同模型/版本给的是 prompt/completion，也可能是 input/output
     let num_opt = |keys: &[&str]| -> Option<u64> {
@@ -1398,6 +1421,29 @@ pub(super) fn tokens_of_trae(u: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absorb_sums_usage_across_empty_turn_retry() {
+        let mut first = TraeTurn {
+            usage: tokens_of_trae(&json!({
+                "prompt_tokens": 100,
+                "completion_tokens": 5
+            })),
+            ..Default::default()
+        };
+        let second = TraeTurn {
+            usage: tokens_of_trae(&json!({
+                "prompt_tokens": 120,
+                "completion_tokens": 8
+            })),
+            ..Default::default()
+        };
+        first.absorb(second);
+        let u = first.usage.expect("merged usage");
+        assert_eq!(u["prompt_tokens"], 220);
+        assert_eq!(u["completion_tokens"], 13);
+        assert_eq!(u["total_tokens"], 233);
+    }
 
     #[test]
     fn tokens_of_trae_preserves_cache_presence_and_aliases() {

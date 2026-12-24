@@ -136,6 +136,48 @@ export const MOCK_ADAPTERS: AdapterManifest[] = import.meta.env.DEV
       supportsMultiInstance: false,
     },
   },
+  {
+    id: "codex_sub",
+    name: "Codex Subscription",
+    version: "0.1.0",
+    isBuiltin: true,
+    capabilities: {
+      authMethods: ["local_import", "token_paste"],
+      supportsQuotaQuery: true,
+      supportsDailyClaim: false,
+      supportsClientSwitch: true,
+      claimRequiresClientSwitch: false,
+      supportsMultiInstance: false,
+    },
+  },
+  {
+    id: "github_copilot",
+    name: "GitHub Copilot",
+    version: "0.1.0",
+    isBuiltin: true,
+    capabilities: {
+      authMethods: ["local_import", "token_paste"],
+      supportsQuotaQuery: true,
+      supportsDailyClaim: false,
+      supportsClientSwitch: false,
+      claimRequiresClientSwitch: false,
+      supportsMultiInstance: false,
+    },
+  },
+  {
+    id: "claude_sub",
+    name: "Claude Pro / Max",
+    version: "0.1.0",
+    isBuiltin: true,
+    capabilities: {
+      authMethods: ["local_import", "token_paste"],
+      supportsQuotaQuery: true,
+      supportsDailyClaim: false,
+      supportsClientSwitch: true,
+      claimRequiresClientSwitch: false,
+      supportsMultiInstance: false,
+    },
+  },
 ]
   : [];
 

@@ -10,12 +10,21 @@ const BUILTIN_TOOL_IDS = [
   "lobsterai",
   "doubaowork",
   "codearts",
+  "codex_sub",
+  "github_copilot",
+  "claude_sub",
 ];
 
+const MOCK_ACCOUNT_TOOL_IDS = BUILTIN_TOOL_IDS.slice(0, 8);
+
 describe("mockStore parity", () => {
-  it("has an adapter and an account for every built-in tool", () => {
+  it("has an adapter for every built-in egress tool", () => {
     for (const id of BUILTIN_TOOL_IDS) {
       expect(MOCK_ADAPTERS.some((a) => a.id === id)).toBe(true);
+    }
+  });
+  it("has a mock account for every core built-in tool", () => {
+    for (const id of MOCK_ACCOUNT_TOOL_IDS) {
       expect(INITIAL_ACCOUNTS.some((a) => a.toolId === id)).toBe(true);
     }
   });

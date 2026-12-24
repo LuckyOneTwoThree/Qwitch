@@ -747,7 +747,11 @@ export function CapsuleWindow({
 
   // 抽屉真正可见时自动把当前聚焦 Agent（及其方案）同步给后端，避免隐藏预热窗改写状态或读到旧模型。
   useEffect(() => {
-    if (!isDrawerVisible || !isTauri || !focusedAgent || !snapshot) return;
+    if (!isDrawerVisible) {
+      lastSyncedContextRef.current = null;
+      return;
+    }
+    if (!isTauri || !focusedAgent || !snapshot) return;
     const targetPoolId = focusedAgent.activePoolId ?? null;
     const syncKey = `${targetPoolId ?? ""}::${focusedAgent.agentId}`;
     const alreadySynced =
@@ -951,17 +955,21 @@ export function CapsuleWindow({
   const hasInFlight = (snapshot?.inFlightRequests.length ?? 0) > 0;
   const pausedCount = snapshot?.pausedAgents.length ?? 0;
   const bottleneck = snapshot?.bottleneck ?? null;
-  const resetShort = formatShortTime(bottleneck?.resetAt);
-  const fetchedShort = formatShortTime(bottleneck?.fetchedAt);
 
-  // 当前聚焦 Agent 的主卡信息（优先与该 Agent 绑定的方案瓶颈/实测出口对齐）
+  // 当前聚焦 Agent 的主卡信息（优先与该 Agent 绑定的方案瓶颈/实测出口对齐；
+  // 若聚焦 Agent 当前无有效方案，禁止回退展示无关方案的全局出口）
   const activePoolId = focusedAgent
     ? (focusedAgent.activePoolId ?? null)
     : (snapshot?.selectedPoolId ?? null);
   const bottleneckMatchesFocus =
-    bottleneck !== null && (!activePoolId || bottleneck.poolId === activePoolId);
+    bottleneck !== null &&
+    (focusedAgent
+      ? activePoolId !== null && bottleneck.poolId === activePoolId
+      : !activePoolId || bottleneck.poolId === activePoolId);
   const heroBottleneck =
     focusedAgent?.bottleneck ?? (bottleneckMatchesFocus ? bottleneck : null);
+  const resetShort = formatShortTime(heroBottleneck?.resetAt);
+  const fetchedShort = formatShortTime(heroBottleneck?.fetchedAt);
 
   useEffect(() => {
     bodyScrollRef.current?.scrollTo?.({ top: 0 });
@@ -1468,7 +1476,10 @@ export function CapsuleWindow({
                 <button
                   type="button"
                   aria-pressed={effectiveFocus === "all"}
-                  onClick={() => setExplicitFocus("all")}
+                  onClick={() => {
+                    lastSyncedContextRef.current = null;
+                    setExplicitFocus("all");
+                  }}
                   className={`chip chip-outline shrink-0 px-2.5 py-1 text-[11px] transition-transform duration-100 active:scale-[0.97] ${
                     effectiveFocus === "all" ? "chip-active" : ""
                   }`}

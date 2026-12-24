@@ -920,4 +920,123 @@ describe("CapsuleWindow", () => {
       "false"
     );
   });
+
+  it("does not fall back to global bottleneck when focused agent has no active pool", () => {
+    const base = singleAgentSnapshot();
+    const snap: CockpitSnapshot = {
+      ...base,
+      connectedAgents: [
+        {
+          ...base.connectedAgents![0],
+          activePoolId: null,
+          activePoolName: null,
+          activeAccountId: null,
+          activeAccountLabel: null,
+          bottleneck: null,
+          status: "idle",
+          inFlightCount: 0,
+          clientRunning: true,
+        },
+      ],
+      bottleneck: {
+        ...base.bottleneck!,
+        poolId: "pool-other",
+        poolName: "Other Plan",
+        accountId: "acc-other",
+        accountLabel: "Other-Plan-Account",
+      },
+    };
+    render(<CapsuleWindow initialSnapshot={snap} initialMode="expanded" previewMode />);
+
+    expect(screen.queryByText("Other-Plan-Account")).toBeNull();
+  });
+
+  it("renders reset and fetched timestamps from focused agent bottleneck instead of global bottleneck", () => {
+    const base = singleAgentSnapshot();
+    const globalReset = "2026-12-22T01:11:00Z";
+    const globalFetched = "2026-12-21T02:22:00Z";
+    const agentReset = "2026-12-22T09:44:00Z";
+    const agentFetched = "2026-12-21T08:33:00Z";
+    const fmt = (iso: string) =>
+      new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+    const snap: CockpitSnapshot = {
+      ...base,
+      bottleneck: {
+        ...base.bottleneck!,
+        poolId: "pool-other",
+        accountId: "acc-global",
+        accountLabel: "Global-Acc",
+        resetAt: globalReset,
+        fetchedAt: globalFetched,
+      },
+      connectedAgents: [
+        {
+          ...base.connectedAgents![0],
+          bottleneck: {
+            ...base.bottleneck!,
+            poolId: "pool-1",
+            accountId: "acc-agent",
+            accountLabel: "Agent-Acc",
+            resetAt: agentReset,
+            fetchedAt: agentFetched,
+          },
+        },
+      ],
+    };
+    render(<CapsuleWindow initialSnapshot={snap} initialMode="expanded" previewMode />);
+
+    expect(screen.getByText("Agent-Acc")).toBeTruthy();
+    expect(screen.getByText(new RegExp(fmt(agentReset)))).toBeTruthy();
+    expect(screen.getByText(new RegExp(fmt(agentFetched)))).toBeTruthy();
+    expect(screen.queryByText(new RegExp(fmt(globalReset)))).toBeNull();
+    expect(screen.queryByText(new RegExp(fmt(globalFetched)))).toBeNull();
+  });
+
+  it("re-triggers cockpitSelectPlan after switching to All and back to an agent", async () => {
+    const base = multiAgentSnapshot();
+    const snap: CockpitSnapshot = {
+      ...base,
+      connectedAgents: [
+        {
+          ...base.connectedAgents![0],
+          status: "idle",
+          inFlightCount: 0,
+          clientRunning: true,
+        },
+        {
+          ...base.connectedAgents![1],
+          status: "idle",
+          inFlightCount: 0,
+          clientRunning: true,
+        },
+      ],
+    };
+    apiMocks.cockpitSelectPlan.mockImplementation(async (poolId: string | null, agentId?: string) => ({
+      ...snap,
+      selectedPoolId: poolId,
+      selectedAgentId: agentId ?? null,
+    }));
+    apiMocks.cockpitSelectPlan.mockClear();
+
+    render(<CapsuleWindow initialSnapshot={snap} initialMode="expanded" previewMode />);
+
+    const claudeChip = () =>
+      screen
+        .getAllByRole("button", { name: /Claude Code/ })
+        .find((el) => el.hasAttribute("aria-pressed"))!;
+
+    fireEvent.click(claudeChip());
+    await waitFor(() => {
+      expect(apiMocks.cockpitSelectPlan).toHaveBeenCalledTimes(1);
+      expect(apiMocks.cockpitSelectPlan).toHaveBeenLastCalledWith("pool-1", "claude_code");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "全部 (2)" }));
+    fireEvent.click(claudeChip());
+    await waitFor(() => {
+      expect(apiMocks.cockpitSelectPlan).toHaveBeenCalledTimes(2);
+      expect(apiMocks.cockpitSelectPlan).toHaveBeenLastCalledWith("pool-1", "claude_code");
+    });
+  });
 });

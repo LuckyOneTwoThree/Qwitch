@@ -78,8 +78,17 @@ export function useApiProviderStore({
       setHasApiProviderSnapshot(true);
     } catch (err) {
       console.warn("[Qwitch] list_api_providers_cmd failed:", err);
+      // 读取失败不能只留一行 console.warn：否则 API 资产页会显示成「没有 API 厂商」的空态，
+      // 把故障伪装成正常状态。提示用户并保留快照未就绪标记。
+      setHasApiProviderSnapshot(false);
+      if (seq === requestSeqRef.current) {
+        showToast(
+          t("toast.apiProviderLoadFailed", { err: localizeBackendError(String(err)) }),
+          "error"
+        );
+      }
     }
-  }, [isTauriRuntime]);
+  }, [isTauriRuntime, showToast]);
 
   useEffect(() => {
     void isTrayWindow;

@@ -1929,10 +1929,12 @@ export function useAccountStore({
       const snapshot = await invoke<{ claimStatus: string }>("refresh_account_quota", {
         accountId,
       });
-      await syncFromBackend();
+      // 只做定向的账号摘要增量刷新（1 次 IPC）：轮询每 5 秒一次，全量 syncFromBackend
+      // 会拉 adapter/log/stats/settings 五路数据并整表重建，造成账号列表明显抖动。
+      await refreshAccountSummaries([accountId]);
       return snapshot.claimStatus;
     },
-    [isTauriRuntime, syncFromBackend]
+    [isTauriRuntime, refreshAccountSummaries]
   );
 
   return {

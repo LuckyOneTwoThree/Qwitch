@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -58,7 +58,11 @@ import { useViewScene } from "../../components/ui/gsap";
 import { GatewayPortModal } from "../../components/gateway/GatewayPortModal";
 import { ConfigDiffModal, type DiffActionKind } from "../../components/pool/ConfigDiffModal";
 import { buildToolRailIds } from "./agentToolRail";
-import { RoutingPlansWorkspace } from "./RoutingPlansWorkspace";
+// 1800 行的调度方案工作区拆成独立 chunk：静态 import 会把整块打进 Agent 接入的 chunk，
+// 违背「重界面独立 chunk」的既定方向。
+const RoutingPlansWorkspace = lazy(async () => ({
+  default: (await import("./RoutingPlansWorkspace")).RoutingPlansWorkspace,
+}));
 import { useI18n } from "../../i18n";
 
 const AGENT_RAIL_COLLAPSED_KEY = "qwitch.agents.railCollapsed";
@@ -1590,24 +1594,26 @@ Custom Model ID: ${effectiveCustomWire}`;
           )}
         </div>
       ) : (
-        /* Workspace 2: 调度方案 */
-        <RoutingPlansWorkspace
-          selectedPlanId={selectedPlanId}
-          onSelectPlanId={setSelectedPlanId}
-          activeTab={planTab}
-          onChangeTab={setPlanTab}
-          visibleToolIds={visibleToolIds}
-          libraryLoading={libraryLoading}
-          onOpenCreatePlan={(sourcePoolId) =>
-            openCreatePlanModal(sourcePoolId, { bindAfterCreate: false })
-          }
-          onOpenRenamePlan={(pool) =>
-            setPlanRenameModal({ poolId: pool.id, name: pool.name })
-          }
-          onOpenDeletePlan={(pool) => setPlanDeleteModal(pool)}
-          onJumpToAgent={jumpToAgentDetail}
-          onNavigate={onNavigate}
-        />
+        /* Workspace 2: 调度方案（独立 chunk，按需加载） */
+        <Suspense fallback={null}>
+          <RoutingPlansWorkspace
+            selectedPlanId={selectedPlanId}
+            onSelectPlanId={setSelectedPlanId}
+            activeTab={planTab}
+            onChangeTab={setPlanTab}
+            visibleToolIds={visibleToolIds}
+            libraryLoading={libraryLoading}
+            onOpenCreatePlan={(sourcePoolId) =>
+              openCreatePlanModal(sourcePoolId, { bindAfterCreate: false })
+            }
+            onOpenRenamePlan={(pool) =>
+              setPlanRenameModal({ poolId: pool.id, name: pool.name })
+            }
+            onOpenDeletePlan={(pool) => setPlanDeleteModal(pool)}
+            onJumpToAgent={jumpToAgentDetail}
+            onNavigate={onNavigate}
+          />
+        </Suspense>
       )}
 
       {/* Shared Modals */}

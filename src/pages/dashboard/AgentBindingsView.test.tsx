@@ -88,7 +88,7 @@ describe("AgentBindingsView (Dual-Workspace: Agent 接入 | 调度方案)", () =
     const editPlanBtn = screen.getByRole("button", { name: /编辑此方案/ });
     fireEvent.click(editPlanBtn);
 
-    expect(screen.getByTestId("routing-plans-workspace")).toBeTruthy();
+    expect(await screen.findByTestId("routing-plans-workspace")).toBeTruthy();
     expect(screen.getByTestId("plan-editor-panel")).toBeTruthy();
     expect(screen.getByTestId("plan-models-panel")).toBeTruthy();
 
@@ -128,7 +128,7 @@ describe("AgentBindingsView (Dual-Workspace: Agent 接入 | 调度方案)", () =
 
     // Switch to 调度方案 workspace
     fireEvent.click(screen.getByRole("radio", { name: /调度方案/ }));
-    expect(screen.getByTestId("routing-plans-workspace")).toBeTruthy();
+    expect(await screen.findByTestId("routing-plans-workspace")).toBeTruthy();
 
     // Ensure at least one model is selected so 清空全部模型 is enabled
     const clearAllModelsBtn = screen.getByTestId("plan-clear-all-models-btn") as HTMLButtonElement;

@@ -31,6 +31,7 @@ export const toastMessages = {
   "toast.apiProviderSaved": "已儲存 API 廠商「{name}」",
   "toast.apiProviderSaveFailed": "儲存 API 廠商失敗：{err}",
   "toast.apiProviderLoadFailed": "讀取 API 廠商失敗：{err}",
+  "toast.agentRunningCheckFailed": "偵測 Agent 執行狀態失敗：{err}",
   "toast.apiProviderDeleted": "已刪除 API 廠商",
   "toast.apiProviderDeletedWithKeys": "已刪除 API 廠商及關聯 Key",
   "toast.apiDeleteFailed": "刪除失敗：{err}",

@@ -31,6 +31,7 @@ export const toastMessages = {
   "toast.apiProviderSaved": "Saved API provider '{name}'",
   "toast.apiProviderSaveFailed": "Failed to save API provider: {err}",
   "toast.apiProviderLoadFailed": "Failed to load API providers: {err}",
+  "toast.agentRunningCheckFailed": "Failed to check Agent running status: {err}",
   "toast.apiProviderDeleted": "Deleted API provider",
   "toast.apiProviderDeletedWithKeys": "Deleted API provider and linked keys",
   "toast.apiDeleteFailed": "Delete failed: {err}",

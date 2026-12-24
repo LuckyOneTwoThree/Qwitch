@@ -2158,11 +2158,19 @@ export function PoolPrototypeProvider({
           // 状态没变化时必须返回原引用，否则整页会跟着重渲染
           return changed ? next : prev;
         });
-      } catch {
-        /* ignore */
+      } catch (err) {
+        // 运行态徽标是「要不要重启客户端」的判断依据，检测失败不能静默：
+        // 至少留日志并提示用户，避免徽标永久停在旧值。
+        console.warn("[Qwitch] detect_agent_running_cmd failed:", err);
+        notify(
+          t("toast.agentRunningCheckFailed", {
+            err: localizeBackendError(err instanceof Error ? err.message : String(err)),
+          }),
+          "error"
+        );
       }
     })();
-  }, [isTauriRuntime]);
+  }, [isTauriRuntime, notify]);
 
   const runPoolSimulation = useCallback(
     async (input: RunPoolSimulationInput): Promise<RunPoolSimulationResult> => {

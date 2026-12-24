@@ -67,7 +67,7 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
     }
     if manifest.schema_version != crate::plugins::MANIFEST_SCHEMA_VERSION {
         return Err(format!(
-            "ERR_PLUGIN_SCHEMA_UNSUPPORTED|{} (schemaVersion {}/需要 {})",
+            "ERR_PLUGIN_SCHEMA_UNSUPPORTED|{} (schemaVersion {} / required {})",
             manifest.id,
             manifest.schema_version,
             crate::plugins::MANIFEST_SCHEMA_VERSION
@@ -121,7 +121,7 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
 fn validate_manifest_semantics(manifest: &PluginManifest) -> Result<(), String> {
     if semver::Version::parse(&manifest.version).is_err() {
         return Err(format!(
-            "ERR_PLUGIN_MANIFEST_INVALID|{}: version `{}` 不是合法 semver",
+            "ERR_PLUGIN_MANIFEST_INVALID|{}: version `{}` is not valid semver",
             manifest.id, manifest.version
         ));
     }
@@ -129,7 +129,7 @@ fn validate_manifest_semantics(manifest: &PluginManifest) -> Result<(), String> 
         PluginKind::Egress => {
             if manifest.egress_profile.is_none() {
                 return Err(format!(
-                    "ERR_PLUGIN_MANIFEST_INVALID|{}: egress 插件必须声明 egressProfile",
+                    "ERR_PLUGIN_MANIFEST_INVALID|{}: egress plugin must declare egressProfile",
                     manifest.id
                 ));
             }
@@ -137,7 +137,7 @@ fn validate_manifest_semantics(manifest: &PluginManifest) -> Result<(), String> 
         PluginKind::Ingress => {
             if manifest.ingress_profile.is_none() {
                 return Err(format!(
-                    "ERR_PLUGIN_MANIFEST_INVALID|{}: ingress 插件必须声明 ingressProfile",
+                    "ERR_PLUGIN_MANIFEST_INVALID|{}: ingress plugin must declare ingressProfile",
                     manifest.id
                 ));
             }
@@ -145,7 +145,7 @@ fn validate_manifest_semantics(manifest: &PluginManifest) -> Result<(), String> 
         PluginKind::Hybrid => {
             if manifest.egress_profile.is_none() || manifest.ingress_profile.is_none() {
                 return Err(format!(
-                    "ERR_PLUGIN_MANIFEST_INVALID|{}: hybrid 插件必须同时声明 egressProfile 与 ingressProfile",
+                    "ERR_PLUGIN_MANIFEST_INVALID|{}: hybrid plugin must declare both egressProfile and ingressProfile",
                     manifest.id
                 ));
             }
@@ -154,7 +154,7 @@ fn validate_manifest_semantics(manifest: &PluginManifest) -> Result<(), String> 
     for platform in &manifest.platforms {
         if !matches!(platform.as_str(), "macos" | "windows" | "linux") {
             return Err(format!(
-                "ERR_PLUGIN_MANIFEST_INVALID|{}: 未知平台 `{platform}`",
+                "ERR_PLUGIN_MANIFEST_INVALID|{}: unknown platform `{platform}`",
                 manifest.id
             ));
         }
@@ -165,7 +165,7 @@ fn validate_manifest_semantics(manifest: &PluginManifest) -> Result<(), String> 
             && color[1..].chars().all(|c| c.is_ascii_hexdigit());
         if !valid {
             return Err(format!(
-                "ERR_PLUGIN_MANIFEST_INVALID|{}: brand.accentColor 必须是 #RRGGBB（当前 `{color}`）",
+                "ERR_PLUGIN_MANIFEST_INVALID|{}: brand.accentColor must be #RRGGBB (got `{color}`)",
                 manifest.id
             ));
         }
@@ -686,7 +686,7 @@ pub fn scan_external_plugins_v2_with_skips(
                     skipped.push(SkippedPluginDir {
                         dir_name: dir_name.to_string(),
                         reason: format!(
-                            "manifest id `{}` 与目录名 `{dir_name}` 不一致",
+                            "manifest id `{}` does not match directory name `{dir_name}`",
                             manifest.id
                         ),
                     });

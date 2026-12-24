@@ -114,7 +114,7 @@ manifest 的 schema 版本只有一个真相源：`src-tauri/src/plugins/mod.rs`
 ```jsonc
 {
   "schemaVersion": <MANIFEST_SCHEMA_VERSION>,
-  "id": "codex_sub",                     // 全局唯一，^[a-z0-9][a-z0-9_-]{0,62}$
+  "id": "codex_sub",                     // 全局唯一，^[a-z0-9][a-z0-9_-]{0,63}$
   "name": "Codex 订阅",
   "version": "1.0.0",
   "kind": "egress",                      // "egress" | "ingress" | "hybrid"

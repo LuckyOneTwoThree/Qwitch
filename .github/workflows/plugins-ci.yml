@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - "qwitch-plugins/**"
+      - "src-tauri/src/plugins/**"
       - ".github/workflows/plugins-ci.yml"
   pull_request:
     paths:
       - "qwitch-plugins/**"
+      - "src-tauri/src/plugins/**"
       - ".github/workflows/plugins-ci.yml"
   workflow_dispatch:
 

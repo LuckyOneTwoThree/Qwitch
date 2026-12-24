@@ -1312,12 +1312,20 @@ Custom Model ID: ${effectiveCustomWire}`;
                 </div>
 
                 {activeAgentPool === null ? (
-                  <div className="rounded-xl border border-dashed border-zinc-200 px-4 py-6 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-                    {t("agents.workspace.unboundModelsPrompt")}
+                  <div className="qwt-dot-grid flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-200/90 bg-zinc-50/40 px-4 py-7 text-center dark:border-zinc-800 dark:bg-zinc-900/25">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                      <Unlink className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <p className="max-w-sm text-xs text-zinc-500 dark:text-zinc-400">
+                      {t("agents.workspace.unboundModelsPrompt")}
+                    </p>
                   </div>
                 ) : activeExposedModels.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-200 px-4 py-6 text-center dark:border-zinc-800">
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  <div className="qwt-dot-grid flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-zinc-200/90 bg-zinc-50/40 px-4 py-7 text-center dark:border-zinc-800 dark:bg-zinc-900/25">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-500/12 text-brand-700 dark:bg-brand-500/20 dark:text-brand-300">
+                      <Layers className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <p className="max-w-sm text-xs text-zinc-500 dark:text-zinc-400">
                       {t("agents.workspace.emptyPlanModelsPrompt", {
                         plan: activeAgentPool.name,
                       })}

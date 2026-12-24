@@ -11,12 +11,15 @@ import {
   Crown,
   Flame,
   Info,
+  KeyRound,
   Layers,
+  Loader2,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldCheck,
   Sparkles,
   Trash2,
   X,
@@ -1089,27 +1092,94 @@ export function RoutingPlansWorkspace({
           {/* Top Compact Pure-Icon Source Bar + Independently Scrollable Content Pane */}
           {visibleToolIds.length === 0 ? (
             <div className="flex min-h-0 flex-1 items-center justify-center p-6">
-              <div className="surface-card flex max-w-md flex-col items-center justify-center gap-2.5 px-6 py-10 text-center">
-                <p className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
-                  {libraryLoading
-                    ? t("agents.ui.loadingSubscriptions")
-                    : t("agents.workspace.emptyAssetsTitle")}
-                </p>
-                {!libraryLoading && (
-                  <p className="max-w-md text-xs text-zinc-500 dark:text-zinc-400">
-                    {t("agents.workspace.emptyAssetsDesc")}
-                  </p>
-                )}
-                {!libraryLoading && onNavigate && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigate("accounts")}
-                    className="btn btn-sm btn-primary mt-1"
-                  >
-                    {t("agents.ui.goToAccounts")}
-                  </button>
-                )}
-              </div>
+              {libraryLoading ? (
+                <div className="surface-card flex items-center gap-2.5 px-5 py-3.5 text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                  <Loader2 className="h-4 w-4 animate-spin text-brand-600 dark:text-brand-400" aria-hidden="true" />
+                  <span>{t("agents.ui.loadingSubscriptions")}</span>
+                </div>
+              ) : (
+                <div
+                  data-testid="empty-assets-guide"
+                  className="qwt-dot-grid flex w-full max-w-xl flex-col items-center gap-4 rounded-2xl border border-zinc-200/80 bg-white/85 px-6 py-7 text-center shadow-card dark:border-white/[0.07] dark:bg-[var(--surface-card)]"
+                >
+                  {/* Micro-topology anchor: Upstream Source -> Qwitch -> Active Plan */}
+                  <div className="flex flex-wrap items-center justify-center gap-2" aria-hidden="true">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-zinc-300 bg-zinc-50/90 px-2.5 py-1 text-[11px] font-medium text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-zinc-400">
+                      <Layers className="h-3 w-3 opacity-80" />
+                      {t("agents.workspace.emptyAssetsSourceNode")}
+                    </span>
+                    <ArrowRight className="h-3.5 w-3.5 text-zinc-300 dark:text-zinc-600" />
+                    <span className="qwt-node qwt-node-sm text-[11px] font-semibold">Q</span>
+                    <ArrowRight className="h-3.5 w-3.5 text-zinc-300 dark:text-zinc-600" />
+                    <span className="inline-flex max-w-[160px] items-center truncate rounded-full border border-brand-200/80 bg-brand-50/75 px-2.5 py-1 text-[11px] font-medium text-brand-700 dark:border-brand-700/50 dark:bg-brand-950/40 dark:text-brand-300">
+                      {activePlan.name}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                      {t("agents.workspace.emptyAssetsTitle")}
+                    </h3>
+                    <p className="mx-auto max-w-md text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                      {t("agents.workspace.emptyAssetsDesc")}
+                    </p>
+                  </div>
+
+                  {onNavigate && (
+                    <div className="grid w-full grid-cols-1 gap-2.5 pt-1 text-left sm:grid-cols-2">
+                      <button
+                        type="button"
+                        data-testid="empty-assets-goto-accounts"
+                        onClick={() => onNavigate("all")}
+                        className="group flex flex-col justify-between gap-3 rounded-xl border border-brand-300/75 bg-brand-50/55 p-3.5 transition-colors hover:border-brand-400 hover:bg-brand-50/90 dark:border-brand-500/35 dark:bg-brand-950/30 dark:hover:border-brand-400/55"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-500/15 text-brand-700 dark:bg-brand-500/20 dark:text-brand-300">
+                            <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                          </span>
+                          <ArrowRight
+                            className="h-3.5 w-3.5 text-brand-600/70 transition-transform group-hover:translate-x-0.5 dark:text-brand-400/80"
+                            aria-hidden="true"
+                          />
+                        </div>
+                        <div className="space-y-0.5">
+                          <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                            {t("agents.workspace.emptyAssetsSubTitle")}
+                          </p>
+                          <p className="text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-400">
+                            {t("agents.workspace.emptyAssetsSubDesc")}
+                          </p>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="empty-assets-goto-api"
+                        onClick={() => onNavigate("api_assets")}
+                        className="group flex flex-col justify-between gap-3 rounded-xl border border-zinc-200/85 bg-white p-3.5 transition-colors hover:border-zinc-300 hover:bg-zinc-50/80 dark:border-white/[0.08] dark:bg-zinc-900/50 dark:hover:border-white/[0.15]"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                            <KeyRound className="h-4 w-4" aria-hidden="true" />
+                          </span>
+                          <ArrowRight
+                            className="h-3.5 w-3.5 text-zinc-400 transition-transform group-hover:translate-x-0.5 group-hover:text-zinc-700 dark:text-zinc-500 dark:group-hover:text-zinc-300"
+                            aria-hidden="true"
+                          />
+                        </div>
+                        <div className="space-y-0.5">
+                          <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                            {t("agents.workspace.emptyAssetsApiTitle")}
+                          </p>
+                          <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                            {t("agents.workspace.emptyAssetsApiDesc")}
+                          </p>
+                        </div>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -1289,8 +1359,22 @@ export function RoutingPlansWorkspace({
 
                         {/* Compact 2–3 Column Model Grid */}
                         {filteredModels.length === 0 ? (
-                          <div className="rounded-xl border border-dashed border-zinc-200 px-4 py-8 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-                            {t("agents.ui.noMatchingModels")}
+                          <div className="qwt-dot-grid flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-200/90 bg-zinc-50/40 px-4 py-8 text-center dark:border-zinc-800 dark:bg-zinc-900/25">
+                            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                              <Search className="h-4 w-4" aria-hidden="true" />
+                            </span>
+                            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                              {t("agents.ui.noMatchingModels")}
+                            </p>
+                            {modelSearch.trim().length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setModelSearch("")}
+                                className="btn btn-xs btn-secondary"
+                              >
+                                {t("agents.ui.clearModelSearch")}
+                              </button>
+                            )}
                           </div>
                         ) : (
                           <div className="grid grid-cols-1 gap-1.5 @lg:grid-cols-2 @4xl:grid-cols-3">
@@ -1464,8 +1548,33 @@ export function RoutingPlansWorkspace({
                     </div>
 
                     {activeToolAccounts.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-zinc-200 px-4 py-8 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-                        {t("agents.ui.noAccountsForTool")}
+                      <div className="qwt-dot-grid flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-200/90 bg-zinc-50/40 px-4 py-8 text-center dark:border-zinc-800 dark:bg-zinc-900/25">
+                        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                          {activeToolId.startsWith("api_") ? (
+                            <KeyRound className="h-4 w-4" aria-hidden="true" />
+                          ) : (
+                            <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                          )}
+                        </span>
+                        <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                          {t("agents.ui.noAccountsForTool")}
+                        </p>
+                        {onNavigate && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onNavigate(activeToolId.startsWith("api_") ? "api_assets" : "all")
+                            }
+                            className="btn btn-xs btn-secondary gap-1"
+                          >
+                            <span>
+                              {activeToolId.startsWith("api_")
+                                ? t("agents.workspace.emptyAssetsApiTitle")
+                                : t("agents.workspace.emptyAssetsSubTitle")}
+                            </span>
+                            <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        )}
                       </div>
                     ) : (
                       <div className="grid grid-cols-1 gap-2 @2xl:grid-cols-2">

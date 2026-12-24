@@ -711,7 +711,7 @@
 | `plugin_register_read_failed` | 注册插件后读取失败 | Failed to read the plugin after registration. |
 | `plugin_registry_lock` | 插件注册表锁异常 | The plugin registry lock is unavailable. |
 | `plugin_remove_failed` | 移除插件失败：{detail} | Failed to remove the plugin: {detail} |
-| `plugin_schema_unsupported` | 插件 {detail} 的 schemaVersion 不受支持，当前仅支持 2 | Plugin {detail} uses an unsupported schemaVersion; only 2 is supported |
+| `plugin_schema_unsupported` | 插件 {detail} 的 schemaVersion 不受支持 | Plugin {detail} uses an unsupported schemaVersion |
 | `plugin_stage_failed` | 暂存插件失败：{detail} | Failed to stage the plugin: {detail} |
 | `plugin_staging_manifest_write_failed` | 写入暂存 manifest.json 失败：{detail} | Failed to write the staging manifest.json: {detail} |
 | `plugin_staging_read_failed` | 读取暂存目录失败：{detail} | Failed to read the staging directory: {detail} |

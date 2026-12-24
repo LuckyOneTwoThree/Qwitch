@@ -311,7 +311,7 @@ pub struct IngressProfile {
 }
 
 fn default_schema_version() -> u32 {
-    2
+    crate::plugins::MANIFEST_SCHEMA_VERSION
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

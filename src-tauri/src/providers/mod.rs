@@ -123,7 +123,7 @@ pub(crate) fn egress_manifest(
     profile: EgressProfile,
 ) -> PluginManifest {
     PluginManifest {
-        schema_version: 2,
+        schema_version: crate::plugins::MANIFEST_SCHEMA_VERSION,
         id: id.to_string(),
         name: name.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),

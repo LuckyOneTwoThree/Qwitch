@@ -507,7 +507,7 @@ export const errMessages = {
   "err.plugin_id_illegal": "Illegal plugin ID: {detail}",
   "err.plugin_id_token_conflict": "Plugin ID {detail} collides with a built-in Agent's gateway bind token; choose another ID",
   "err.plugin_id_alias_conflict": "Plugin ID {detail} is a legacy alias of a built-in provider; choose another ID",
-  "err.plugin_schema_unsupported": "Plugin {detail} uses an unsupported schemaVersion; only 2 is supported",
+  "err.plugin_schema_unsupported": "Plugin {detail} uses an unsupported schemaVersion",
   "err.plugin_builtin_transport_forbidden": "Plugin {detail} must not declare transport=builtin; built-in transports are provided by Qwitch only",
   "err.plugin_id_reserved": "Plugin ID {detail} is reserved for API providers and cannot be installed as an external plugin",
   "err.plugin_entry_unsafe": "The entry command or arguments of plugin {detail} failed the safety check",

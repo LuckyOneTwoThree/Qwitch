@@ -507,7 +507,7 @@ export const errMessages = {
   "err.plugin_id_illegal": "非法插件 ID：{detail}",
   "err.plugin_id_token_conflict": "插件 ID {detail} 与内置 Agent 的网关绑定令牌冲突，请更换 ID",
   "err.plugin_id_alias_conflict": "插件 ID {detail} 是内置厂商的历史别名，请更换 ID",
-  "err.plugin_schema_unsupported": "插件 {detail} 的 schemaVersion 不受支持，当前仅支持 2",
+  "err.plugin_schema_unsupported": "插件 {detail} 的 schemaVersion 不受支持",
   "err.plugin_builtin_transport_forbidden": "插件 {detail} 不得声明 transport=builtin：内置传输只能由 Qwitch 自身提供",
   "err.plugin_id_reserved": "插件 ID {detail} 保留给 API 供应商，不能作为外部插件安装",
   "err.plugin_entry_unsafe": "插件 {detail} 的入口命令或参数未通过安全校验",

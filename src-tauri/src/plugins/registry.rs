@@ -20,7 +20,7 @@ use crate::storage::plugins::StoredPluginState;
 fn v1_adapter_shim_manifest(adapter: &crate::adapter::AdapterManifest, id: &str) -> PluginManifest {
     let caps = &adapter.capabilities;
     PluginManifest {
-        schema_version: 2,
+        schema_version: crate::plugins::MANIFEST_SCHEMA_VERSION,
         min_qwitch_version: None,
         reasoning_efforts: None,
         id: id.to_string(),
@@ -171,7 +171,7 @@ fn ingress_manifest(
     profile: IngressProfile,
 ) -> PluginManifest {
     PluginManifest {
-        schema_version: 2,
+        schema_version: crate::plugins::MANIFEST_SCHEMA_VERSION,
         min_qwitch_version: None,
         reasoning_efforts: None,
         id: id.to_string(),
@@ -1000,7 +1000,7 @@ impl PluginRegistry {
                 default_models: p.manual_models.iter().map(|m| m.id.clone()).collect(),
             };
             let manifest = PluginManifest {
-                schema_version: 2,
+                schema_version: crate::plugins::MANIFEST_SCHEMA_VERSION,
                 min_qwitch_version: None,
                 reasoning_efforts: None,
                 id: p.id.clone(),

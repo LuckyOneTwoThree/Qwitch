@@ -507,7 +507,7 @@ export const errMessages = {
   "err.plugin_id_illegal": "不合法外掛 ID：{detail}",
   "err.plugin_id_token_conflict": "外掛 ID {detail} 與內建 Agent 的閘道綁定權杖衝突，請更換 ID",
   "err.plugin_id_alias_conflict": "外掛 ID {detail} 是內建供應商的歷史別名，請更換 ID",
-  "err.plugin_schema_unsupported": "外掛 {detail} 的 schemaVersion 不受支援，目前僅支援 2",
+  "err.plugin_schema_unsupported": "外掛 {detail} 的 schemaVersion 不受支援",
   "err.plugin_builtin_transport_forbidden": "外掛 {detail} 不得宣告 transport=builtin：內建傳輸只能由 Qwitch 自身提供",
   "err.plugin_id_reserved": "外掛 ID {detail} 保留給 API 供應商，不能作為外部外掛安裝",
   "err.plugin_entry_unsafe": "外掛 {detail} 的入口命令或參數未通過安全檢驗",

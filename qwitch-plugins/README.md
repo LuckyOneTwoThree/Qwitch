@@ -50,7 +50,7 @@ npm run pack
 
 ## manifest 硬约束
 
-- `schemaVersion` 固定为 `2`；
+- `schemaVersion` 必须等于主仓 Rust 常量 `plugins::MANIFEST_SCHEMA_VERSION`（以主仓为准，不在此写死数字）；
 - `id` 匹配 `^[a-z0-9][a-z0-9_-]{0,63}$`，全仓唯一；
 - `version` / `minQwitchVersion` 必须是合法 semver；
 - external 插件 `transport` 只能是 `declarative` 或 `subprocess`；

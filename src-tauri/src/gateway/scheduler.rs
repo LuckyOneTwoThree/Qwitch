@@ -95,6 +95,16 @@ fn is_fallback_api_key_member(m: &PoolMember) -> bool {
     crate::domain::is_fallback_api_key_member(&m.tool_id, m.tier)
 }
 
+/// 判断两个模型 ID 是否指向同一模型（兼容 `tool_id/model` 与裸 `model` 写法，不跨不同厂商作用域匹配）。
+pub(crate) fn model_ids_equivalent(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (sa, ba) = crate::domain::split_scoped_model_id(a);
+    let (sb, bb) = crate::domain::split_scoped_model_id(b);
+    ba == bb && (sa.is_none() || sb.is_none() || sa == sb)
+}
+
 /// 判断号池成员是否匹配目标模型（兼容 `tool_id/model` 作用域前缀）。
 pub fn member_matches_model(m: &PoolMember, target_model: &str) -> bool {
     let (scoped_tid, bare_target) = crate::domain::split_scoped_model_id(target_model);
@@ -407,13 +417,16 @@ pub fn select_candidates_for_request_with_override(
 
     // 运行期手动 Override 仅在全部硬过滤完成后置顶，优先级高于 session_affinity 与 PoolStrategy；
     // 若锁定账号自身已失效，自动回退常规排序而不绕过硬过滤或跨模型降级。
-    if let Some(pinned_id) = manual_override_account_id {
-        if let Some(idx) = candidates.iter().position(|c| c.account_id == pinned_id) {
-            if idx > 0 {
-                let chosen = candidates.remove(idx);
-                candidates.insert(0, chosen);
+    // 显式降级到 fallback 模型时不沿用原模型的 override（调用方按 effective_model 另行匹配）。
+    if !used_explicit_fallback {
+        if let Some(pinned_id) = manual_override_account_id {
+            if let Some(idx) = candidates.iter().position(|c| c.account_id == pinned_id) {
+                if idx > 0 {
+                    let chosen = candidates.remove(idx);
+                    candidates.insert(0, chosen);
+                }
+                cache_affinity_hit = false;
             }
-            cache_affinity_hit = false;
         }
     }
 

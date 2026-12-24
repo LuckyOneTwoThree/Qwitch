@@ -153,6 +153,7 @@ fn build_workspace_state_inner(
 fn emit_workspace_updated(app: &AppHandle) {
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     if let Some(state) = app.try_state::<AppState>() {
+        state.gateway.prune_cockpit_runtime_after_config_change();
         state.gateway.notify_cockpit_changed();
     }
 }

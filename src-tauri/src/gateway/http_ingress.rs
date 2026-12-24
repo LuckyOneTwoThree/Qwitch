@@ -1092,6 +1092,21 @@ pub(super) async fn handle_http_connection(
         Some(&running_clients),
         manual_override_id.as_deref(),
     );
+    if plan.used_explicit_fallback {
+        if let Some(fb_override) = runtime.manual_override_for(&pool.id, &plan.effective_model) {
+            if let Some(idx) = plan
+                .candidates
+                .iter()
+                .position(|c| c.account_id == fb_override)
+            {
+                if idx > 0 {
+                    let chosen = plan.candidates.remove(idx);
+                    plan.candidates.insert(0, chosen);
+                }
+                plan.cache_affinity_hit = false;
+            }
+        }
+    }
 
     // 冷却宽限：池内账号全在冷却时不立刻判死，而是等最早一个账号恢复再重排一次。
     // Agent 客户端（Claude Code / Codex / opencode 等）把 5xx 当致命错误直接终止会话，
@@ -1166,6 +1181,23 @@ pub(super) async fn handle_http_connection(
                     Some(&running_clients_after),
                     manual_override_after.as_deref(),
                 );
+                if plan.used_explicit_fallback {
+                    if let Some(fb_override) =
+                        runtime.manual_override_for(&pool.id, &plan.effective_model)
+                    {
+                        if let Some(idx) = plan
+                            .candidates
+                            .iter()
+                            .position(|c| c.account_id == fb_override)
+                        {
+                            if idx > 0 {
+                                let chosen = plan.candidates.remove(idx);
+                                plan.candidates.insert(0, chosen);
+                            }
+                            plan.cache_affinity_hit = false;
+                        }
+                    }
+                }
             } else {
                 cooldown_retry_after_secs = Some(wait_ms.div_ceil(1000).max(1));
             }

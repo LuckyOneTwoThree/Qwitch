@@ -769,15 +769,34 @@ impl GatewayRuntime {
 
     pub fn manual_override_for(&self, pool_id: &str, model_id: &str) -> Option<String> {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.manual_overrides
+        if let Some(ov) = g
+            .manual_overrides
             .get(&(pool_id.to_string(), model_id.to_string()))
+        {
+            return Some(ov.pinned_account_id.clone());
+        }
+        g.manual_overrides
+            .values()
+            .filter(|ov| {
+                ov.pool_id == pool_id
+                    && crate::gateway::scheduler::model_ids_equivalent(&ov.model_id, model_id)
+            })
+            .max_by_key(|ov| ov.pinned_at_ms)
             .map(|ov| ov.pinned_account_id.clone())
     }
 
     fn purge_affinity_for_pool_model_locked(g: &mut GatewayInner, pool_id: &str, model_id: &str) {
-        let prefix = format!("{pool_id}::{model_id}::");
-        g.session_affinity.retain(|k, _| !k.starts_with(&prefix));
-        g.affinity_order.retain(|k| !k.starts_with(&prefix));
+        let matches = |k: &str| {
+            let mut parts = k.splitn(3, "::");
+            matches!(
+                (parts.next(), parts.next()),
+                (Some(pid), Some(mid))
+                    if pid == pool_id
+                        && crate::gateway::scheduler::model_ids_equivalent(mid, model_id)
+            )
+        };
+        g.session_affinity.retain(|k, _| !matches(k));
+        g.affinity_order.retain(|k| !matches(k));
     }
 
     /// 设置运行期手动切号 Override，同步清理该 `(pool_id, model_id)` 的粘性亲和，
@@ -1147,6 +1166,76 @@ impl GatewayRuntime {
         self.set_selected_cockpit_context(pool_id, None);
     }
 
+    /// 配置/绑定变更后清理失效的驾驶舱运行态记忆（不抹除未受影响 Agent 的速度与活跃记录）。
+    pub fn prune_cockpit_runtime_after_config_change(&self) {
+        if let Some(sink) = self.cockpit_sink.get() {
+            if let (Some(db), Some(master_key)) = (sink.db(), sink.master_key()) {
+                let cooldowns = self.cooldown_snapshot();
+                if let (Ok(pools), Ok(bindings)) = (
+                    db.list_pools(&master_key, &cooldowns),
+                    db.get_stored_agent_bindings(),
+                ) {
+                    let enabled_pools: HashMap<&str, &AccountPool> = pools
+                        .iter()
+                        .filter(|p| p.enabled)
+                        .map(|p| (p.id.as_str(), p))
+                        .collect();
+                    let bound_pool_ids: std::collections::HashSet<&str> = bindings
+                        .iter()
+                        .flat_map(|b| b.mounted_pool_ids.iter().map(|s| s.as_str()))
+                        .collect();
+                    let bindings_by_agent: HashMap<
+                        &str,
+                        &crate::storage::pools::StoredAgentBinding,
+                    > = bindings.iter().map(|b| (b.agent_id.as_str(), b)).collect();
+                    let model_active = |pool: &AccountPool, model_id: &str| {
+                        !model_id.trim().is_empty()
+                            && crate::gateway::scheduler::find_model_policy(pool, model_id)
+                                .is_none_or(|p| p.enabled)
+                    };
+
+                    let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    g.recent_agent_activity.retain(|aid, act| {
+                        let Some(b) = bindings_by_agent.get(aid.as_str()) else {
+                            return false;
+                        };
+                        if !b.mounted_pool_ids.iter().any(|pid| pid == &act.pool_id) {
+                            return false;
+                        }
+                        enabled_pools
+                            .get(act.pool_id.as_str())
+                            .is_some_and(|pool| model_active(pool, &act.model_id))
+                    });
+                    g.recent_model_by_pool.retain(|pid, mid| {
+                        enabled_pools
+                            .get(pid.as_str())
+                            .is_some_and(|pool| model_active(pool, mid))
+                    });
+                    g.recent_pool_traffic.retain(|pid, _| {
+                        enabled_pools.contains_key(pid.as_str())
+                            && bound_pool_ids.contains(pid.as_str())
+                    });
+                    if let Some(sel) = g.selected_pool_id.as_deref() {
+                        let pool_valid =
+                            enabled_pools.contains_key(sel) && bound_pool_ids.contains(sel);
+                        let agent_valid = g
+                            .selected_agent_id
+                            .as_deref()
+                            .and_then(|aid| bindings_by_agent.get(aid).copied())
+                            .is_none_or(|b| {
+                                b.mounted_pool_ids.is_empty()
+                                    || b.mounted_pool_ids.iter().any(|pid| pid == sel)
+                            });
+                        if !pool_valid || !agent_valid {
+                            g.selected_pool_id = None;
+                        }
+                    }
+                }
+            }
+        }
+        self.invalidate_routing_snapshot();
+    }
+
     pub fn build_cockpit_snapshot(&self) -> Result<cockpit::CockpitSnapshot, String> {
         let Some(sink) = self.cockpit_sink.get() else {
             return Ok(cockpit::CockpitSnapshot {
@@ -1188,6 +1277,7 @@ impl GatewayRuntime {
             recent_pool_traffic,
             recent_model_by_pool,
             recent_agent_activity,
+            session_affinity,
             active_alerts,
             selected_pool_id,
             selected_agent_id,
@@ -1206,6 +1296,7 @@ impl GatewayRuntime {
                 g.recent_pool_traffic.clone(),
                 g.recent_model_by_pool.clone(),
                 g.recent_agent_activity.clone(),
+                g.session_affinity.clone(),
                 g.active_alerts.clone(),
                 g.selected_pool_id.clone(),
                 g.selected_agent_id.clone(),
@@ -1273,6 +1364,7 @@ impl GatewayRuntime {
             recent_pool_traffic: &recent_pool_traffic,
             recent_model_by_pool: &recent_model_by_pool,
             recent_agent_activity: &recent_agent_activity,
+            session_affinity: Some(&session_affinity),
             active_alerts: &active_alerts,
             selected_pool_id: selected_pool_id.as_deref(),
             selected_agent_id: selected_agent_id.as_deref(),

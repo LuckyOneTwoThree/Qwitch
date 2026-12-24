@@ -1320,20 +1320,9 @@ export function PoolPrototypeProvider({
           inUseBySelf: boolean;
           message: string;
         }>("check_gateway_port_available_cmd", { port });
-        let localizedMessage = res.message;
-        if (res.inUseBySelf) {
-          localizedMessage = t("gatewayPort.selfInUse");
-        } else if (res.available) {
-          localizedMessage = t("gatewayPort.available");
-        } else if (res.message.startsWith("ERR_PORT_IN_USE|")) {
-          const usedPort = res.message.slice("ERR_PORT_IN_USE|".length) || String(port);
-          localizedMessage = t("gatewayPort.portInUse", { port: usedPort });
-        } else if (res.message.startsWith("ERR_PORT_CHECK_FAILED|")) {
-          const detail = res.message.slice("ERR_PORT_CHECK_FAILED|".length);
-          localizedMessage = t("gatewayPort.probeFailed", { err: detail });
-        } else {
-          localizedMessage = localizeBackendError(res.message);
-        }
+        // 统一走中央错误链路：后端把端口占用/探测失败/自占用/可用都用 ERR_* 业务码返回，
+        // 由 localizeBackendError 按当前语种渲染；不再维护一套平行文案。
+        const localizedMessage = localizeBackendError(res.message);
         return { ...res, message: localizedMessage };
       } catch (err) {
         return {

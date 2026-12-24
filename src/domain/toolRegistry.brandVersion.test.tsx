@@ -17,6 +17,13 @@ describe("API 厂商品牌注册表版本号", () => {
     expect(getApiProviderBrandVersion()).toBe(before + 1);
   });
 
+  it("内容未变时不递增版本号（渲染体里重复同步不触发订阅）", () => {
+    syncApiProviderBrandRegistry([{ id: "api_custom", name: "Stable" }]);
+    const before = getApiProviderBrandVersion();
+    syncApiProviderBrandRegistry([{ id: "api_custom", name: "Stable" }]);
+    expect(getApiProviderBrandVersion()).toBe(before);
+  });
+
   it("订阅者在注册表同步后拿到新版本号（通知推迟到渲染之外）", async () => {
     const { result } = renderHook(() => useApiProviderBrandVersion());
     const before = result.current;

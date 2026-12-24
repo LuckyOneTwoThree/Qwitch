@@ -60,10 +60,30 @@ export function useApiProviderBrandVersion(): number {
 export function syncApiProviderBrandRegistry(
   providers: readonly ApiProviderBrandEntry[]
 ): void {
-  apiProviderBrandMap.clear();
+  // 内容未变时短路：本函数在渲染体里被调用，无条件递增版本号会让每次渲染都通知订阅者。
+  const next = new Map<string, ApiProviderBrandEntry>();
   for (const p of providers) {
-    if (p.id) apiProviderBrandMap.set(p.id, p);
+    if (p.id) next.set(p.id, p);
   }
+  if (next.size === apiProviderBrandMap.size) {
+    let same = true;
+    for (const [id, entry] of next) {
+      const prev = apiProviderBrandMap.get(id);
+      if (
+        !prev ||
+        prev.name !== entry.name ||
+        prev.baseUrl !== entry.baseUrl ||
+        prev.accentColor !== entry.accentColor ||
+        prev.icon !== entry.icon
+      ) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return;
+  }
+  apiProviderBrandMap.clear();
+  for (const [id, entry] of next) apiProviderBrandMap.set(id, entry);
   apiProviderBrandVersion += 1;
   if (apiProviderBrandListeners.size > 0) {
     // 注册表会在别的组件渲染期间被同步（`useApiProviderStore` 在渲染体里对齐状态），

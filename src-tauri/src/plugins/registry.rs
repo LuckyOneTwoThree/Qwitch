@@ -1123,15 +1123,14 @@ pub fn global_is_plugin_enabled(plugin_id: &str) -> bool {
 ///
 /// 注册表快照尚未建立（测试 / 启动早期）时返回 `false`（按内置放行），与判定前一致。
 pub fn global_plugin_is_external(plugin_id: &str) -> bool {
-    crate::plugins::snapshot::global_registry_snapshot()
-        .is_some_and(|snapshot| {
-            // 必须用精确键：`record()` 内部会先做 canonical 归一，
-            // 外部插件取名 `trae` 时会误命中内置 `trae_cn` 的记录。
-            snapshot
-                .records
-                .get(plugin_id)
-                .is_some_and(|rec| rec.source == PluginSource::External)
-        })
+    crate::plugins::snapshot::global_registry_snapshot().is_some_and(|snapshot| {
+        // 必须用精确键：`record()` 内部会先做 canonical 归一，
+        // 外部插件取名 `trae` 时会误命中内置 `trae_cn` 的记录。
+        snapshot
+            .records
+            .get(plugin_id)
+            .is_some_and(|rec| rec.source == PluginSource::External)
+    })
 }
 
 /// 权限读写用的插件键。

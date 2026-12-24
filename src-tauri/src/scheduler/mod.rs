@@ -250,6 +250,223 @@ fn switches_left_account(account_ids: &[String], restore_id: &str) -> bool {
     !account_ids.is_empty() && !restore_id.is_empty()
 }
 
+/// 批量引擎运行在 async 上下文里；所有存储调用统一走阻塞池。
+///
+/// `QwitchDatabase` 内部是一把同步 `Mutex<Connection>`：批量的查额/签到与网关热路径
+/// 共用同一把锁，若在 async 里直接同步调用，等锁的线程会占住 tokio worker，
+/// 并发请求一多整个运行时（包括正在转发的 SSE 流）就会一起停摆。
+/// 这里把每个存储调用包进 `spawn_blocking`（与 `gateway/db_blocking.rs` 同一规则）。
+#[derive(Clone, Copy)]
+struct AsyncDb<'a> {
+    db: &'a Arc<QwitchDatabase>,
+}
+
+impl<'a> AsyncDb<'a> {
+    async fn get_account_credential(
+        &self,
+        master_key: &[u8; 32],
+        account_id: &str,
+    ) -> Result<
+        (
+            crate::domain::AccountSummary,
+            crate::domain::CredentialEnvelope,
+        ),
+        String,
+    > {
+        let key = *master_key;
+        let account_id = account_id.to_string();
+        crate::storage::db_call(self.db, move |db| {
+            db.get_account_credential(&key, &account_id)
+        })
+        .await
+    }
+
+    async fn get_account_summary(
+        &self,
+        account_id: &str,
+    ) -> Result<crate::domain::AccountSummary, String> {
+        let account_id = account_id.to_string();
+        crate::storage::db_call(self.db, move |db| db.get_account_summary(&account_id)).await
+    }
+
+    async fn get_active_account_id(&self, tool_id: &str) -> Result<Option<String>, String> {
+        let tool_id = tool_id.to_string();
+        crate::storage::db_call(self.db, move |db| db.get_active_account_id(&tool_id)).await
+    }
+
+    async fn bind_account_credential(
+        &self,
+        master_key: &[u8; 32],
+        account_id: &str,
+        label_override: Option<&str>,
+        incoming: &crate::domain::CredentialEnvelope,
+    ) -> Result<crate::domain::AccountSummary, String> {
+        let key = *master_key;
+        let account_id = account_id.to_string();
+        let label_override = label_override.map(str::to_string);
+        let incoming = incoming.clone();
+        crate::storage::db_call(self.db, move |db| {
+            db.bind_account_credential(&key, &account_id, label_override.as_deref(), &incoming)
+        })
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn append_action_log_keyed(
+        &self,
+        account_id: Option<&str>,
+        tool_id: &str,
+        action_type: &str,
+        result_status: &str,
+        error_code: Option<&UnifiedErrorCode>,
+        message_sanitized: &str,
+        message_key: Option<&str>,
+        message_params: Option<&str>,
+    ) -> Result<(), String> {
+        let account_id = account_id.map(str::to_string);
+        let tool_id = tool_id.to_string();
+        let action_type = action_type.to_string();
+        let result_status = result_status.to_string();
+        let error_code = error_code.cloned();
+        let message_sanitized = message_sanitized.to_string();
+        let message_key = message_key.map(str::to_string);
+        let message_params = message_params.map(str::to_string);
+        crate::storage::db_call(self.db, move |db| {
+            db.append_action_log_keyed(
+                account_id.as_deref(),
+                &tool_id,
+                &action_type,
+                &result_status,
+                error_code.as_ref(),
+                &message_sanitized,
+                message_key.as_deref(),
+                message_params.as_deref(),
+            )
+        })
+        .await
+    }
+
+    async fn save_quota_snapshot(
+        &self,
+        account_id: &str,
+        snapshot: &crate::domain::QuotaSnapshot,
+    ) -> Result<(), String> {
+        let account_id = account_id.to_string();
+        let snapshot = snapshot.clone();
+        crate::storage::db_call(self.db, move |db| {
+            db.save_quota_snapshot(&account_id, &snapshot)
+        })
+        .await
+    }
+
+    async fn mark_account_claimed(&self, account_id: &str, claimed_at: &str) -> Result<(), String> {
+        let account_id = account_id.to_string();
+        let claimed_at = claimed_at.to_string();
+        crate::storage::db_call(self.db, move |db| {
+            db.mark_account_claimed(&account_id, &claimed_at)
+        })
+        .await
+    }
+
+    async fn sync_account_profile(
+        &self,
+        master_key: &[u8; 32],
+        account_id: &str,
+        display_name: Option<&str>,
+        display_email: Option<&str>,
+    ) -> Result<bool, String> {
+        let key = *master_key;
+        let account_id = account_id.to_string();
+        let display_name = display_name.map(str::to_string);
+        let display_email = display_email.map(str::to_string);
+        crate::storage::db_call(self.db, move |db| {
+            db.sync_account_profile(
+                &key,
+                &account_id,
+                display_name.as_deref(),
+                display_email.as_deref(),
+            )
+        })
+        .await
+    }
+
+    /// 迁移冻结中（导出/导入期间，后台批次需立即停手）。
+    async fn is_migration_frozen(&self) -> bool {
+        crate::storage::db_call(self.db, |db| {
+            Ok::<_, String>(crate::commands::is_migration_frozen(db))
+        })
+        .await
+        .unwrap_or(true)
+    }
+
+    async fn authorize_external_write(
+        &self,
+        account_id: Option<&str>,
+        tool_id: &str,
+        source: crate::plugins::manifest::PluginSource,
+        capability: crate::plugins::PluginCapability,
+    ) -> Result<(), (UnifiedErrorCode, String)> {
+        let account_id = account_id.map(str::to_string);
+        let tool_id = tool_id.to_string();
+        crate::storage::db_call(self.db, move |db| {
+            Ok::<_, String>(crate::plugins::authorize_external_write(
+                db,
+                account_id.as_deref(),
+                &tool_id,
+                source,
+                capability,
+            ))
+        })
+        .await
+        .unwrap_or_else(|e| Err((UnifiedErrorCode::InternalError, e)))
+    }
+
+    /// 设备级每日额度的持久化标记是否今日已用过。
+    async fn device_claim_limit_used_today(&self, marker_key: &str) -> bool {
+        let key = marker_key.to_string();
+        crate::storage::db_call(self.db, move |db| {
+            Ok::<_, String>(device_claim_limit_used_today(db, &key))
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    async fn remember_device_claim_limit(&self, marker_key: &str) {
+        let key = marker_key.to_string();
+        let _ = crate::storage::db_call(self.db, move |db| {
+            remember_device_claim_limit(db, &key);
+            Ok::<_, String>(())
+        })
+        .await;
+    }
+
+    async fn handle_adapter_failure(
+        &self,
+        account_id: &str,
+        tool_id: &str,
+        label: &str,
+        action_type: &str,
+        err: crate::adapter::AdapterError,
+    ) -> UnifiedErrorCode {
+        let account_id = account_id.to_string();
+        let tool_id = tool_id.to_string();
+        let label = label.to_string();
+        let action_type = action_type.to_string();
+        crate::storage::db_call(self.db, move |db| {
+            Ok::<_, String>(handle_adapter_failure(
+                db,
+                &account_id,
+                &tool_id,
+                &label,
+                &action_type,
+                err,
+            ))
+        })
+        .await
+        .unwrap_or(UnifiedErrorCode::InternalError)
+    }
+}
+
 impl AntiRiskScheduler {
     pub fn new() -> Self {
         Self {
@@ -315,13 +532,14 @@ impl AntiRiskScheduler {
     /// 避免 accessToken 提前失效时被后台批量查额/签到直接误标为 `Expired`。
     async fn inspect_quota_with_auth_retry(
         &self,
-        db: &QwitchDatabase,
+        db: &Arc<QwitchDatabase>,
         master_key: &[u8; 32],
         adapter: &Arc<dyn ToolAdapter>,
         summary: &crate::domain::AccountSummary,
         cred: &mut crate::domain::CredentialEnvelope,
         action_name: &str,
     ) -> Result<crate::domain::QuotaSnapshot, crate::adapter::AdapterError> {
+        let adb = AsyncDb { db };
         match adapter.inspect_quota(cred).await {
             Err(
                 orig_err @ crate::adapter::AdapterError::Unified {
@@ -330,7 +548,7 @@ impl AntiRiskScheduler {
                 },
             ) => {
                 let refreshed_opt = {
-                    if crate::commands::is_migration_frozen(db) {
+                    if adb.is_migration_frozen().await {
                         return Err(orig_err);
                     }
                     let _backup_read_guard = match self
@@ -349,11 +567,12 @@ impl AntiRiskScheduler {
                         Some(lock) => Some(lock.lock().await),
                         None => None,
                     };
-                    if crate::commands::is_migration_frozen(db) {
+                    if adb.is_migration_frozen().await {
                         return Err(orig_err);
                     }
-                    let latest_cred = db
+                    let latest_cred = adb
                         .get_account_credential(master_key, &summary.id)
+                        .await
                         .map(|(_, latest)| latest)
                         .unwrap_or_else(|_| cred.clone());
                     // 拿锁期间若已有并发任务完成刷新（凭据变化），直接复用新凭据重试查额，
@@ -375,28 +594,28 @@ impl AntiRiskScheduler {
                     }
                     match adapter.force_refresh_credential(&latest_cred).await {
                         Ok(Some(refreshed)) => {
-                            if let Err(e) = db.bind_account_credential(
-                                master_key,
-                                &summary.id,
-                                None,
-                                &refreshed,
-                            ) {
-                                let _ = db.append_action_log_keyed(
-                                    Some(&summary.id),
-                                    &summary.tool_id,
-                                    action_name,
-                                    "failed",
-                                    Some(&UnifiedErrorCode::InternalError),
-                                    &format!(
-                                        "{} 刷新后的凭据落盘失败（后续操作仍将继续）：{e}",
-                                        summary.label
-                                    ),
-                                    Some("log.msg.refreshRebindFailed"),
-                                    Some(&crate::storage::log_params(&[
-                                        ("label", &summary.label),
-                                        ("detail", &e.to_string()),
-                                    ])),
-                                );
+                            if let Err(e) = adb
+                                .bind_account_credential(master_key, &summary.id, None, &refreshed)
+                                .await
+                            {
+                                let _ = adb
+                                    .append_action_log_keyed(
+                                        Some(&summary.id),
+                                        &summary.tool_id,
+                                        action_name,
+                                        "failed",
+                                        Some(&UnifiedErrorCode::InternalError),
+                                        &format!(
+                                            "{} 刷新后的凭据落盘失败（后续操作仍将继续）：{e}",
+                                            summary.label
+                                        ),
+                                        Some("log.msg.refreshRebindFailed"),
+                                        Some(&crate::storage::log_params(&[
+                                            ("label", &summary.label),
+                                            ("detail", &e.to_string()),
+                                        ])),
+                                    )
+                                    .await;
                             }
                             Some(refreshed)
                         }
@@ -447,6 +666,7 @@ impl AntiRiskScheduler {
         jitter: JitterConfig,
         cross_device_cooldown_ms: (u64, u64),
     ) -> Result<(), String> {
+        let adb = AsyncDb { db };
         let total = account_ids.len();
         if total == 0 {
             return Ok(());
@@ -479,11 +699,11 @@ impl AntiRiskScheduler {
         let mut device_limit_reached: HashMap<String, ()> = HashMap::new();
 
         for (idx, account_id) in account_ids.iter().enumerate() {
-            let (summary, cred) = match db.get_account_credential(master_key, account_id) {
+            let (summary, cred) = match adb.get_account_credential(master_key, account_id).await {
                 Ok(pair) => pair,
                 Err(e) => {
                     failed_count += 1;
-                    let (tid, acc_label) = match db.get_account_summary(account_id) {
+                    let (tid, acc_label) = match adb.get_account_summary(account_id).await {
                         Ok(s) => (s.tool_id, Some(s.label)),
                         Err(_) => ("unknown".to_string(), None),
                     };
@@ -491,16 +711,18 @@ impl AntiRiskScheduler {
                         Some(lbl) => format!("{lbl} 读取账号凭据失败: {e}"),
                         None => format!("读取账号凭据失败: {e}"),
                     };
-                    let _ = db.append_action_log_keyed(
-                        Some(account_id),
-                        &tid,
-                        "claim",
-                        "failed",
-                        Some(&UnifiedErrorCode::InternalError),
-                        &msg,
-                        Some("log.msg.credentialReadFailed"),
-                        Some(&crate::storage::log_params(&[("detail", &e.to_string())])),
-                    );
+                    let _ = adb
+                        .append_action_log_keyed(
+                            Some(account_id),
+                            &tid,
+                            "claim",
+                            "failed",
+                            Some(&UnifiedErrorCode::InternalError),
+                            &msg,
+                            Some("log.msg.credentialReadFailed"),
+                            Some(&crate::storage::log_params(&[("detail", &e.to_string())])),
+                        )
+                        .await;
                     sink.emit_account_updated(account_id);
                     continue;
                 }
@@ -520,16 +742,18 @@ impl AntiRiskScheduler {
 
             if !summary.has_api_token {
                 skipped_count += 1;
-                let _ = db.append_action_log_keyed(
-                    Some(&summary.id),
-                    &summary.tool_id,
-                    "claim",
-                    "skipped",
-                    None,
-                    &format!("{} 尚未完成在线授权，已自动跳过签到", summary.label),
-                    Some("log.msg.claim.skippedNotAuthorized"),
-                    Some(&crate::storage::log_params(&[("label", &summary.label)])),
-                );
+                let _ = adb
+                    .append_action_log_keyed(
+                        Some(&summary.id),
+                        &summary.tool_id,
+                        "claim",
+                        "skipped",
+                        None,
+                        &format!("{} 尚未完成在线授权，已自动跳过签到", summary.label),
+                        Some("log.msg.claim.skippedNotAuthorized"),
+                        Some(&crate::storage::log_params(&[("label", &summary.label)])),
+                    )
+                    .await;
                 sink.emit_account_updated(&summary.id);
                 continue;
             }
@@ -546,16 +770,18 @@ impl AntiRiskScheduler {
 
             if risk_broken_tools.contains_key(&summary.tool_id) {
                 skipped_count += 1;
-                let _ = db.append_action_log_keyed(
-                    Some(&summary.id),
-                    &summary.tool_id,
-                    "claim",
-                    "skipped",
-                    None,
-                    &format!("{} 所属工具已触发风控熔断，本批次自动跳过", summary.label),
-                    Some("log.msg.claim.skippedRiskBreaker"),
-                    Some(&crate::storage::log_params(&[("label", &summary.label)])),
-                );
+                let _ = adb
+                    .append_action_log_keyed(
+                        Some(&summary.id),
+                        &summary.tool_id,
+                        "claim",
+                        "skipped",
+                        None,
+                        &format!("{} 所属工具已触发风控熔断，本批次自动跳过", summary.label),
+                        Some("log.msg.claim.skippedRiskBreaker"),
+                        Some(&crate::storage::log_params(&[("label", &summary.label)])),
+                    )
+                    .await;
                 continue;
             }
 
@@ -563,7 +789,7 @@ impl AntiRiskScheduler {
             // 必须与网关 401 刷新、20 分钟保活共用同一把按账号单飞锁（refresh_gate）：
             // 轮换型 refreshToken 被并发消费时后到者收 invalid_grant，账号会被误标过期。
             let mut cred = {
-                if crate::commands::is_migration_frozen(db) {
+                if adb.is_migration_frozen().await {
                     break;
                 }
                 let _tool_guard = self.tool_lock(&summary.tool_id).lock_owned().await;
@@ -585,7 +811,7 @@ impl AntiRiskScheduler {
                 };
                 // 拿到 backup_rwlock.read() 与 refresh_lock 后再复查一次冻结态：
                 // 等待锁期间若导出/导入已置位冻结，不得继续消费一次性 refresh_token。
-                if crate::commands::is_migration_frozen(db) {
+                if adb.is_migration_frozen().await {
                     break;
                 }
                 // 拿锁后重读最新凭据，防止等锁期间保活/网关刚轮换过 refresh_token
@@ -595,39 +821,43 @@ impl AntiRiskScheduler {
                     .unwrap_or(cred);
                 match adapter.refresh_credential(&cred).await {
                     Ok(Some(updated)) => {
-                        if let Err(e) =
-                            db.bind_account_credential(master_key, &summary.id, None, &updated)
+                        if let Err(e) = adb
+                            .bind_account_credential(master_key, &summary.id, None, &updated)
+                            .await
                         {
-                            let _ = db.append_action_log_keyed(
-                                Some(&summary.id),
-                                &summary.tool_id,
-                                "claim",
-                                "failed",
-                                Some(&UnifiedErrorCode::InternalError),
-                                &format!(
-                                    "{} 刷新后的凭据落盘失败（后续操作仍将继续）：{e}",
-                                    summary.label
-                                ),
-                                Some("log.msg.refreshRebindFailed"),
-                                Some(&crate::storage::log_params(&[
-                                    ("label", &summary.label),
-                                    ("detail", &e.to_string()),
-                                ])),
-                            );
+                            let _ = adb
+                                .append_action_log_keyed(
+                                    Some(&summary.id),
+                                    &summary.tool_id,
+                                    "claim",
+                                    "failed",
+                                    Some(&UnifiedErrorCode::InternalError),
+                                    &format!(
+                                        "{} 刷新后的凭据落盘失败（后续操作仍将继续）：{e}",
+                                        summary.label
+                                    ),
+                                    Some("log.msg.refreshRebindFailed"),
+                                    Some(&crate::storage::log_params(&[
+                                        ("label", &summary.label),
+                                        ("detail", &e.to_string()),
+                                    ])),
+                                )
+                                .await;
                         }
                         updated
                     }
                     Ok(None) => cred,
                     Err(err) => {
                         failed_count += 1;
-                        let code = handle_adapter_failure(
-                            db,
-                            &summary.id,
-                            &summary.tool_id,
-                            &summary.label,
-                            "claim",
-                            err,
-                        );
+                        let code = adb
+                            .handle_adapter_failure(
+                                &summary.id,
+                                &summary.tool_id,
+                                &summary.label,
+                                "claim",
+                                err,
+                            )
+                            .await;
                         update_tool_breaker(
                             code,
                             &summary.tool_id,
@@ -650,10 +880,14 @@ impl AntiRiskScheduler {
             let batch_device_limit = device_scope
                 .as_deref()
                 .is_some_and(|scope| device_limit_reached.contains_key(scope));
-            let persisted_device_limit = !batch_device_limit
-                && device_marker_key
-                    .as_deref()
-                    .is_some_and(|key| device_claim_limit_used_today(db, key));
+            let persisted_device_limit = if batch_device_limit {
+                false
+            } else {
+                match device_marker_key.as_deref() {
+                    Some(key) => adb.device_claim_limit_used_today(key).await,
+                    None => false,
+                }
+            };
             if persisted_device_limit || batch_device_limit {
                 if let Some(scope) = device_scope.as_ref() {
                     device_limit_reached.insert(scope.clone(), ());
@@ -726,19 +960,20 @@ impl AntiRiskScheduler {
                             &summary.tool_id,
                             &mut consecutive_network_errors,
                         );
-                        let _ = db.save_quota_snapshot(&summary.id, &q);
+                        let _ = adb.save_quota_snapshot(&summary.id, &q).await;
                         q
                     }
                     Err(err) => {
                         failed_count += 1;
-                        let code = handle_adapter_failure(
-                            db,
-                            &summary.id,
-                            &summary.tool_id,
-                            &summary.label,
-                            "claim",
-                            err,
-                        );
+                        let code = adb
+                            .handle_adapter_failure(
+                                &summary.id,
+                                &summary.tool_id,
+                                &summary.label,
+                                "claim",
+                                err,
+                            )
+                            .await;
                         update_tool_breaker(
                             code,
                             &summary.tool_id,
@@ -753,42 +988,48 @@ impl AntiRiskScheduler {
                 match quota.claim_status {
                     ClaimStatus::Claimed => {
                         skipped_count += 1;
-                        let _ = db.append_action_log_keyed(
-                            Some(&summary.id),
-                            &summary.tool_id,
-                            "claim",
-                            "skipped",
-                            None,
-                            &format!("{} 今日已领取，幂等校验自动跳过", summary.label),
-                            Some("log.msg.claim.skippedAlreadyClaimed"),
-                            Some(&crate::storage::log_params(&[("label", &summary.label)])),
-                        );
+                        let _ = adb
+                            .append_action_log_keyed(
+                                Some(&summary.id),
+                                &summary.tool_id,
+                                "claim",
+                                "skipped",
+                                None,
+                                &format!("{} 今日已领取，幂等校验自动跳过", summary.label),
+                                Some("log.msg.claim.skippedAlreadyClaimed"),
+                                Some(&crate::storage::log_params(&[("label", &summary.label)])),
+                            )
+                            .await;
                     }
                     ClaimStatus::Unsupported => {
                         skipped_count += 1;
-                        let _ = db.append_action_log_keyed(
-                            Some(&summary.id),
-                            &summary.tool_id,
-                            "claim",
-                            "skipped",
-                            None,
-                            &format!("{} 当前无可用签到活动，已自动跳过", summary.label),
-                            Some("log.msg.claim.skippedNoCampaign"),
-                            Some(&crate::storage::log_params(&[("label", &summary.label)])),
-                        );
+                        let _ = adb
+                            .append_action_log_keyed(
+                                Some(&summary.id),
+                                &summary.tool_id,
+                                "claim",
+                                "skipped",
+                                None,
+                                &format!("{} 当前无可用签到活动，已自动跳过", summary.label),
+                                Some("log.msg.claim.skippedNoCampaign"),
+                                Some(&crate::storage::log_params(&[("label", &summary.label)])),
+                            )
+                            .await;
                     }
                     ClaimStatus::Unknown => {
                         skipped_count += 1;
-                        let _ = db.append_action_log_keyed(
-                            Some(&summary.id),
-                            &summary.tool_id,
-                            "claim",
-                            "skipped",
-                            None,
-                            &format!("{} 签到状态未知，为防重复请求已跳过", summary.label),
-                            Some("log.msg.claim.skippedUnknownStatus"),
-                            Some(&crate::storage::log_params(&[("label", &summary.label)])),
-                        );
+                        let _ = adb
+                            .append_action_log_keyed(
+                                Some(&summary.id),
+                                &summary.tool_id,
+                                "claim",
+                                "skipped",
+                                None,
+                                &format!("{} 签到状态未知，为防重复请求已跳过", summary.label),
+                                Some("log.msg.claim.skippedUnknownStatus"),
+                                Some(&crate::storage::log_params(&[("label", &summary.label)])),
+                            )
+                            .await;
                     }
                     ClaimStatus::Available => {
                         sink.emit_batch_progress(BatchProgressEvent {
@@ -806,13 +1047,15 @@ impl AntiRiskScheduler {
 
                         // 2. 执行手动领取（复用前置快照，避免适配器重复查状态）。
                         //    外部插件默认无签到权限，必须先显式授权。
-                        let claim_result = match crate::plugins::authorize_external_write(
-                            db.as_ref(),
-                            Some(&summary.id),
-                            &summary.tool_id,
-                            crate::plugins::registry::plugin_source_for(&summary.tool_id),
-                            crate::plugins::PluginCapability::DailyClaim,
-                        ) {
+                        let claim_result = match adb
+                            .authorize_external_write(
+                                Some(&summary.id),
+                                &summary.tool_id,
+                                crate::plugins::registry::plugin_source_for(&summary.tool_id),
+                                crate::plugins::PluginCapability::DailyClaim,
+                            )
+                            .await
+                        {
                             Ok(()) => adapter.claim_daily(&cred, Some(&quota)).await,
                             Err((code, message)) => Err(AdapterError::Unified { code, message }),
                         };
@@ -828,7 +1071,7 @@ impl AntiRiskScheduler {
                                     .is_some_and(|q| q.claim_status == ClaimStatus::Claimed);
                                 let had_updated_quota = res.updated_quota.is_some();
                                 if let Some(updated_q) = res.updated_quota.as_ref() {
-                                    let _ = db.save_quota_snapshot(&summary.id, updated_q);
+                                    let _ = adb.save_quota_snapshot(&summary.id, updated_q).await;
                                 }
                                 if res.claimed {
                                     claimed_count += 1;
@@ -839,33 +1082,38 @@ impl AntiRiskScheduler {
                                         && adapter.manifest().capabilities.supports_quota_query
                                     {
                                         if let Ok(snapshot) = adapter.inspect_quota(&cred).await {
-                                            let _ = db.save_quota_snapshot(&summary.id, &snapshot);
+                                            let _ = adb
+                                                .save_quota_snapshot(&summary.id, &snapshot)
+                                                .await;
                                         }
                                     }
                                     if let (Some(scope), Some(marker_key)) =
                                         (device_scope.as_ref(), device_marker_key.as_deref())
                                     {
                                         device_limit_reached.insert(scope.clone(), ());
-                                        remember_device_claim_limit(db, marker_key);
+                                        adb.remember_device_claim_limit(marker_key).await;
                                     }
-                                    let _ = db.mark_account_claimed(
-                                        &summary.id,
-                                        &Utc::now().to_rfc3339(),
-                                    );
+                                    let _ = adb
+                                        .mark_account_claimed(&summary.id, &Utc::now().to_rfc3339())
+                                        .await;
                                     let (key, params) = claim_log_keying(&res, &summary);
-                                    let _ = db.append_action_log_keyed(
-                                        Some(&summary.id),
-                                        &summary.tool_id,
-                                        "claim",
-                                        "success",
-                                        None,
-                                        &format!(
-                                            "{} ({}) {}",
-                                            summary.label, summary.uid_masked, res.reward_summary
-                                        ),
-                                        key,
-                                        params.as_deref(),
-                                    );
+                                    let _ = adb
+                                        .append_action_log_keyed(
+                                            Some(&summary.id),
+                                            &summary.tool_id,
+                                            "claim",
+                                            "success",
+                                            None,
+                                            &format!(
+                                                "{} ({}) {}",
+                                                summary.label,
+                                                summary.uid_masked,
+                                                res.reward_summary
+                                            ),
+                                            key,
+                                            params.as_deref(),
+                                        )
+                                        .await;
                                 } else {
                                     skipped_count += 1;
                                     if is_confirmed_claimed
@@ -874,22 +1122,26 @@ impl AntiRiskScheduler {
                                             .as_deref()
                                             .is_some_and(crate::storage::is_today_cst)
                                     {
-                                        let _ = db.mark_account_claimed(
-                                            &summary.id,
-                                            &Utc::now().to_rfc3339(),
-                                        );
+                                        let _ = adb
+                                            .mark_account_claimed(
+                                                &summary.id,
+                                                &Utc::now().to_rfc3339(),
+                                            )
+                                            .await;
                                     }
                                     let (key, params) = claim_log_keying(&res, &summary);
-                                    let _ = db.append_action_log_keyed(
-                                        Some(&summary.id),
-                                        &summary.tool_id,
-                                        "claim",
-                                        "skipped",
-                                        None,
-                                        &format!("{} {}", summary.label, res.reward_summary),
-                                        key,
-                                        params.as_deref(),
-                                    );
+                                    let _ = adb
+                                        .append_action_log_keyed(
+                                            Some(&summary.id),
+                                            &summary.tool_id,
+                                            "claim",
+                                            "skipped",
+                                            None,
+                                            &format!("{} {}", summary.label, res.reward_summary),
+                                            key,
+                                            params.as_deref(),
+                                        )
+                                        .await;
                                 }
                             }
                             Err(crate::adapter::AdapterError::Unified {
@@ -902,29 +1154,35 @@ impl AntiRiskScheduler {
                                     (device_scope.as_ref(), device_marker_key.as_deref())
                                 {
                                     device_limit_reached.insert(scope.clone(), ());
-                                    remember_device_claim_limit(db, marker_key);
+                                    adb.remember_device_claim_limit(marker_key).await;
                                 }
-                                let _ = db.append_action_log_keyed(
-                                    Some(&summary.id),
-                                    &summary.tool_id,
-                                    "claim",
-                                    "skipped",
-                                    Some(&UnifiedErrorCode::DeviceDailyLimitReached),
-                                    &format!("{}：{message}", summary.label),
-                                    Some("log.msg.claim.skippedDeviceDaily"),
-                                    Some(&crate::storage::log_params(&[("label", &summary.label)])),
-                                );
+                                let _ = adb
+                                    .append_action_log_keyed(
+                                        Some(&summary.id),
+                                        &summary.tool_id,
+                                        "claim",
+                                        "skipped",
+                                        Some(&UnifiedErrorCode::DeviceDailyLimitReached),
+                                        &format!("{}：{message}", summary.label),
+                                        Some("log.msg.claim.skippedDeviceDaily"),
+                                        Some(&crate::storage::log_params(&[(
+                                            "label",
+                                            &summary.label,
+                                        )])),
+                                    )
+                                    .await;
                             }
                             Err(err) => {
                                 failed_count += 1;
-                                let code = handle_adapter_failure(
-                                    db,
-                                    &summary.id,
-                                    &summary.tool_id,
-                                    &summary.label,
-                                    "claim",
-                                    err,
-                                );
+                                let code = adb
+                                    .handle_adapter_failure(
+                                        &summary.id,
+                                        &summary.tool_id,
+                                        &summary.label,
+                                        "claim",
+                                        err,
+                                    )
+                                    .await;
                                 update_tool_breaker(
                                     code,
                                     &summary.tool_id,
@@ -1036,6 +1294,7 @@ impl AntiRiskScheduler {
         S: SchedulerEventSink + ?Sized,
         W: ClientSwitcher + ?Sized,
     {
+        let adb = AsyncDb { db };
         let total = account_ids.len();
         if total == 0 {
             return Ok(());
@@ -1045,9 +1304,9 @@ impl AntiRiskScheduler {
         let mut original_active_by_tool: Vec<(String, String)> = Vec::new();
         let mut seen_tools: std::collections::HashSet<String> = std::collections::HashSet::new();
         for id in &account_ids {
-            if let Ok(s) = db.get_account_summary(id) {
+            if let Ok(s) = adb.get_account_summary(id).await {
                 if seen_tools.insert(s.tool_id.clone()) {
-                    if let Ok(Some(active_id)) = db.get_active_account_id(&s.tool_id) {
+                    if let Ok(Some(active_id)) = adb.get_active_account_id(&s.tool_id).await {
                         original_active_by_tool.push((s.tool_id, active_id));
                     }
                 }
@@ -1076,20 +1335,22 @@ impl AntiRiskScheduler {
         let mut consecutive_network_errors: HashMap<String, u32> = HashMap::new();
 
         for (idx, account_id) in account_ids.iter().enumerate() {
-            let (summary, cred) = match db.get_account_credential(master_key, account_id) {
+            let (summary, cred) = match adb.get_account_credential(master_key, account_id).await {
                 Ok(pair) => pair,
                 Err(e) => {
                     failed_count += 1;
-                    let _ = db.append_action_log_keyed(
-                        Some(account_id),
-                        "unknown",
-                        "claim",
-                        "failed",
-                        Some(&UnifiedErrorCode::InternalError),
-                        &format!("读取账号凭据失败: {e}"),
-                        Some("log.msg.credentialReadFailed"),
-                        Some(&crate::storage::log_params(&[("detail", &e.to_string())])),
-                    );
+                    let _ = adb
+                        .append_action_log_keyed(
+                            Some(account_id),
+                            "unknown",
+                            "claim",
+                            "failed",
+                            Some(&UnifiedErrorCode::InternalError),
+                            &format!("读取账号凭据失败: {e}"),
+                            Some("log.msg.credentialReadFailed"),
+                            Some(&crate::storage::log_params(&[("detail", &e.to_string())])),
+                        )
+                        .await;
                     sink.emit_account_updated(account_id);
                     continue;
                 }
@@ -1103,16 +1364,18 @@ impl AntiRiskScheduler {
 
             if risk_broken_tools.contains_key(&summary.tool_id) {
                 skipped_count += 1;
-                let _ = db.append_action_log_keyed(
-                    Some(&summary.id),
-                    &summary.tool_id,
-                    "claim",
-                    "skipped",
-                    None,
-                    "同工具本批次已触发熔断，已自动跳过冷切领取",
-                    Some("log.msg.claim.skippedRiskBreaker"),
-                    Some(&crate::storage::log_params(&[("label", &summary.label)])),
-                );
+                let _ = adb
+                    .append_action_log_keyed(
+                        Some(&summary.id),
+                        &summary.tool_id,
+                        "claim",
+                        "skipped",
+                        None,
+                        "同工具本批次已触发熔断，已自动跳过冷切领取",
+                        Some("log.msg.claim.skippedRiskBreaker"),
+                        Some(&crate::storage::log_params(&[("label", &summary.label)])),
+                    )
+                    .await;
                 sink.emit_account_updated(&summary.id);
                 continue;
             }
@@ -1150,7 +1413,26 @@ impl AntiRiskScheduler {
             let Some(adapter) = adapter else {
                 skipped_count += 1;
                 if let Some(r) = skip {
-                    let _ = db.append_action_log_keyed(
+                    let _ = adb
+                        .append_action_log_keyed(
+                            Some(&summary.id),
+                            &summary.tool_id,
+                            "claim",
+                            "skipped",
+                            None,
+                            &format!("{} {}", summary.label, r.text),
+                            Some(r.key),
+                            Some(&crate::storage::log_params(&[("label", &summary.label)])),
+                        )
+                        .await;
+                }
+                sink.emit_account_updated(&summary.id);
+                continue;
+            };
+            if let Some(r) = skip {
+                skipped_count += 1;
+                let _ = adb
+                    .append_action_log_keyed(
                         Some(&summary.id),
                         &summary.tool_id,
                         "claim",
@@ -1159,23 +1441,8 @@ impl AntiRiskScheduler {
                         &format!("{} {}", summary.label, r.text),
                         Some(r.key),
                         Some(&crate::storage::log_params(&[("label", &summary.label)])),
-                    );
-                }
-                sink.emit_account_updated(&summary.id);
-                continue;
-            };
-            if let Some(r) = skip {
-                skipped_count += 1;
-                let _ = db.append_action_log_keyed(
-                    Some(&summary.id),
-                    &summary.tool_id,
-                    "claim",
-                    "skipped",
-                    None,
-                    &format!("{} {}", summary.label, r.text),
-                    Some(r.key),
-                    Some(&crate::storage::log_params(&[("label", &summary.label)])),
-                );
+                    )
+                    .await;
                 sink.emit_account_updated(&summary.id);
                 continue;
             }
@@ -1192,25 +1459,28 @@ impl AntiRiskScheduler {
                 .daily_claim_device_key_for(&cred)
                 .as_deref()
                 .map(|key| device_claim_marker_key(&summary.tool_id, key));
-            if device_marker_key
-                .as_ref()
-                .is_some_and(|key| device_claim_limit_used_today(db, key))
-            {
+            let device_daily_used = match device_marker_key.as_deref() {
+                Some(key) => adb.device_claim_limit_used_today(key).await,
+                None => false,
+            };
+            if device_daily_used {
                 skipped_count += 1;
                 device_limit_skipped_count += 1;
-                let _ = db.append_action_log_keyed(
-                    Some(&summary.id),
-                    &summary.tool_id,
-                    "claim",
-                    "skipped",
-                    None,
-                    &format!(
-                        "{} 所属设备今天已完成签到（该活动按设备每日限领），已跳过",
-                        summary.label
-                    ),
-                    Some("log.msg.claim.skippedDeviceDaily"),
-                    Some(&crate::storage::log_params(&[("label", &summary.label)])),
-                );
+                let _ = adb
+                    .append_action_log_keyed(
+                        Some(&summary.id),
+                        &summary.tool_id,
+                        "claim",
+                        "skipped",
+                        None,
+                        &format!(
+                            "{} 所属设备今天已完成签到（该活动按设备每日限领），已跳过",
+                            summary.label
+                        ),
+                        Some("log.msg.claim.skippedDeviceDaily"),
+                        Some(&crate::storage::log_params(&[("label", &summary.label)])),
+                    )
+                    .await;
                 sink.emit_account_updated(&summary.id);
                 continue;
             }
@@ -1242,19 +1512,21 @@ impl AntiRiskScheduler {
                 if let Err(e) = switcher.switch_to(&summary.id).await {
                     failed_count += 1;
                     switch_failed.push(summary.label.clone());
-                    let _ = db.append_action_log_keyed(
-                        Some(&summary.id),
-                        &summary.tool_id,
-                        "claim",
-                        "failed",
-                        Some(&UnifiedErrorCode::InternalError),
-                        &format!("{} 冷切号失败，已跳过领取：{e}", summary.label),
-                        Some("log.msg.claim.coldSwitchFailed"),
-                        Some(&crate::storage::log_params(&[
-                            ("label", &summary.label),
-                            ("detail", &e.to_string()),
-                        ])),
-                    );
+                    let _ = adb
+                        .append_action_log_keyed(
+                            Some(&summary.id),
+                            &summary.tool_id,
+                            "claim",
+                            "failed",
+                            Some(&UnifiedErrorCode::InternalError),
+                            &format!("{} 冷切号失败，已跳过领取：{e}", summary.label),
+                            Some("log.msg.claim.coldSwitchFailed"),
+                            Some(&crate::storage::log_params(&[
+                                ("label", &summary.label),
+                                ("detail", &e.to_string()),
+                            ])),
+                        )
+                        .await;
                     sink.emit_account_updated(&summary.id);
                     continue;
                 }
@@ -1274,13 +1546,15 @@ impl AntiRiskScheduler {
             });
 
             // 外部插件默认无签到权限：未授权时直接失败，且不进入冷切重试。
-            let (mut claim_res, claim_authorized) = match crate::plugins::authorize_external_write(
-                db.as_ref(),
-                Some(&summary.id),
-                &summary.tool_id,
-                crate::plugins::registry::plugin_source_for(&summary.tool_id),
-                crate::plugins::PluginCapability::DailyClaim,
-            ) {
+            let (mut claim_res, claim_authorized) = match adb
+                .authorize_external_write(
+                    Some(&summary.id),
+                    &summary.tool_id,
+                    crate::plugins::registry::plugin_source_for(&summary.tool_id),
+                    crate::plugins::PluginCapability::DailyClaim,
+                )
+                .await
+            {
                 Ok(()) => (adapter.claim_daily(&cred, None).await, true),
                 Err((code, message)) => (Err(AdapterError::Unified { code, message }), false),
             };
@@ -1313,7 +1587,7 @@ impl AntiRiskScheduler {
                     // 切号）：重试前复查迁移冻结与切号哨兵，命中则停止重试，避免
                     // 拿冻结前的旧凭据继续写。claim_daily 内部会重新读取实时 Cookie，
                     // 此处只放弃本轮重试。
-                    if crate::commands::is_migration_frozen(db) || switcher.switching_busy() {
+                    if adb.is_migration_frozen().await || switcher.switching_busy() {
                         break;
                     }
                     claim_res = adapter.claim_daily(&cred, None).await;
@@ -1324,10 +1598,12 @@ impl AntiRiskScheduler {
                     reset_tool_breaker_counter(&summary.tool_id, &mut consecutive_network_errors);
                     if result.claimed {
                         claimed_count += 1;
-                        let _ = db.mark_account_claimed(&summary.id, &Utc::now().to_rfc3339());
+                        let _ = adb
+                            .mark_account_claimed(&summary.id, &Utc::now().to_rfc3339())
+                            .await;
                         // 领取成功即占用本设备今日签到资格，剩余账号次日再试
                         if let Some(key) = device_marker_key.as_deref() {
-                            remember_device_claim_limit(db, key);
+                            adb.remember_device_claim_limit(key).await;
                         }
                         // 领取结果不带新额度快照时立即补查（同网络批量），卡片水位
                         // 马上反映领取结果
@@ -1335,7 +1611,7 @@ impl AntiRiskScheduler {
                             && adapter.manifest().capabilities.supports_quota_query
                         {
                             if let Ok(snapshot) = adapter.inspect_quota(&cred).await {
-                                let _ = db.save_quota_snapshot(&summary.id, &snapshot);
+                                let _ = adb.save_quota_snapshot(&summary.id, &snapshot).await;
                             }
                         }
                     } else {
@@ -1352,25 +1628,29 @@ impl AntiRiskScheduler {
                                 .as_deref()
                                 .is_some_and(crate::storage::is_today_cst)
                         {
-                            let _ = db.mark_account_claimed(&summary.id, &Utc::now().to_rfc3339());
+                            let _ = adb
+                                .mark_account_claimed(&summary.id, &Utc::now().to_rfc3339())
+                                .await;
                         }
                         // 710010702 不再写任何「当日拒绝」标记：它是 AGW 通用兜底码，
                         // 既可能是今天已签，也可能是账号资格/风控/请求时机问题。
                         // 用一次模糊失败把账号锁一整天，会把可重试的瞬时问题变成硬阻断。
                     }
                     let (key, params) = claim_log_keying(&result, &summary);
-                    let _ = db.append_action_log_keyed(
-                        Some(&summary.id),
-                        &summary.tool_id,
-                        "claim",
-                        if result.claimed { "success" } else { "skipped" },
-                        None,
-                        &result.reward_summary,
-                        key,
-                        params.as_deref(),
-                    );
+                    let _ = adb
+                        .append_action_log_keyed(
+                            Some(&summary.id),
+                            &summary.tool_id,
+                            "claim",
+                            if result.claimed { "success" } else { "skipped" },
+                            None,
+                            &result.reward_summary,
+                            key,
+                            params.as_deref(),
+                        )
+                        .await;
                     if let Some(q) = result.updated_quota.as_ref() {
-                        let _ = db.save_quota_snapshot(&summary.id, q);
+                        let _ = adb.save_quota_snapshot(&summary.id, q).await;
                     }
                     sink.emit_account_updated(&summary.id);
                 }
@@ -1383,14 +1663,14 @@ impl AntiRiskScheduler {
                         &mut risk_broken_tools,
                         &mut consecutive_network_errors,
                     );
-                    handle_adapter_failure(
-                        db,
+                    adb.handle_adapter_failure(
                         &summary.id,
                         &summary.tool_id,
                         &summary.label,
                         "claim",
                         err,
-                    );
+                    )
+                    .await;
                     sink.emit_account_updated(&summary.id);
                 }
             }
@@ -1519,6 +1799,7 @@ impl AntiRiskScheduler {
         account_ids: Vec<String>,
         jitter: JitterConfig,
     ) -> Result<(), String> {
+        let adb = AsyncDb { db };
         let total = account_ids.len();
         if total == 0 {
             return Ok(());
@@ -1544,11 +1825,11 @@ impl AntiRiskScheduler {
         let mut consecutive_network_errors: HashMap<String, u32> = HashMap::new();
 
         for (idx, account_id) in account_ids.iter().enumerate() {
-            let (summary, cred) = match db.get_account_credential(master_key, account_id) {
+            let (summary, cred) = match adb.get_account_credential(master_key, account_id).await {
                 Ok(pair) => pair,
                 Err(e) => {
                     failed_count += 1;
-                    let (tid, acc_label) = match db.get_account_summary(account_id) {
+                    let (tid, acc_label) = match adb.get_account_summary(account_id).await {
                         Ok(s) => (s.tool_id, Some(s.label)),
                         Err(_) => ("unknown".to_string(), None),
                     };
@@ -1556,16 +1837,18 @@ impl AntiRiskScheduler {
                         Some(lbl) => format!("{lbl} 读取账号凭据失败: {e}"),
                         None => format!("读取账号凭据失败: {e}"),
                     };
-                    let _ = db.append_action_log_keyed(
-                        Some(account_id),
-                        &tid,
-                        "query",
-                        "failed",
-                        Some(&UnifiedErrorCode::InternalError),
-                        &msg,
-                        Some("log.msg.credentialReadFailed"),
-                        Some(&crate::storage::log_params(&[("detail", &e.to_string())])),
-                    );
+                    let _ = adb
+                        .append_action_log_keyed(
+                            Some(account_id),
+                            &tid,
+                            "query",
+                            "failed",
+                            Some(&UnifiedErrorCode::InternalError),
+                            &msg,
+                            Some("log.msg.credentialReadFailed"),
+                            Some(&crate::storage::log_params(&[("detail", &e.to_string())])),
+                        )
+                        .await;
                     sink.emit_account_updated(account_id);
                     continue;
                 }
@@ -1594,16 +1877,18 @@ impl AntiRiskScheduler {
 
             if risk_broken_tools.contains_key(&summary.tool_id) {
                 skipped_count += 1;
-                let _ = db.append_action_log_keyed(
-                    Some(&summary.id),
-                    &summary.tool_id,
-                    "query",
-                    "skipped",
-                    None,
-                    &format!("{} 所属工具已触发风控熔断，本批次自动跳过", summary.label),
-                    Some("log.msg.claim.skippedRiskBreaker"),
-                    Some(&crate::storage::log_params(&[("label", &summary.label)])),
-                );
+                let _ = adb
+                    .append_action_log_keyed(
+                        Some(&summary.id),
+                        &summary.tool_id,
+                        "query",
+                        "skipped",
+                        None,
+                        &format!("{} 所属工具已触发风控熔断，本批次自动跳过", summary.label),
+                        Some("log.msg.claim.skippedRiskBreaker"),
+                        Some(&crate::storage::log_params(&[("label", &summary.label)])),
+                    )
+                    .await;
                 continue;
             }
 
@@ -1612,7 +1897,7 @@ impl AntiRiskScheduler {
             // 防止轮换型 refreshToken 被并发双消费导致账号误标过期。
             let _tool_guard = self.tool_lock(&summary.tool_id).lock_owned().await;
             let mut cred = {
-                if crate::commands::is_migration_frozen(db) {
+                if adb.is_migration_frozen().await {
                     break;
                 }
                 let _backup_read_guard = match self
@@ -1633,7 +1918,7 @@ impl AntiRiskScheduler {
                 };
                 // 拿到 backup_rwlock.read() 与 refresh_lock 后再复查一次冻结态：
                 // 等待锁期间若导出/导入已置位冻结，不得继续消费一次性 refresh_token。
-                if crate::commands::is_migration_frozen(db) {
+                if adb.is_migration_frozen().await {
                     break;
                 }
                 // 拿锁后重读最新凭据，防止等锁期间保活/网关刚轮换过 refresh_token
@@ -1643,39 +1928,43 @@ impl AntiRiskScheduler {
                     .unwrap_or(cred);
                 match adapter.refresh_credential(&cred).await {
                     Ok(Some(updated)) => {
-                        if let Err(e) =
-                            db.bind_account_credential(master_key, &summary.id, None, &updated)
+                        if let Err(e) = adb
+                            .bind_account_credential(master_key, &summary.id, None, &updated)
+                            .await
                         {
-                            let _ = db.append_action_log_keyed(
-                                Some(&summary.id),
-                                &summary.tool_id,
-                                "query",
-                                "failed",
-                                Some(&UnifiedErrorCode::InternalError),
-                                &format!(
-                                    "{} 刷新后的凭据落盘失败（后续操作仍将继续）：{e}",
-                                    summary.label
-                                ),
-                                Some("log.msg.refreshRebindFailed"),
-                                Some(&crate::storage::log_params(&[
-                                    ("label", &summary.label),
-                                    ("detail", &e.to_string()),
-                                ])),
-                            );
+                            let _ = adb
+                                .append_action_log_keyed(
+                                    Some(&summary.id),
+                                    &summary.tool_id,
+                                    "query",
+                                    "failed",
+                                    Some(&UnifiedErrorCode::InternalError),
+                                    &format!(
+                                        "{} 刷新后的凭据落盘失败（后续操作仍将继续）：{e}",
+                                        summary.label
+                                    ),
+                                    Some("log.msg.refreshRebindFailed"),
+                                    Some(&crate::storage::log_params(&[
+                                        ("label", &summary.label),
+                                        ("detail", &e.to_string()),
+                                    ])),
+                                )
+                                .await;
                         }
                         updated
                     }
                     Ok(None) => cred,
                     Err(err) => {
                         failed_count += 1;
-                        let code = handle_adapter_failure(
-                            db,
-                            &summary.id,
-                            &summary.tool_id,
-                            &summary.label,
-                            "query",
-                            err,
-                        );
+                        let code = adb
+                            .handle_adapter_failure(
+                                &summary.id,
+                                &summary.tool_id,
+                                &summary.label,
+                                "query",
+                                err,
+                            )
+                            .await;
                         update_tool_breaker(
                             code,
                             &summary.tool_id,
@@ -1710,42 +1999,47 @@ impl AntiRiskScheduler {
                 Ok(snapshot) => {
                     reset_tool_breaker_counter(&summary.tool_id, &mut consecutive_network_errors);
                     refreshed_count += 1;
-                    let _ = db.save_quota_snapshot(&summary.id, &snapshot);
+                    let _ = adb.save_quota_snapshot(&summary.id, &snapshot).await;
                     if let Some((name, email)) = adapter.fetch_account_profile(&cred).await {
-                        let _ = db.sync_account_profile(
-                            master_key,
-                            &summary.id,
-                            name.as_deref(),
-                            email.as_deref(),
-                        );
+                        let _ = adb
+                            .sync_account_profile(
+                                master_key,
+                                &summary.id,
+                                name.as_deref(),
+                                email.as_deref(),
+                            )
+                            .await;
                     }
-                    let _ = db.append_action_log_keyed(
-                        Some(&summary.id),
-                        &summary.tool_id,
-                        "query",
-                        "success",
-                        None,
-                        &format!(
-                            "已刷新 {} ({}) 的最新额度",
-                            summary.label, summary.uid_masked
-                        ),
-                        Some("log.msg.query.refreshed"),
-                        Some(&crate::storage::log_params(&[
-                            ("label", &summary.label),
-                            ("uid", &summary.uid_masked),
-                        ])),
-                    );
+                    let _ = adb
+                        .append_action_log_keyed(
+                            Some(&summary.id),
+                            &summary.tool_id,
+                            "query",
+                            "success",
+                            None,
+                            &format!(
+                                "已刷新 {} ({}) 的最新额度",
+                                summary.label, summary.uid_masked
+                            ),
+                            Some("log.msg.query.refreshed"),
+                            Some(&crate::storage::log_params(&[
+                                ("label", &summary.label),
+                                ("uid", &summary.uid_masked),
+                            ])),
+                        )
+                        .await;
                 }
                 Err(err) => {
                     failed_count += 1;
-                    let code = handle_adapter_failure(
-                        db,
-                        &summary.id,
-                        &summary.tool_id,
-                        &summary.label,
-                        "query",
-                        err,
-                    );
+                    let code = adb
+                        .handle_adapter_failure(
+                            &summary.id,
+                            &summary.tool_id,
+                            &summary.label,
+                            "query",
+                            err,
+                        )
+                        .await;
                     update_tool_breaker(
                         code,
                         &summary.tool_id,
@@ -1880,7 +2174,7 @@ fn reset_tool_breaker_counter(
 }
 
 fn handle_adapter_failure(
-    db: &Arc<QwitchDatabase>,
+    db: &QwitchDatabase,
     account_id: &str,
     tool_id: &str,
     label: &str,

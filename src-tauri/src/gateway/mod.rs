@@ -861,12 +861,14 @@ impl GatewayRuntime {
         };
         let account_id = account_id.to_string();
         db_call(&db, move |db| {
-            db.list_accounts(None).map_err(|e| e.to_string()).map(|accounts| {
-                accounts
-                    .into_iter()
-                    .find(|a| a.id == account_id)
-                    .is_some_and(|acc| acc.status == crate::domain::AccountStatus::Active)
-            })
+            db.list_accounts(None)
+                .map_err(|e| e.to_string())
+                .map(|accounts| {
+                    accounts
+                        .into_iter()
+                        .find(|a| a.id == account_id)
+                        .is_some_and(|acc| acc.status == crate::domain::AccountStatus::Active)
+                })
         })
         .await
         .unwrap_or(false)
@@ -933,7 +935,13 @@ impl GatewayRuntime {
                 true
             };
             if should_notify {
-                self.emit_recovery_alert(pool_id, model_id, previous_account_id, pinned_at_ms, reason);
+                self.emit_recovery_alert(
+                    pool_id,
+                    model_id,
+                    previous_account_id,
+                    pinned_at_ms,
+                    reason,
+                );
                 self.notify_cockpit_changed();
             }
             return;
@@ -1543,17 +1551,20 @@ impl GatewayRuntime {
         }
         let rt = Arc::clone(self);
         tokio::spawn(async move {
-            let Ok(settings) =
-                db_call(&db, |db| Ok::<_, String>(crate::commands::load_app_settings(db))).await
+            let Ok(settings) = db_call(&db, |db| {
+                Ok::<_, String>(crate::commands::load_app_settings(db))
+            })
+            .await
             else {
                 return;
             };
             if !(settings.quota_alert_enabled || settings.capsule_enabled) {
                 return;
             }
-            let Ok(frozen) =
-                db_call(&db, |db| Ok::<_, String>(crate::commands::is_migration_frozen(db)))
-                    .await
+            let Ok(frozen) = db_call(&db, |db| {
+                Ok::<_, String>(crate::commands::is_migration_frozen(db))
+            })
+            .await
             else {
                 return;
             };

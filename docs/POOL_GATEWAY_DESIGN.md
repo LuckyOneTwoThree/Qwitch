@@ -141,6 +141,7 @@ pub enum IrPart {
 - **锁等待可观测，读写连接组不轻拆**：`QwitchDatabase::conn` 每次取锁都记一条等待时长（原子累加，不额外取锁），`lock_wait_snapshot()` 给出 `acquisitions / contended(>1ms) / slow(>50ms) / total_us / max_us`。口径上来后可以确认一件事：**一次请求收尾只取两次锁**——「轨迹 + 用量」在 `append_and_finalize_routing_trace` 里同一个事务写完（用例 `trace_and_usage_write_acquires_lock_once` 把它钉成契约），外加一次号池统计。没有长事务、也没有每行 fsync，等锁只可能来自备份/迁移这类运维期操作，而它们已经走阻塞池。因此「写连接 + 读连接组」的收益不足以抵掉「两百多个存储方法逐个判读写 + 跨连接读旧快照」的风险，暂不拆；等 `slow` 桶真的涨起来再按数据重启这项。
 - **锁中毒不封库**：`QwitchDatabase::conn` 在 `Mutex<Connection>` 中毒时直接接管内部值继续用并打一行日志，而不是把中毒升级成永久错误——SQLite 单条语句没有半提交状态，`Transaction` 也会在栈展开时回滚；若按错误处理，一次持锁 panic 之后每次读写都会失败，用户只能重启。回归用例见 `storage::tests::poisoned_connection_lock_is_recovered_instead_of_bricking_storage`。
 - **存储层同步锁不占 worker**：`QwitchDatabase` 内部是一把同步 `Mutex<Connection>`（WAL 下写本来就串行）。网关请求路径上的每一次存储调用——路由快照、候选凭据读取、轨迹 / 统计 / 操作日志写入、账号状态更新、刷新凭据回写——都经 [db_blocking.rs](../src-tauri/src/gateway/db_blocking.rs) 放进 `spawn_blocking`：备份、迁移、批量写入持锁期间，等锁的请求落在阻塞池，worker 始终可调度，正在转发的 SSE 流不会被一起冻住。存储层仍是单连接串行，这一层只保证「等锁不占 worker」；命令层同样通过阻塞池执行存储调用。回归用例见 `gateway::tests::held_db_lock_does_not_freeze_the_runtime`。
+- **连接并发上限**：网关监听循环用信号量限制同时在处理的连接数与溢出等待数，常量 `MAX_GATEWAY_CONCURRENT_CONNS` / `MAX_GATEWAY_OVERFLOW_WAITERS` 定义在 `src-tauri/src/gateway/mod.rs` 的 `start_server` 内（以代码为准）。超限连接会被直接拒绝；池内账号冷却时原地等待（`COOLDOWN_GRACE_MS`）会占用一个连接许可，扩并发前需一并评估。
 
 ### 3.4 外部插件子进程桥（`src-tauri/src/plugins/subprocess.rs`）
 

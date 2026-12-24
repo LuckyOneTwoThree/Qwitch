@@ -151,15 +151,30 @@ mod tests {
 
     #[test]
     fn builtin_plugin_ids_match_target_agent_ids() {
+        // 内置入口插件清单与 `TargetAgentId` 封闭枚举的差异必须「显式列名」，
+        // 而不是用 `len() + 2` 这种算术把差异糊掉（新增入口时无从察觉）。
+        const BUILTIN_INGRESS_NOT_IN_TARGET_ENUM: [&str; 2] = ["claude_code", "minimax_code"];
+
         let map = create_builtin_ingress_plugins();
-        assert_eq!(map.len(), TargetAgentId::all().len() + 2);
+        let mut expected: std::collections::HashSet<String> = TargetAgentId::all()
+            .into_iter()
+            .map(|a| a.as_str().to_string())
+            .collect();
+        for id in BUILTIN_INGRESS_NOT_IN_TARGET_ENUM {
+            assert!(
+                expected.insert(id.to_string()),
+                "{id} 已存在于 TargetAgentId，需从差异清单移除"
+            );
+        }
+        let actual: std::collections::HashSet<String> = map.keys().cloned().collect();
+        assert_eq!(actual, expected);
+        for id in BUILTIN_INGRESS_NOT_IN_TARGET_ENUM {
+            assert!(map.contains_key(id));
+            assert!(is_builtin_ingress_id(id));
+        }
         for id in TargetAgentId::all() {
             assert!(map.contains_key(id.as_str()));
         }
-        assert!(map.contains_key("claude_code"));
-        assert!(map.contains_key("minimax_code"));
-        assert!(is_builtin_ingress_id("claude_code"));
-        assert!(is_builtin_ingress_id("minimax_code"));
         assert!(is_builtin_ingress_id("opencode"));
         assert!(!is_builtin_ingress_id("qoder_ingress"));
     }

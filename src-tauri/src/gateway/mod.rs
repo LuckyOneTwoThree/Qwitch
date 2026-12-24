@@ -39,7 +39,7 @@ use crate::domain::{
 };
 use crate::storage::QwitchDatabase;
 
-use db_blocking::db_call;
+use db_blocking::{db_best_effort, db_call};
 use http_ingress::handle_http_connection;
 use io_frames::write_http_response;
 pub(crate) use io_frames::{format_reqwest_error_chain, read_bounded_response_text};
@@ -830,7 +830,8 @@ impl GatewayRuntime {
             let wait_ms = (until_ms - now_ms).max(0) as u64 + 500;
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
-                rt.mark_override_recovered(&pid, &mid, &prev_id, now_ms, "cooldown_ended");
+                rt.mark_override_recovered(&pid, &mid, &prev_id, now_ms, "cooldown_ended")
+                    .await;
             });
         } else if let Some(reset_str) = previous_reset_at_at_switch {
             if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(reset_str.trim()) {
@@ -843,27 +844,35 @@ impl GatewayRuntime {
                     let prev_id = previous_account_id;
                     tokio::spawn(async move {
                         tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
-                        rt.mark_override_recovered(&pid, &mid, &prev_id, now_ms, "window_elapsed");
+                        rt.mark_override_recovered(&pid, &mid, &prev_id, now_ms, "window_elapsed")
+                            .await;
                     });
                 }
             }
         }
     }
 
-    fn previous_account_is_active(&self, account_id: &str) -> bool {
+    async fn previous_account_is_active(&self, account_id: &str) -> bool {
         let Some(sink) = self.cockpit_sink.get().cloned() else {
             return false;
         };
         let Some(db) = sink.db() else {
             return false;
         };
-        db.list_accounts(None)
-            .ok()
-            .and_then(|accounts| accounts.into_iter().find(|a| a.id == account_id))
-            .is_some_and(|acc| acc.status == crate::domain::AccountStatus::Active)
+        let account_id = account_id.to_string();
+        db_call(&db, move |db| {
+            db.list_accounts(None).map_err(|e| e.to_string()).map(|accounts| {
+                accounts
+                    .into_iter()
+                    .find(|a| a.id == account_id)
+                    .is_some_and(|acc| acc.status == crate::domain::AccountStatus::Active)
+            })
+        })
+        .await
+        .unwrap_or(false)
     }
 
-    fn mark_override_recovered(
+    async fn mark_override_recovered(
         self: &Arc<Self>,
         pool_id: &str,
         model_id: &str,
@@ -871,63 +880,63 @@ impl GatewayRuntime {
         pinned_at_ms: i64,
         reason: &str,
     ) {
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        // 冷却结束定时器到点（或配额窗口到点）时必须确认原账号仍为 active；
-        // 冷却被后续 429 延长时，cooldown_ended 定时器顺延而不提前宣告恢复。
-        if !self.previous_account_is_active(previous_account_id) {
-            return;
-        }
-        let extended_cooldown_until = {
-            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let key = (pool_id.to_string(), model_id.to_string());
-            let Some(ov) = g.manual_overrides.get(&key) else {
-                return;
-            };
-            if ov.previous_account_id != previous_account_id
-                || ov.pinned_at_ms != pinned_at_ms
-                || ov.previous_recovered
-            {
+        // 冷却被后续 429 延长时，cooldown_ended 的恢复提示需要顺延。
+        // 原本用 `tokio::spawn` 递归重入本函数，改成循环顺延：async fn 自递归会
+        // 让返回的 future 类型无法闭合（`Send` 证明陷入循环）而编译失败，
+        // 且本函数本身已在独立任务里运行，直接 sleep 不会阻塞调用方。
+        loop {
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            // 冷却结束定时器到点（或配额窗口到点）时必须确认原账号仍为 active；
+            // 冷却被后续 429 延长时，cooldown_ended 定时器顺延而不提前宣告恢复。
+            if !self.previous_account_is_active(previous_account_id).await {
                 return;
             }
-            g.cooldowns
-                .get(previous_account_id)
-                .copied()
-                .filter(|until| *until > now_ms)
-        };
-        if let Some(until_ms) = extended_cooldown_until {
-            if reason == "cooldown_ended" {
-                let rt = Arc::clone(self);
-                let pid = pool_id.to_string();
-                let mid = model_id.to_string();
-                let prev_id = previous_account_id.to_string();
-                let reason_owned = reason.to_string();
-                let wait_ms = (until_ms - now_ms).max(0) as u64 + 500;
-                tokio::spawn(async move {
+            let extended_cooldown_until = {
+                let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let key = (pool_id.to_string(), model_id.to_string());
+                let Some(ov) = g.manual_overrides.get(&key) else {
+                    return;
+                };
+                if ov.previous_account_id != previous_account_id
+                    || ov.pinned_at_ms != pinned_at_ms
+                    || ov.previous_recovered
+                {
+                    return;
+                }
+                g.cooldowns
+                    .get(previous_account_id)
+                    .copied()
+                    .filter(|until| *until > now_ms)
+            };
+            if let Some(until_ms) = extended_cooldown_until {
+                if reason == "cooldown_ended" {
+                    let wait_ms = (until_ms - now_ms).max(0) as u64 + 500;
                     tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
-                    rt.mark_override_recovered(&pid, &mid, &prev_id, pinned_at_ms, &reason_owned);
-                });
+                    continue;
+                }
+                return;
+            }
+            let should_notify = {
+                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let key = (pool_id.to_string(), model_id.to_string());
+                let Some(ov) = g.manual_overrides.get_mut(&key) else {
+                    return;
+                };
+                if ov.previous_account_id != previous_account_id
+                    || ov.pinned_at_ms != pinned_at_ms
+                    || ov.previous_recovered
+                {
+                    return;
+                }
+                ov.previous_recovered = true;
+                ov.recovery_reason = Some(reason.to_string());
+                true
+            };
+            if should_notify {
+                self.emit_recovery_alert(pool_id, model_id, previous_account_id, pinned_at_ms, reason);
+                self.notify_cockpit_changed();
             }
             return;
-        }
-        let should_notify = {
-            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let key = (pool_id.to_string(), model_id.to_string());
-            let Some(ov) = g.manual_overrides.get_mut(&key) else {
-                return;
-            };
-            if ov.previous_account_id != previous_account_id
-                || ov.pinned_at_ms != pinned_at_ms
-                || ov.previous_recovered
-            {
-                return;
-            }
-            ov.previous_recovered = true;
-            ov.recovery_reason = Some(reason.to_string());
-            true
-        };
-        if should_notify {
-            self.emit_recovery_alert(pool_id, model_id, previous_account_id, pinned_at_ms, reason);
-            self.notify_cockpit_changed();
         }
     }
 
@@ -1534,17 +1543,31 @@ impl GatewayRuntime {
         }
         let rt = Arc::clone(self);
         tokio::spawn(async move {
-            let settings = crate::commands::load_app_settings(&db);
+            let Ok(settings) =
+                db_call(&db, |db| Ok::<_, String>(crate::commands::load_app_settings(db))).await
+            else {
+                return;
+            };
             if !(settings.quota_alert_enabled || settings.capsule_enabled) {
                 return;
             }
-            if crate::commands::is_migration_frozen(&db) {
+            let Ok(frozen) =
+                db_call(&db, |db| Ok::<_, String>(crate::commands::is_migration_frozen(db)))
+                    .await
+            else {
+                return;
+            };
+            if frozen {
                 return;
             }
             let Ok(backup_guard) = backup_rwlock.try_read() else {
                 return;
             };
-            let accounts = db.list_accounts(None).unwrap_or_default();
+            let Ok(accounts) =
+                db_call(&db, |db| db.list_accounts(None).map_err(|e| e.to_string())).await
+            else {
+                return;
+            };
             let Some(acc) = accounts.iter().find(|a| a.id == account_id) else {
                 return;
             };
@@ -1584,13 +1607,26 @@ impl GatewayRuntime {
                 g.passive_refresh_last_ms
                     .insert(account_id.clone(), now_check);
             }
-            let Ok((_, cred)) = db.get_account_credential(&master_key, &account_id) else {
+            let Ok(cred) = db_call(&db, {
+                let account_id = account_id.clone();
+                move |db| {
+                    db.get_account_credential(&master_key, &account_id)
+                        .map(|(_, cred)| cred)
+                        .map_err(|e| e.to_string())
+                }
+            })
+            .await
+            else {
                 return;
             };
             let Ok(snap) = adapter.inspect_quota(&cred).await else {
                 return;
             };
-            let _ = db.save_quota_snapshot(&account_id, &snap);
+            db_best_effort(&db, "save_quota_snapshot", {
+                let account_id = account_id.clone();
+                move |db| db.save_quota_snapshot(&account_id, &snap)
+            })
+            .await;
             drop(backup_guard);
             rt.evaluate_cockpit_alerts_async();
         });

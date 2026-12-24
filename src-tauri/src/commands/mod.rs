@@ -568,8 +568,11 @@ pub(crate) async fn schedule_import_quota_check(
     let gateway_bg = Arc::clone(gateway);
     tokio::spawn(async move {
         let _guard = scheduler_bg.acquire_tool_guard(&tool_id_bg).await;
-        let Ok((latest_summary, latest_cred)) =
-            db_bg.get_account_credential(&key_bg, &account_id_bg)
+        let Ok((latest_summary, latest_cred)) = crate::storage::db_call(&db_bg, {
+            let account_id_bg = account_id_bg.clone();
+            move |db| db.get_account_credential(&key_bg, &account_id_bg).map_err(|e| e.to_string())
+        })
+        .await
         else {
             return;
         };

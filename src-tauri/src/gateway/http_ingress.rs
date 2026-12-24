@@ -2848,19 +2848,13 @@ pub(super) async fn handle_http_connection(
         simulated: false,
         attempts,
     };
+    // 先把响应发给客户端，再落库：两次存储写入（轨迹 + 号池统计）都要抢同一把 DB 互斥锁，
+    // 批量查额持锁时会把客户端响应时延拖住。落库改为响应之后的 fire-and-forget。
     let trace_for_db = trace.clone();
-    db_best_effort(&db, "append_and_finalize_routing_trace", move |db| {
-        db.append_and_finalize_routing_trace(&trace_for_db)
-    })
-    .await;
     let pool_id = pool.id.clone();
     let failover_success = trace.status == RoutingTraceStatus::FailoverSuccess;
-    db_best_effort(&db, "increment_pool_stats", move |db| {
-        db.increment_pool_stats(&pool_id, failover_success, actual_affinity_hit)
-    })
-    .await;
 
-    if let Some(raw_compact) = final_compact_body {
+    let resp_result = if let Some(raw_compact) = final_compact_body {
         write_http_response(
             stream,
             "200 OK",
@@ -2897,7 +2891,22 @@ pub(super) async fn handle_http_connection(
             &[],
         )
         .await
-    }
+    };
+
+    let db_for_writes = Arc::clone(&db);
+    tokio::spawn(async move {
+        db_best_effort(
+            &db_for_writes,
+            "append_and_finalize_routing_trace",
+            move |db| db.append_and_finalize_routing_trace(&trace_for_db),
+        )
+        .await;
+        db_best_effort(&db_for_writes, "increment_pool_stats", move |db| {
+            db.increment_pool_stats(&pool_id, failover_success, actual_affinity_hit)
+        })
+        .await;
+    });
+    resp_result
 }
 
 pub(super) fn stream_from_reader(reader: BufReader<&mut TcpStream>) -> &mut TcpStream {

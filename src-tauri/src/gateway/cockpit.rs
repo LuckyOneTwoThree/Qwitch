@@ -784,13 +784,19 @@ fn compute_pool_bottleneck(
         })
         .or_else(|| {
             scored_vec.into_iter().max_by(|a, b| {
-                // 优先最严重健康等级；同等级内按剩余百分比更低 / 重置更早排序。
+                // 优先最严重健康等级；同等级内**同工具**才按剩余百分比更低 / 重置更早排序
+                // （各家额度量纲不同，跨工具比百分比违反「禁止跨工具比较剩余百分比」红线）。
                 a.5.cmp(&b.5)
-                    .then_with(|| match (a.2.remaining_percent, b.2.remaining_percent) {
-                        (Some(pa), Some(pb)) => pb.cmp(&pa),
-                        (Some(_), None) => std::cmp::Ordering::Greater,
-                        (None, Some(_)) => std::cmp::Ordering::Less,
-                        (None, None) => std::cmp::Ordering::Equal,
+                    .then_with(|| {
+                        if a.0.tool_id != b.0.tool_id {
+                            return std::cmp::Ordering::Equal;
+                        }
+                        match (a.2.remaining_percent, b.2.remaining_percent) {
+                            (Some(pa), Some(pb)) => pb.cmp(&pa),
+                            (Some(_), None) => std::cmp::Ordering::Greater,
+                            (None, Some(_)) => std::cmp::Ordering::Less,
+                            (None, None) => std::cmp::Ordering::Equal,
+                        }
                     })
                     .then_with(
                         || match (a.2.reset_at.as_deref(), b.2.reset_at.as_deref()) {

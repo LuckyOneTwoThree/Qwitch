@@ -1546,9 +1546,15 @@ pub fn to_upstream_anthropic_body(
         }
     }
 
+    // Chat Completions 客户端常不传 max_tokens；Anthropic 协议却必填。
+    // 优先用模型目录里声明的输出上限，缺省才退回 4096 —— 否则长回答会被静默腰斩。
+    let default_max_tokens = {
+        let (_, out) = crate::domain::resolve_model_limits(None, upstream_model);
+        out.filter(|&n| n > 0).unwrap_or(4096)
+    };
     let mut body = json!({
         "model": upstream_model,
-        "max_tokens": ir.max_tokens.unwrap_or(4096),
+        "max_tokens": ir.max_tokens.unwrap_or(default_max_tokens),
         "messages": msgs,
         "stream": stream
     });

@@ -1111,6 +1111,35 @@ pub(super) async fn handle_http_connection(
                 };
                 tokio::time::sleep(std::time::Duration::from_millis(wait_ms + 60 + jitter_ms))
                     .await;
+                // 冷却宽限期可能长达十余秒：醒来后再确认 Agent 未被用户手动暂停，
+                // 否则会在暂停期间继续把请求打给上游。
+                if runtime.is_agent_paused(&caller_agent_id) {
+                    let body = if path == "/v1/messages" {
+                        json!({
+                            "type": "error",
+                            "error": {
+                                "type": "permission_error",
+                                "message": "ERR_GATEWAY_AGENT_PAUSED"
+                            }
+                        })
+                    } else {
+                        json!({
+                            "error": {
+                                "message": "ERR_GATEWAY_AGENT_PAUSED",
+                                "type": "agent_paused_by_user",
+                                "code": "agent_paused_by_user"
+                            }
+                        })
+                    };
+                    return write_http_response(
+                        stream,
+                        "403 Forbidden",
+                        "application/json",
+                        body.to_string().as_bytes(),
+                        &[],
+                    )
+                    .await;
+                }
                 let cooldowns_after = runtime.cooldown_snapshot();
                 let now_after = chrono::Utc::now().timestamp_millis();
                 for m in &mut pool.members {

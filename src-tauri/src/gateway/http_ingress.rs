@@ -956,6 +956,10 @@ pub(super) async fn handle_http_connection(
                             Ok((code, resp_len)) => {
                                 let ok = (200..300).contains(&code);
                                 let latency_ms = t_start.elapsed().as_millis() as u64;
+                                let input_est =
+                                    String::from_utf8_lossy(&body_bytes).chars().count().max(16)
+                                        as u64;
+                                let output_est = (resp_len / 4) as u64;
                                 let trace = RoutingTraceItem {
                                     id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
                                     timestamp: now_local_hms(),
@@ -976,9 +980,11 @@ pub(super) async fn handle_http_connection(
                                     },
                                     cache_affinity_hit: false,
                                     ttft_ms: latency_ms,
-                                    total_tokens: (resp_len / 4) as u64,
-                                    input_tokens: (resp_len / 4) as u64,
-                                    output_tokens: 0,
+                                    // 直通不解析 usage：按字符数估输入、按字节数估输出，
+                                    // 避免把全部 token 算成输入导致「输出 TPS 恒为 0」。
+                                    total_tokens: input_est + output_est,
+                                    input_tokens: input_est,
+                                    output_tokens: output_est,
                                     cache_read_tokens: 0,
                                     cache_write_tokens: 0,
                                     reasoning_tokens: 0,

@@ -739,6 +739,8 @@ pub enum MigrationWarning {
     LegacyAadRows(usize),
     /// 历史 PII 脱敏未完成，负载为底层错误原因
     LegacyPiiRedaction(String),
+    /// 启动扫描外部插件时被跳过的目录（每条为「目录名：原因」）
+    ExternalPluginsSkipped(Vec<String>),
 }
 
 /// 把结构化告警渲染成弹窗正文（多条之间空行分隔）。
@@ -765,6 +767,11 @@ fn migration_warning_line(locale: ResolvedLocale, warning: &MigrationWarning) ->
         (ResolvedLocale::ZhCn, MigrationWarning::LegacyPiiRedaction(e)) => {
             format!("历史数据脱敏未完成：{e}")
         }
+        (ResolvedLocale::ZhCn, MigrationWarning::ExternalPluginsSkipped(list)) => format!(
+            "有 {} 个外部插件目录在启动时被跳过（可能因 schema 版本不兼容或清单校验失败）：\n{}",
+            list.len(),
+            list.join("\n")
+        ),
 
         (ResolvedLocale::ZhTw, MigrationWarning::CredentialSaltUpgrade(e)) => {
             format!("憑證指紋加鹽升級未完成：{e}")
@@ -779,6 +786,11 @@ fn migration_warning_line(locale: ResolvedLocale, warning: &MigrationWarning) ->
         (ResolvedLocale::ZhTw, MigrationWarning::LegacyPiiRedaction(e)) => {
             format!("歷史資料脫敏未完成：{e}")
         }
+        (ResolvedLocale::ZhTw, MigrationWarning::ExternalPluginsSkipped(list)) => format!(
+            "有 {} 個外部外掛目錄在啟動時被跳過（可能因 schema 版本不相容或清單校驗失敗）：\n{}",
+            list.len(),
+            list.join("\n")
+        ),
 
         (ResolvedLocale::En, MigrationWarning::CredentialSaltUpgrade(e)) => {
             format!("Credential fingerprint salt upgrade did not finish: {e}")
@@ -794,6 +806,11 @@ fn migration_warning_line(locale: ResolvedLocale, warning: &MigrationWarning) ->
         (ResolvedLocale::En, MigrationWarning::LegacyPiiRedaction(e)) => {
             format!("Historical data redaction did not finish: {e}")
         }
+        (ResolvedLocale::En, MigrationWarning::ExternalPluginsSkipped(list)) => format!(
+            "{} external plugin folder(s) were skipped on startup (possibly due to schema version mismatch or manifest validation failure):\n{}",
+            list.len(),
+            list.join("\n")
+        ),
     }
 }
 

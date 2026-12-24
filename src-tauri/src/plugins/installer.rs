@@ -532,10 +532,30 @@ pub fn remove_external_plugin_dir(data_dir: &Path, plugin_id: &str) -> Result<bo
     Ok(true)
 }
 
+/// 扫描外部插件目录时被跳过的目录（供启动期告警通道提示用户，而不是只写 stderr）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedPluginDir {
+    pub dir_name: String,
+    pub reason: String,
+}
+
 pub fn scan_external_plugins_v2(data_dir: &Path) -> Vec<(PathBuf, PluginManifest, String)> {
+    scan_external_plugins_v2_with_skips(data_dir).0
+}
+
+/// 与 [`scan_external_plugins_v2`] 相同，但额外返回被跳过的目录及原因。
+///
+/// 启动期调用方用这些跳过原因走 `MigrationWarning` 告警通道：否则升级 schema 后
+/// 旧插件会被静默跳过，用户只看到插件从列表消失、没有任何提示。
+pub fn scan_external_plugins_v2_with_skips(
+    data_dir: &Path,
+) -> (
+    Vec<(PathBuf, PluginManifest, String)>,
+    Vec<SkippedPluginDir>,
+) {
     let root = plugins_root_dir(data_dir);
     let Ok(entries) = std::fs::read_dir(&root) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
@@ -552,6 +572,7 @@ pub fn scan_external_plugins_v2(data_dir: &Path) -> Vec<(PathBuf, PluginManifest
     dirs.sort();
 
     let mut out = Vec::new();
+    let mut skipped = Vec::new();
     for dir in dirs {
         let Some(dir_name) = dir.file_name().and_then(|n| n.to_str()) else {
             continue;
@@ -565,14 +586,25 @@ pub fn scan_external_plugins_v2(data_dir: &Path) -> Vec<(PathBuf, PluginManifest
                         "[Qwitch] 跳过外部插件目录 {dir:?}: manifest id `{}` 与目录名 `{dir_name}` 不一致",
                         manifest.id
                     );
+                    skipped.push(SkippedPluginDir {
+                        dir_name: dir_name.to_string(),
+                        reason: format!(
+                            "manifest id `{}` 与目录名 `{dir_name}` 不一致",
+                            manifest.id
+                        ),
+                    });
                 }
             }
             Err(err) => {
                 eprintln!("[Qwitch] 跳过外部插件目录 {dir:?}: {err}");
+                skipped.push(SkippedPluginDir {
+                    dir_name: dir_name.to_string(),
+                    reason: err,
+                });
             }
         }
     }
-    out
+    (out, skipped)
 }
 
 #[cfg(test)]
@@ -857,6 +889,41 @@ mod tests {
                 "expected ERR_PLUGIN_ID_ALIAS_CONFLICT for {alias}, got: {err}"
             );
         }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_with_skips_reports_invalid_external_plugin_dirs() {
+        let root = std::env::temp_dir().join(format!("qwitch_scan_skip_{}", Uuid::new_v4()));
+        let plugins_root = plugins_root_dir(&root);
+        let bad = plugins_root.join("bad_plugin");
+        std::fs::create_dir_all(&bad).unwrap();
+        // schemaVersion 与当前常量不一致：扫描应跳过并给出原因
+        std::fs::write(
+            bad.join("manifest.json"),
+            serde_json::json!({
+                "schemaVersion": 999,
+                "id": "bad_plugin",
+                "name": "Bad",
+                "version": "0.1.0",
+                "kind": "egress",
+                "transport": "declarative",
+                "egressProfile": { "wireProtocols": ["openai_chat"] }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let (scanned, skipped) = scan_external_plugins_v2_with_skips(&root);
+        assert!(scanned.is_empty());
+        assert_eq!(skipped.len(), 1, "skipped={skipped:?}");
+        assert_eq!(skipped[0].dir_name, "bad_plugin");
+        assert!(
+            skipped[0].reason.contains("ERR_PLUGIN_SCHEMA_UNSUPPORTED"),
+            "unexpected reason: {}",
+            skipped[0].reason
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

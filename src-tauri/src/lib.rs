@@ -387,6 +387,21 @@ pub fn run() {
                     eprintln!("Qwitch 启动同步开机自启配置失败: {e}");
                 }
             }
+            // 启动期扫描外部插件目录：被跳过的目录（schema 不兼容 / 清单校验失败）
+            // 必须走告警通道提示用户，而不是只在 stderr 里留下一行。
+            let (scanned_external_plugins, skipped_external_plugins) =
+                plugins::scan_external_plugins_v2_with_skips(&data_dir);
+            if !skipped_external_plugins.is_empty() {
+                let list: Vec<String> = skipped_external_plugins
+                    .iter()
+                    .map(|s| format!("{}: {}", s.dir_name, s.reason))
+                    .collect();
+                runtime_log::warn(
+                    "startup",
+                    &format!("{} external plugin dir(s) skipped", list.len()),
+                );
+                migration_warnings.push(i18n::MigrationWarning::ExternalPluginsSkipped(list));
+            }
             // 安全迁移未完成时，先暂存告警文案，等 RunEvent::Ready 事件循环就绪后在主线程弹窗，
             // 避免 macOS 下 NSApplication::isRunning() 尚为 false 时调用 rfd 触发 panic。
             if !migration_warnings.is_empty() {
@@ -404,7 +419,7 @@ pub fn run() {
             ));
             let mut plugin_registry = plugins::PluginRegistry::new_with_builtins();
             let stored_states = db.list_plugin_states().unwrap_or_default();
-            for (dir, manifest, actual_hash) in plugins::scan_external_plugins_v2(&data_dir) {
+            for (dir, manifest, actual_hash) in scanned_external_plugins {
                 let matched_state = stored_states.iter().find(|s| {
                     s.plugin_id == manifest.id
                         && s.source == "external"

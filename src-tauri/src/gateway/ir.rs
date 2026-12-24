@@ -1862,7 +1862,16 @@ pub fn parse_openai_responses_json(parsed: &Value, model: &str) -> Option<IrResp
     let finish_reason = if !tool_calls.is_empty() {
         "tool_calls".to_string()
     } else if status == "incomplete" {
-        "max_tokens".to_string()
+        // Responses 的 `incomplete` 有多种原因：`max_output_tokens`（截断）与
+        // `content_filter`（被审核拦截）语义完全不同。后者若误报为截断，客户端会
+        // 反复重发被拦内容。按 `incomplete_details.reason` 区分，未知原因按截断处理。
+        match parsed
+            .pointer("/incomplete_details/reason")
+            .and_then(Value::as_str)
+        {
+            Some("content_filter") => "content_filter".to_string(),
+            _ => "max_tokens".to_string(),
+        }
     } else {
         "stop".to_string()
     };
@@ -3324,6 +3333,32 @@ mod tests {
         assert_eq!(ir_from_sse.text, "Done.");
         assert_eq!(ir_from_sse.tool_calls.len(), 1);
         assert_eq!(ir_from_sse.tool_calls[0].1, "bash");
+    }
+
+    #[test]
+    fn incomplete_response_distinguishes_content_filter_from_max_tokens() {
+        let filtered = json!({
+            "id": "resp_1",
+            "status": "incomplete",
+            "incomplete_details": { "reason": "content_filter" },
+            "output": [{ "type": "message", "content": [{ "type": "output_text", "text": "" }] }]
+        });
+        let ir = parse_openai_responses_json(&filtered, "gpt-5.4").expect("json");
+        assert_eq!(ir.finish_reason, "content_filter");
+
+        let truncated = json!({
+            "id": "resp_2",
+            "status": "incomplete",
+            "incomplete_details": { "reason": "max_output_tokens" },
+            "output": []
+        });
+        let ir = parse_openai_responses_json(&truncated, "gpt-5.4").expect("json");
+        assert_eq!(ir.finish_reason, "max_tokens");
+
+        // 缺少 incomplete_details 时保持既有兜底：按截断处理。
+        let unknown = json!({ "id": "resp_3", "status": "incomplete", "output": [] });
+        let ir = parse_openai_responses_json(&unknown, "gpt-5.4").expect("json");
+        assert_eq!(ir.finish_reason, "max_tokens");
     }
 
     #[test]

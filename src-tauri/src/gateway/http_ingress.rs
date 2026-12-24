@@ -36,9 +36,9 @@ use super::upstream_call::{
 };
 use super::upstream_classify::{
     auth_expired_reason, is_account_unusable_message, is_auth_expired_response,
-    is_concurrency_limit_response, is_doubao_moderation_block, is_risk_challenge_response,
-    is_session_cap_body, is_transient_transport_error, normalize_success_body_error,
-    redact_upstream_body,
+    is_concurrency_limit_response, is_doubao_moderation_block, is_model_scoped_rate_limit,
+    is_risk_challenge_response, is_session_cap_body, is_transient_transport_error,
+    normalize_success_body_error, redact_upstream_body,
 };
 use super::upstream_send::send_upstream_stream;
 use super::urlguard::is_valid_loopback_host;
@@ -1711,8 +1711,13 @@ pub(super) async fn handle_http_connection(
                                                 &cand.tool_id,
                                                 is_session_cap,
                                             );
-                                            runtime.set_member_cooldown(
+                                            apply_rate_limit_cooldown(
+                                                &runtime,
+                                                &cand.tool_id,
                                                 &cand.account_id,
+                                                &plan.effective_model,
+                                                is_session_cap,
+                                                reason,
                                                 chrono::Utc::now().timestamp_millis()
                                                     + (cool_sec as i64) * 1000,
                                             );
@@ -1837,8 +1842,13 @@ pub(super) async fn handle_http_connection(
                                 let is_session_cap = is_session_cap_body(&body_txt);
                                 let cool_sec =
                                     rate_limit_cooldown_secs(&pool, &cand.tool_id, is_session_cap);
-                                runtime.set_member_cooldown(
+                                apply_rate_limit_cooldown(
+                                    &runtime,
+                                    &cand.tool_id,
                                     &cand.account_id,
+                                    &plan.effective_model,
+                                    is_session_cap,
+                                    &body_txt,
                                     chrono::Utc::now().timestamp_millis()
                                         + (cool_sec as i64) * 1000,
                                 );
@@ -2447,8 +2457,13 @@ pub(super) async fn handle_http_connection(
                 Ok((code, err_body)) if is_concurrency_limit_response(code, &err_body) => {
                     let is_session_cap = is_session_cap_body(&err_body);
                     let cool_sec = rate_limit_cooldown_secs(&pool, &cand.tool_id, is_session_cap);
-                    runtime.set_member_cooldown(
+                    apply_rate_limit_cooldown(
+                        &runtime,
+                        &cand.tool_id,
                         &cand.account_id,
+                        &plan.effective_model,
+                        is_session_cap,
+                        &err_body,
                         chrono::Utc::now().timestamp_millis() + (cool_sec as i64) * 1000,
                     );
                     attempts.push(RoutingAttempt {
@@ -2964,6 +2979,23 @@ pub(super) async fn handle_http_connection(
 
 pub(super) fn stream_from_reader(reader: BufReader<&mut TcpStream>) -> &mut TcpStream {
     reader.into_inner()
+}
+
+/// 限流冷却落点：按模型计量的限流只冷却「账号 × 模型」，其它一律整号冷却。
+fn apply_rate_limit_cooldown(
+    runtime: &GatewayRuntime,
+    tool_id: &str,
+    account_id: &str,
+    model_id: &str,
+    is_session_cap: bool,
+    body_txt: &str,
+    until_ms: i64,
+) {
+    if is_model_scoped_rate_limit(tool_id, is_session_cap, body_txt) {
+        runtime.set_member_model_cooldown(account_id, model_id, until_ms);
+    } else {
+        runtime.set_member_cooldown(account_id, until_ms);
+    }
 }
 
 /// 构造 429 / 并发上限轨迹明细：保留标准错误码前缀，并附带脱敏截断后的上游响应摘要，

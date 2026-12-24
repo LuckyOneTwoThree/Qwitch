@@ -95,6 +95,32 @@ fn is_fallback_api_key_member(m: &PoolMember) -> bool {
     crate::domain::is_fallback_api_key_member(&m.tool_id, m.tier)
 }
 
+/// 运行期「账号 × 模型」冷却键：某账号的某个模型触发限流（如每日模型额度用尽）时，
+/// 只冷却该模型，不连带同账号下仍有额度的其它模型。
+pub(crate) fn model_cooldown_key(account_id: &str, model_id: &str) -> String {
+    let (_, bare) = crate::domain::split_scoped_model_id(model_id);
+    format!("{account_id}::model::{}", bare.trim().to_ascii_lowercase())
+}
+
+/// 成员对目标模型的有效冷却截止时间：整号冷却、模型级冷却与成员自带冷却取最大值。
+pub(crate) fn effective_member_cooldown(
+    cooldowns: &HashMap<String, i64>,
+    account_id: &str,
+    model_id: &str,
+    member_cool: Option<i64>,
+) -> Option<i64> {
+    [
+        cooldowns.get(account_id).copied(),
+        cooldowns
+            .get(&model_cooldown_key(account_id, model_id))
+            .copied(),
+        member_cool,
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+}
+
 /// 判断两个模型 ID 是否指向同一模型（兼容 `tool_id/model` 与裸 `model` 写法，不跨不同厂商作用域匹配）。
 pub(crate) fn model_ids_equivalent(a: &str, b: &str) -> bool {
     if a == b {
@@ -151,10 +177,8 @@ fn collect_for_model(
             continue;
         }
         // 码道有专用签名上游，只读凭据同样可被调度（不再跳过）
-        let runtime_cool = [cooldowns.get(&m.account_id).copied(), m.cooldown_until_ms]
-            .into_iter()
-            .flatten()
-            .max();
+        let runtime_cool =
+            effective_member_cooldown(cooldowns, &m.account_id, target_model, m.cooldown_until_ms);
         if runtime_cool.is_some_and(|until| until > now_ms) {
             continue;
         }
@@ -556,23 +580,25 @@ pub fn next_available_at_with_context(
         if requires_images && !member_supports_vision(&m.tool_id) {
             continue;
         }
-        let model_matches = targets.iter().any(|t| {
+        let matched_target = targets.iter().find(|t| {
             let (scoped, bare_t) = crate::domain::split_scoped_model_id(t);
             let scoped_ok = scoped.is_none_or(|tid| tid == m.tool_id);
             scoped_ok
                 && m.supported_models
                     .iter()
-                    .any(|s| s == t || crate::domain::split_scoped_model_id(s).1 == bare_t)
+                    .any(|s| s == *t || crate::domain::split_scoped_model_id(s).1 == bare_t)
         });
         // `enabled == false` 是用户显式关掉的，不算「等一会儿就好」；
         // 但 `enabled == true` 且只在冷却的成员才是我们要等的那一个。
-        if !m.enabled || !model_matches {
+        let Some(matched_target) = matched_target.filter(|_| m.enabled) else {
             continue;
-        }
-        let until = [cooldowns.get(&m.account_id).copied(), m.cooldown_until_ms]
-            .into_iter()
-            .flatten()
-            .max();
+        };
+        let until = effective_member_cooldown(
+            cooldowns,
+            &m.account_id,
+            matched_target,
+            m.cooldown_until_ms,
+        );
         match until {
             // 还有成员是热的：说明请求被别的原因挡住（配置护栏等），等冷却没用
             Some(u) if u <= now_ms => return None,
@@ -587,6 +613,29 @@ pub fn next_available_at_with_context(
 mod tests {
     use super::*;
     use crate::domain::{PoolModelPolicy, UpstreamChannel};
+
+    #[test]
+    fn model_scoped_cooldown_only_blocks_that_model_on_the_account() {
+        let mut cooldowns: HashMap<String, i64> = HashMap::new();
+        cooldowns.insert(model_cooldown_key("acc-1", "workbuddy/deepseek-v4"), 9_000);
+        assert_eq!(
+            effective_member_cooldown(&cooldowns, "acc-1", "deepseek-v4", None),
+            Some(9_000)
+        );
+        assert_eq!(
+            effective_member_cooldown(&cooldowns, "acc-1", "glm-5", None),
+            None
+        );
+        assert_eq!(
+            effective_member_cooldown(&cooldowns, "acc-2", "deepseek-v4", None),
+            None
+        );
+        cooldowns.insert("acc-1".into(), 12_000);
+        assert_eq!(
+            effective_member_cooldown(&cooldowns, "acc-1", "glm-5", Some(5_000)),
+            Some(12_000)
+        );
+    }
 
     fn make_member(
         id: &str,

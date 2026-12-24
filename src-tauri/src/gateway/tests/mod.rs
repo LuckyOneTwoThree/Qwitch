@@ -4722,6 +4722,23 @@ fn is_risk_challenge_response_recognizes_trae_access_rejected() {
 }
 
 #[test]
+fn minimax_1008_and_model_scoped_rate_limit_classification() {
+    use crate::gateway::upstream_classify::{
+        is_concurrency_limit_response, is_minimax_1008_body, is_model_scoped_rate_limit,
+    };
+    let body = r#"{"base_resp":{"status_code":1008,"status_msg":"insufficient balance"}}"#;
+    assert!(is_minimax_1008_body(body));
+    assert!(is_minimax_1008_body(r#"{"code":"1008"}"#));
+    assert!(!is_minimax_1008_body(r#"{"code":1000}"#));
+    assert!(is_concurrency_limit_response(200, body));
+    assert!(is_model_scoped_rate_limit("minimax_code_cn", false, body));
+    assert!(!is_model_scoped_rate_limit("minimax_code_cn", false, "{}"));
+    assert!(is_model_scoped_rate_limit("workbuddy", false, "{}"));
+    assert!(!is_model_scoped_rate_limit("workbuddy", true, "{}"));
+    assert!(!is_model_scoped_rate_limit("trae_cn", false, body));
+}
+
+#[test]
 fn url_validation_blocks_authority_confusion_and_invalid_defaults() {
     for bad in [
         "http://attacker.com?@127.0.0.1",

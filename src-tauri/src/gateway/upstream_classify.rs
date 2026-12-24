@@ -30,7 +30,7 @@ pub(super) fn is_auth_expired_response(code: u16, body: &str) -> bool {
 
 /// 判定一次上游响应是否为「限流 / 并发会话数上限」——可短暂冷却并尝试 Failover 下一账号。
 pub(super) fn is_concurrency_limit_response(code: u16, body: &str) -> bool {
-    if code == 429 {
+    if code == 429 || is_minimax_1008_body(body) {
         return true;
     }
     let lower = body.to_ascii_lowercase();
@@ -40,6 +40,31 @@ pub(super) fn is_concurrency_limit_response(code: u16, body: &str) -> bool {
         // 必须按限流处理：给账号打冷却并故障转移，否则限流账号会一直被优先打爆。
         || lower.contains("exceeded the rate limit")
         || lower.contains("rate limit exceeded")
+}
+
+/// MiniMax 的 `1008`（模型额度/余额不足）：业务码在响应体里，HTTP 状态可能是 200/4xx。
+pub(super) fn is_minimax_1008_body(body: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(body.trim()) else {
+        return false;
+    };
+    let is_1008 = |x: Option<&Value>| match x {
+        Some(Value::Number(n)) => n.as_i64() == Some(1008),
+        Some(Value::String(s)) => s.trim() == "1008",
+        _ => false,
+    };
+    is_1008(v.get("status_code"))
+        || is_1008(v.get("code"))
+        || is_1008(v.pointer("/base_resp/status_code"))
+        || is_1008(v.pointer("/error/code"))
+}
+
+/// 限流是否只应冷却「账号 × 模型」而非整号：
+/// WorkBuddy 系的每日模型额度、MiniMax 的 1008 都是按模型计量，
+/// 并发会话上限（`TM.00001041`）则是账号级，仍整号冷却。
+pub(super) fn is_model_scoped_rate_limit(tool_id: &str, is_session_cap: bool, body: &str) -> bool {
+    !is_session_cap
+        && ((tool_id == "minimax_code_cn" && is_minimax_1008_body(body))
+            || matches!(tool_id, "workbuddy" | "workbuddy_ai"))
 }
 
 /// 判定一次上游响应是否为「风控 / 人机验证挑战」——需要把账号冷却一段时间，

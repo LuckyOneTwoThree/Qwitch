@@ -438,6 +438,67 @@ pub fn build_qoder_messages(
     })
 }
 
+/// 内联展开工具 JSON Schema 里的本地 `$ref`（`#/$defs/..`、`#/definitions/..` 等 JSON Pointer）。
+///
+/// 部分 Qoder 模型会拒绝带 `$ref` / `$defs` 的工具定义（MCP / Claude Code / Codex 工具很常见）。
+/// 环引用与无法解析的引用降级为 `{"type":"object"}`，最终结果不再含 `$ref` 与顶层 `$defs`。
+pub(crate) fn resolve_schema_refs(schema: &Value) -> Value {
+    fn walk(node: &Value, root: &Value, visiting: &mut Vec<String>, depth: usize) -> Value {
+        if depth > 16 {
+            return json!({ "type": "object" });
+        }
+        match node {
+            Value::Object(map) => {
+                if let Some(Value::String(r)) = map.get("$ref") {
+                    let target = r.strip_prefix('#').and_then(|p| {
+                        if p.is_empty() {
+                            Some(root)
+                        } else {
+                            root.pointer(p)
+                        }
+                    });
+                    let Some(target) = target else {
+                        return json!({ "type": "object" });
+                    };
+                    if visiting.iter().any(|v| v == r) {
+                        return json!({ "type": "object" });
+                    }
+                    visiting.push(r.clone());
+                    let mut resolved = walk(target, root, visiting, depth + 1);
+                    visiting.pop();
+                    if let Value::Object(ref mut out) = resolved {
+                        for (k, v) in map {
+                            if k != "$ref" {
+                                out.insert(k.clone(), walk(v, root, visiting, depth + 1));
+                            }
+                        }
+                    }
+                    return resolved;
+                }
+                let mut out = serde_json::Map::with_capacity(map.len());
+                for (k, v) in map {
+                    out.insert(k.clone(), walk(v, root, visiting, depth + 1));
+                }
+                Value::Object(out)
+            }
+            Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .map(|v| walk(v, root, visiting, depth + 1))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    let mut visiting = Vec::new();
+    let mut out = walk(schema, schema, &mut visiting, 0);
+    if let Value::Object(ref mut map) = out {
+        map.remove("$defs");
+        map.remove("definitions");
+    }
+    out
+}
+
 /// 生成 `agent_chat_generation` 的明文 body（之后再 encodeBody）。
 #[allow(clippy::too_many_arguments)]
 pub fn build_qoder_body(
@@ -521,7 +582,9 @@ pub fn build_qoder_body(
                         "function": {
                             "name": name,
                             "description": f.get("description").and_then(Value::as_str).unwrap_or(""),
-                            "parameters": f.get("parameters").cloned().unwrap_or(json!({"type":"object","properties":{}})),
+                            "parameters": resolve_schema_refs(
+                                &f.get("parameters").cloned().unwrap_or(json!({"type":"object","properties":{}})),
+                            ),
                         }
                     }));
                 }
@@ -537,7 +600,7 @@ pub fn build_qoder_body(
                     "function": {
                         "name": name,
                         "description": t.get("description").and_then(Value::as_str).unwrap_or(""),
-                        "parameters": params,
+                        "parameters": resolve_schema_refs(&params),
                     }
                 }))
             })
@@ -552,6 +615,35 @@ pub fn build_qoder_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_schema_refs_inlines_defs_keeps_siblings_and_survives_cycles() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "item": { "$ref": "#/$defs/Item", "description": "the item" },
+                "node": { "$ref": "#/$defs/Node" },
+                "gone": { "$ref": "#/$defs/Missing" }
+            },
+            "$defs": {
+                "Item": { "type": "object", "properties": { "id": { "type": "string" } } },
+                "Node": { "type": "object", "properties": { "next": { "$ref": "#/$defs/Node" } } }
+            }
+        });
+        let out = resolve_schema_refs(&schema);
+        assert!(out.get("$defs").is_none());
+        assert_eq!(
+            out["properties"]["item"]["properties"]["id"]["type"],
+            "string"
+        );
+        assert_eq!(out["properties"]["item"]["description"], "the item");
+        assert_eq!(
+            out["properties"]["node"]["properties"]["next"],
+            json!({ "type": "object" })
+        );
+        assert_eq!(out["properties"]["gone"], json!({ "type": "object" }));
+        assert!(!out.to_string().contains("$ref"));
+    }
 
     #[test]
     fn body_codec_roundtrips() {

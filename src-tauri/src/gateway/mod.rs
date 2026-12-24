@@ -584,6 +584,24 @@ impl GatewayRuntime {
         self.invalidate_routing_snapshot();
     }
 
+    /// 仅冷却「账号 × 模型」（如 WorkBuddy 某模型每日额度用尽、MiniMax 1008），
+    /// 同账号下其它模型继续可用。
+    pub fn set_member_model_cooldown(
+        &self,
+        account_id: &str,
+        model_id: &str,
+        cooldown_until_ms: i64,
+    ) {
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.cooldowns.insert(
+                scheduler::model_cooldown_key(account_id, model_id),
+                cooldown_until_ms,
+            );
+        }
+        self.invalidate_routing_snapshot();
+    }
+
     pub fn clear_member_cooldown(&self, account_id: &str) {
         {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -742,6 +760,8 @@ impl GatewayRuntime {
         {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.cooldowns.remove(account_id);
+            let model_prefix = format!("{account_id}::model::");
+            g.cooldowns.retain(|k, _| !k.starts_with(&model_prefix));
             g.consecutive_failures.remove(account_id);
             g.passive_refresh_last_ms.remove(account_id);
             g.manual_overrides.retain(|_, ov| {

@@ -68,7 +68,9 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
     if manifest.schema_version != crate::plugins::MANIFEST_SCHEMA_VERSION {
         return Err(format!(
             "ERR_PLUGIN_SCHEMA_UNSUPPORTED|{} (schemaVersion {}/需要 {})",
-            manifest.id, manifest.schema_version, crate::plugins::MANIFEST_SCHEMA_VERSION
+            manifest.id,
+            manifest.schema_version,
+            crate::plugins::MANIFEST_SCHEMA_VERSION
         ));
     }
     if manifest.transport == PluginTransport::Builtin {

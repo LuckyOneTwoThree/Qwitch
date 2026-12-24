@@ -207,19 +207,13 @@ fn standard_egress_provides() -> EgressProvides {
 }
 
 pub fn builtin_default_manifests() -> Vec<PluginManifest> {
-    vec![
-        // --- 7 Builtin Egress Plugins ---
-        (crate::providers::trae_cn::PROVIDER.manifest)(),
-        (crate::providers::workbuddy::PROVIDER.manifest)(),
-        (crate::providers::workbuddy_ai::PROVIDER.manifest)(),
-        (crate::providers::qoder_cn::PROVIDER.manifest)(),
-        (crate::providers::minimax_code_cn::PROVIDER.manifest)(),
-        (crate::providers::lobsterai::PROVIDER.manifest)(),
-        (crate::providers::doubaowork::PROVIDER.manifest)(),
-        (crate::providers::codearts::PROVIDER.manifest)(),
-        (crate::providers::codex_sub::PROVIDER.manifest)(),
-        (crate::providers::github_copilot::PROVIDER.manifest)(),
-        (crate::providers::claude_sub::PROVIDER.manifest)(),
+    // 出口清单以 `providers::all()` 为唯一来源（含顺序）：新增厂商只改 `ALL`
+    // 即可在插件中心、账号列表与调度处同时出现，避免两份手抄清单漂移。
+    let mut out: Vec<PluginManifest> = crate::providers::all()
+        .iter()
+        .map(|p| (p.manifest)())
+        .collect();
+    out.extend([
         // --- 6 Builtin Ingress Plugins ---
         ingress_manifest(
             "dsh",
@@ -452,7 +446,8 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
                 declarative_wiring: None,
             },
         ),
-    ]
+    ]);
+    out
 }
 
 impl PluginRegistry {
@@ -1368,6 +1363,21 @@ mod tests {
         assert!(snapshot.egress_transports.contains_key("trae_cn"));
         assert!(snapshot.tool_adapters.is_empty());
         assert!(snapshot.model_discoverers.is_empty());
+    }
+
+    #[test]
+    fn builtin_egress_manifests_track_providers_all_in_order() {
+        // 插件中心的内置出口顺序必须与 providers::ALL（唯一真相源）完全一致。
+        let from_manifests: Vec<String> = builtin_default_manifests()
+            .into_iter()
+            .filter(|m| matches!(m.kind, PluginKind::Egress))
+            .map(|m| m.id)
+            .collect();
+        let from_providers: Vec<String> = crate::providers::all()
+            .iter()
+            .map(|p| p.id.to_string())
+            .collect();
+        assert_eq!(from_manifests, from_providers);
     }
 
     #[test]

@@ -87,8 +87,15 @@ pub fn plan_thinking(
 
     let mut plan = ThinkingPlan::default();
     match mode {
-        ThinkingMode::Off | ThinkingMode::Auto => {
-            // 标准协议下不发送 "none"/"adaptive"：关闭用省略表达，Auto 交给上游默认。
+        ThinkingMode::Auto => {
+            // 标准协议下不发送 "adaptive"：Auto 交给上游默认，如实反映上游行为，
+            // 不置 degraded（`auto -> auto` 是诚实的）。
+        }
+        ThinkingMode::Off => {
+            // 标准协议下不发送 "none"：关闭用省略表达。上游按自身默认执行，
+            // 因此必须标记降级，让 trace 写成 `thinking off -> default` 而不是
+            // 与事实相反的 `thinking off -> off`。
+            plan.degraded = true;
         }
         ThinkingMode::Effort(effort) => {
             apply_effort(&mut plan, effort, protocol, max_output);
@@ -465,6 +472,43 @@ mod tests {
             Some("thinking high -> on")
         );
         assert!(trace_note(None, "custom", WireProtocolKind::OpenaiChat, "gpt-5").is_none());
+    }
+
+    #[test]
+    fn trace_note_does_not_lie_when_standard_protocol_omits_thinking() {
+        // 标准协议下 Off 不发送 "none"，上游按自身默认执行 → trace 必须写 default 而非 off。
+        assert_eq!(
+            trace_note(
+                Some(ThinkingMode::Off),
+                "custom",
+                WireProtocolKind::OpenaiChat,
+                "gpt-5"
+            )
+            .as_deref(),
+            Some("thinking off -> default")
+        );
+        // Auto 的语义就是「交给上游决定」，`auto -> auto` 是诚实的，不标记降级。
+        assert_eq!(
+            trace_note(
+                Some(ThinkingMode::Auto),
+                "custom",
+                WireProtocolKind::OpenaiChat,
+                "gpt-5"
+            )
+            .as_deref(),
+            Some("thinking auto -> auto")
+        );
+        // 显式关闭在支持原生开关的厂商仍如实写 off。
+        assert_eq!(
+            trace_note(
+                Some(ThinkingMode::Off),
+                "qoder_cn",
+                WireProtocolKind::OpenaiChat,
+                "qwen4-max"
+            )
+            .as_deref(),
+            Some("thinking off -> off")
+        );
     }
 
     #[test]

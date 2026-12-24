@@ -324,6 +324,11 @@ pub fn normalize_tool_call_id(id: &str) -> String {
 
 /// 将任意来源的结束原因映射为 Anthropic `stop_reason`。
 fn map_finish_to_anthropic_stop(finish: &str, has_tools: bool) -> &'static str {
+    // 上游因 max_tokens 截断时，哪怕已经吐出部分工具调用，也必须如实报 max_tokens，
+    // 否则客户端会把半截调用当完整工具调用去执行。
+    if matches!(finish, "length" | "max_tokens") {
+        return "max_tokens";
+    }
     if has_tools {
         return "tool_use";
     }
@@ -2158,7 +2163,10 @@ pub fn to_openai_chat_response(resp: &IrResponse) -> Value {
             .collect();
         message.insert("tool_calls".into(), Value::Array(tc_arr));
     }
-    let finish_reason = if has_tools {
+    let finish_reason = if matches!(resp.finish_reason.as_str(), "length" | "max_tokens") {
+        // 截断优先于「有工具调用」：半截调用不能当正常 tool_calls 下发。
+        "length"
+    } else if has_tools {
         "tool_calls"
     } else {
         map_stop_to_openai_finish(&resp.finish_reason)
@@ -2345,7 +2353,10 @@ pub fn to_openai_chat_sse(resp: &IrResponse) -> String {
         out.push_str(&format!("data: {chunk}\n\n"));
     }
 
-    let finish_reason = if resp.tool_calls.is_empty() {
+    let finish_reason = if matches!(resp.finish_reason.as_str(), "length" | "max_tokens") {
+        // 截断优先于「有工具调用」：半截调用不能当正常 tool_calls 下发。
+        "length"
+    } else if resp.tool_calls.is_empty() {
         map_stop_to_openai_finish(&resp.finish_reason)
     } else {
         "tool_calls"
@@ -3296,6 +3307,30 @@ mod tests {
         // 预算必须小于 max_tokens，自动抬升到 budget + 1024
         assert_eq!(anth["max_tokens"], 9216u64);
         assert!(anth.get("temperature").is_none());
+    }
+
+    #[test]
+    fn truncated_response_with_tool_calls_keeps_length_finish_reason() {
+        let mut resp = IrResponse {
+            id: "r1".into(),
+            model: "m".into(),
+            text: String::new(),
+            thinking: None,
+            tool_calls: vec![("call_1".into(), "bash".into(), "{\"cmd\":\"ls\"}".into())],
+            finish_reason: "length".into(),
+            usage: IrUsage::default(),
+        };
+        let chat = to_openai_chat_response(&resp);
+        assert_eq!(chat["choices"][0]["finish_reason"], "length");
+        let anth = to_anthropic_messages_response(&resp);
+        assert_eq!(anth["stop_reason"], "max_tokens");
+
+        // 正常结束但有工具调用时仍报 tool_calls / tool_use。
+        resp.finish_reason = "stop".into();
+        let chat = to_openai_chat_response(&resp);
+        assert_eq!(chat["choices"][0]["finish_reason"], "tool_calls");
+        let anth = to_anthropic_messages_response(&resp);
+        assert_eq!(anth["stop_reason"], "tool_use");
     }
 
     #[test]

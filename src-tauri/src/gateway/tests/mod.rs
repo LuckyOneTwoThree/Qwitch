@@ -3464,6 +3464,16 @@ async fn codex_unmatched_model_resolves_own_signin_and_forwards_upstream() {
         .headers
         .get("x-openai-actor-authorization")
         .is_none());
+    // G16：content-type 必须转发给上游（客户端带什么就带什么）。
+    assert_eq!(
+        received[0]
+            .headers
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "application/json"
+    );
 
     let _ = std::fs::remove_dir_all(tmp);
 }

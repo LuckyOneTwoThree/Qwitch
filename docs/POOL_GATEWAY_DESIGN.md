@@ -239,12 +239,12 @@ pub enum IrPart {
   6. **未匹配模型严格不静默换模型**：若未命中任何已启用号池模型且为非 Qwitch 作用域模型（不含已注册 `<tool_id>/` 前缀），当检测到 Codex 自有登录态时直连 Codex 自有凭据；其余未匹配请求一律返回 `404 Not Found` 诊断信息，绝不静默切换到其他号池模型。
 
 ### 5.5 MiMo Code (`mimo`)
-- **配置文件**：`~/.mimocode/settings.json`。
+- **配置文件**：`~/.config/mimocode/mimocode.jsonc`（依次回退 `mimocode.json`、`config.json`；可用 `MIMOCODE_CONFIG_DIR` 覆盖目录）。
 - **接入协议**：OpenAI Chat Completions（`http://127.0.0.1:<port>/v1`）。
 - **核心规范**：注入 Qwitch 网关端点与绑定令牌；修改模型清单或网关端口后支持从 Qwitch 优雅重启桌面客户端生效。
 
 ### 5.6 ZCode (`zcode`)
-- **配置文件**：`~/.zcode/settings.json`。
+- **配置文件**：`~/.zcode/v2/config.json`（同时回退 `~/.zcode/v2/provider_config.json`）。
 - **接入协议**：Anthropic Messages（`http://127.0.0.1:<port>`）。
 - **核心规范**：注入 Anthropic 兼容网关地址与绑定令牌；修改模型清单或网关端口后支持从 Qwitch 优雅重启桌面客户端生效。
 

@@ -151,7 +151,7 @@ manifest 的 schema 版本只有一个真相源：`src-tauri/src/plugins/mod.rs`
     "claimRequiresClientSwitch": false,
     "supportsMultiInstance": false,
     "concurrentWithDesktopClient": true, // 取代 gateway/scheduler.rs 的硬编码豁免列表
-    "tokenSwitch": "never",              // "never" | "always" | "session_snapshot_only"
+    "tokenSwitch": "never",              // "never" | "always" | "requires_session_snapshot"
     "localSnapshotTokenFiles": []         // 允许从本机快照回吸的凭据文件名
   },
   "provides": {
@@ -216,7 +216,7 @@ manifest 的 schema 版本只有一个真相源：`src-tauri/src/plugins/mod.rs`
       "windowsExeNames": ["Qoder.exe"]
     },
     "patch": {
-      "format": "json",                  // "json" | "jsonc" | "toml" | "yaml"
+      "format": "json",                  // "json" | "jsonc"（当前仅支持这两种；toml/yaml 未实现）
       "targetFileIndex": 0,
       "setKeys": {
         "providers.qwitch.baseURL": "{{baseUrl}}/v1",
@@ -233,7 +233,23 @@ manifest 的 schema 版本只有一个真相源：`src-tauri/src/plugins/mod.rs`
 
 **协议版本与 manifest schema 版本是两件事**：manifest 的 `schemaVersion` 以 `MANIFEST_SCHEMA_VERSION` 为准；RPC 的方法集、帧格式与超时属于执行协议，唯一真相源是 `src-tauri/src/plugins/subprocess.rs`，本文只说明语义。
 
-保留账号生命周期方法（`import_local`、`parse_manual_token`、`inspect_quota`、`claim_daily`、`apply_session`、`refresh_credential`，由 `src-tauri/src/adapter/external.rs` 调用），另含网关推理、模型发现与复杂入口方法：
+子进程 RPC 的方法集与参数由 `src-tauri/src/plugins/subprocess.rs` 唯一决定，下表仅列当前存在的方法与参数语义。
+
+**账号生命周期方法**（v2 命名风格；v1 适配器桥 `src-tauri/src/adapter/external.rs` 改用下列名称，不再存在 `import_local` / `parse_manual_token` / `inspect_quota` / `claim_daily` / `apply_session` / `refresh_credential` 这套 v1 名）：
+
+| 方法 | 传入 | 说明 |
+| --- | --- | --- |
+| `account.importLocal` | `{ host }` | 从本机客户端读取凭据，返回 `CredentialEnvelope` |
+| `account.parseToken` | `{ rawInput }` | 解析手工令牌，返回 `CredentialEnvelope` |
+| `account.inspectQuota` | `{ credential }` | 查询额度，返回额度快照 |
+| `account.claimDaily` | `{ credential, idempotencyKey, precheck? }` | 每日签到 / 领取 |
+| `account.fetchProfile` | `{ credential }` | 拉取账号资料，返回 `{ name, email }` |
+| `account.applySession` | `{ credential, host }` | 写回客户端会话 |
+| `account.backupSession` | `{ host }` | 备份客户端会话 |
+| `account.restoreSession` | `{ host, backup }` | 恢复客户端会话 |
+| `account.refresh` | `{ credential, force }` | 刷新凭据，返回新 `CredentialEnvelope` 或 `null` |
+
+**网关推理、模型发现与中止**：
 
 | 方法 | 方向 | 说明 |
 | --- | --- | --- |
@@ -242,7 +258,10 @@ manifest 的 schema 版本只有一个真相源：`src-tauri/src/plugins/mod.rs`
 | `abort` | Rust → Plugin | 传入 `{ requestId }`，客户端断开或首字节前超时立即中止上游请求，避免浪费额度 |
 
 **用量与缓存口径**：上游返回的 `usage` 载荷由内核统一解析（`gateway/ir.rs`）。当插件/厂商的上游不统计提示缓存时，可在 `usage` 中携带 `magpie_cache_unknown: true`（与 magpie 同名同义）；内核将其记为 `cache_unknown`，从缓存命中率分母中剔除，而不是显示成 0% 命中。内置厂商的同类能力由 `providers/mod.rs` 的 `Provider.counts_no_cache` 声明。
-| `ingress_detect` / `ingress_wire` / `ingress_check_drift` / `ingress_unwire` | Rust → Plugin | 仅非声明式复杂 Ingress 插件（如双开隔离）实现 |
+
+**复杂入口（Ingress）的实现方式**：当前子进程 RPC 不提供 `ingress_detect` / `ingress_wire` / `ingress_check_drift` / `ingress_unwire` 这类入口方法（旧文档曾列出，实际不存在）；内置入口插件通过 `IngressPlugin` trait 在 Rust 侧实现，外部入口插件目前仅支持声明式 `declarativeWiring`。需要新增入口类 RPC 时须同步更新本节与 `subprocess.rs`。
+
+**凭据对象的命名风格**：manifest 顶层字段是 camelCase；而 RPC 往返的 `CredentialEnvelope` / `CredentialPayload` 采用 snake_case（`tool_id`、`access_token`、`refresh_token`、`expires_at`、`extra`、`cookies`、`user_agent`、`files`），由 `domain/mod.rs` 的 serde 定义决定。插件实现 `account.*` 方法时须按 snake_case 返回凭据对象（`auth_refreshed` 事件里的 `authPatch` 除外，它用 camelCase 字段名）。
 
 ---
 

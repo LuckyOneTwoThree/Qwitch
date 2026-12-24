@@ -262,7 +262,7 @@ fn extract_loopback_callback_port(auth_url: &str) -> Option<u16> {
         .map(|(_, v)| v.into_owned())?;
     let r_url = reqwest::Url::parse(&redirect).ok()?;
     let host = r_url.host_str()?.to_ascii_lowercase();
-    if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1") {
+    if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]") {
         r_url.port()
     } else {
         None

@@ -181,8 +181,13 @@ fn allowed_oauth_hosts(tool_id: &str) -> &'static [&'static str] {
         "codearts" => &[
             "huaweicloud.com",
             "myhuaweicloud.com",
+            "myhuaweicloud.cn",
             "hwclouds-dns.com",
             "hc-cdn.com",
+            "huawei.com",
+            "weixin.qq.com",
+            "wx.qq.com",
+            "qq.com",
         ],
         "codex_sub" => &[
             "openai.com",
@@ -481,7 +486,6 @@ pub async fn start_webview_oauth(
         },
         CodexCallback {
             flow: crate::adapter::codex_sub::CodexOAuthFlow,
-            listener: tokio::net::TcpListener,
         },
         CopilotDevicePoll {
             auth: crate::adapter::github_copilot::CopilotDeviceAuth,
@@ -562,14 +566,8 @@ pub async fn start_webview_oauth(
         }
         "codex_sub" => {
             let port = crate::adapter::codex_sub::CODEX_CALLBACK_PORT;
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-                .await
-                .map_err(|e| format!("ERR_OAUTH_CODEX_CALLBACK_LISTEN_FAILED|{port} / {e}"))?;
             let flow = CodexSubAdapter::create_oauth_flow(port).map_err(|e| format!("{e}"))?;
-            (
-                flow.auth_url.clone(),
-                OAuthMode::CodexCallback { flow, listener },
-            )
+            (flow.auth_url.clone(), OAuthMode::CodexCallback { flow })
         }
         "github_copilot" => {
             let auth = GithubCopilotAdapter::create_device_authorization()
@@ -781,23 +779,131 @@ pub async fn start_webview_oauth(
             }
             nav_url.as_str() == "about:blank" || is_allowed_oauth_url(nav_url, allowed_hosts)
         });
-    } else if let OAuthMode::CodexCallback { flow, .. } = &mode {
+    } else if let OAuthMode::CodexCallback { flow } = &mode {
+        let app_nav = app_handle.clone();
+        let db_nav = Arc::clone(&db);
+        let scheduler_nav = Arc::clone(&scheduler_arc);
+        let host_nav = Arc::clone(&host_arc);
+        let adapter_nav = Arc::clone(&adapter);
+        let flow_seq_nav = Arc::clone(&flow_seq);
+        let tid_nav = tool_id_owned.clone();
+        let lbl_nav = label_owned.clone();
+        let target_nav = target_id_owned.clone();
+        let win_label_nav = win_label.clone();
         let callback_port = flow.callback_port;
+        let expected_state = flow.state.clone();
+        let verifier = flow.verifier.clone();
+        let redirect_uri = flow.redirect_uri.clone();
+        let handled_callback = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
         builder = builder.on_navigation(move |nav_url| {
-            let is_cb = nav_url.scheme() == "http"
-                && matches!(nav_url.host_str(), Some("localhost" | "127.0.0.1"))
-                && nav_url.port() == Some(callback_port)
-                && nav_url.path() == "/auth/callback";
-            is_cb
-                || nav_url.as_str() == "about:blank"
-                || is_allowed_oauth_url(nav_url, allowed_hosts)
+            // 直接在隔离 OAuth 窗口内拦截 http://localhost:1455/auth/callback（含 127.0.0.1），
+            // 避免绑定固定 1455 端口导致重开 EADDRINUSE、与本机 codex CLI 冲突或 IPv4/IPv6 不匹配。
+            if is_codex_callback_url(nav_url, callback_port) {
+                if flow_seq_nav.load(Ordering::SeqCst) != flow_id {
+                    return false;
+                }
+                match parse_codex_callback_url(nav_url, &expected_state) {
+                    CodexCallbackResult::Error(err_msg) => {
+                        if !handled_callback.swap(true, Ordering::SeqCst) {
+                            let app_c = app_nav.clone();
+                            let win_c = win_label_nav.clone();
+                            let seq_c = Arc::clone(&flow_seq_nav);
+                            tauri::async_runtime::spawn(async move {
+                                if seq_c.load(Ordering::SeqCst) == flow_id {
+                                    let _ = app_c.emit("qwitch://oauth-error", err_msg);
+                                    if let Some(win) = app_c.get_webview_window(&win_c) {
+                                        let _ = win.close();
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    CodexCallbackResult::InvalidState => {
+                        if !handled_callback.swap(true, Ordering::SeqCst) {
+                            let app_c = app_nav.clone();
+                            let win_c = win_label_nav.clone();
+                            let seq_c = Arc::clone(&flow_seq_nav);
+                            tauri::async_runtime::spawn(async move {
+                                if seq_c.load(Ordering::SeqCst) == flow_id {
+                                    let _ = app_c
+                                        .emit("qwitch://oauth-error", "ERR_OAUTH_STATE_MISMATCH");
+                                    if let Some(win) = app_c.get_webview_window(&win_c) {
+                                        let _ = win.close();
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    CodexCallbackResult::Code(code) => {
+                        if !handled_callback.swap(true, Ordering::SeqCst) {
+                            let app_clone = app_nav.clone();
+                            let db_clone = Arc::clone(&db_nav);
+                            let scheduler_clone = Arc::clone(&scheduler_nav);
+                            let host_clone = Arc::clone(&host_nav);
+                            let adapter_clone = Arc::clone(&adapter_nav);
+                            let flow_seq_clone = Arc::clone(&flow_seq_nav);
+                            let tid = tid_nav.clone();
+                            let lbl = lbl_nav.clone();
+                            let target_id = target_nav.clone();
+                            let win_l = win_label_nav.clone();
+                            let ver = verifier.clone();
+                            let redir = redirect_uri.clone();
+                            tauri::async_runtime::spawn(async move {
+                                match CodexSubAdapter::exchange_oauth_code(&code, &ver, &redir)
+                                    .await
+                                {
+                                    Ok(envelope) => {
+                                        persist_oauth_envelope(
+                                            &app_clone,
+                                            &db_clone,
+                                            &host_clone,
+                                            &master_key,
+                                            &adapter_clone,
+                                            &scheduler_clone,
+                                            &flow_seq_clone,
+                                            flow_id,
+                                            &win_l,
+                                            &tid,
+                                            &lbl,
+                                            target_id.as_deref(),
+                                            envelope,
+                                        )
+                                        .await;
+                                    }
+                                    Err(err) => {
+                                        if flow_seq_clone.load(Ordering::SeqCst) == flow_id {
+                                            let _ = app_clone.emit(
+                                                "qwitch://oauth-error",
+                                                crate::storage::crypto::sanitize_log_message(
+                                                    &format!("{err}"),
+                                                ),
+                                            );
+                                            if let Some(win) = app_clone.get_webview_window(&win_l)
+                                            {
+                                                let _ = win.close();
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    CodexCallbackResult::Empty => {}
+                }
+                return false;
+            }
+            nav_url.as_str() == "about:blank" || is_allowed_oauth_url(nav_url, allowed_hosts)
         });
     } else if let OAuthMode::ClaudeCliAuth { session } = &mode {
         let callback_port = session.callback_port;
         builder = builder.on_navigation(move |nav_url| {
             let is_cb = callback_port.is_some_and(|port| {
                 nav_url.scheme() == "http"
-                    && matches!(nav_url.host_str(), Some("localhost" | "127.0.0.1"))
+                    && matches!(
+                        nav_url.host_str(),
+                        Some("localhost" | "127.0.0.1" | "[::1]")
+                    )
                     && nav_url.port() == Some(port)
             });
             is_cb
@@ -1432,183 +1538,7 @@ pub async fn start_webview_oauth(
                 }
             });
         }
-        OAuthMode::CodexCallback { flow, listener } => {
-            tauri::async_runtime::spawn(async move {
-                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
-                let mut finished = false;
-
-                while tokio::time::Instant::now() < deadline {
-                    if flow_seq.load(Ordering::SeqCst) != flow_id
-                        || app_handle.get_webview_window(&win_label).is_none()
-                    {
-                        finished = true;
-                        break;
-                    }
-
-                    let accept_res = tokio::time::timeout(
-                        std::time::Duration::from_millis(500),
-                        listener.accept(),
-                    )
-                    .await;
-                    let Ok(Ok((mut socket, _))) = accept_res else {
-                        continue;
-                    };
-
-                    let mut buf = Vec::with_capacity(8192);
-                    let mut tmp = [0u8; 4096];
-                    let read_res = tokio::time::timeout(std::time::Duration::from_secs(3), async {
-                        loop {
-                            let n = socket.read(&mut tmp).await?;
-                            if n == 0 {
-                                break;
-                            }
-                            buf.extend_from_slice(&tmp[..n]);
-                            if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= 65_536 {
-                                break;
-                            }
-                        }
-                        Ok::<(), std::io::Error>(())
-                    })
-                    .await;
-                    if read_res.is_err() {
-                        continue;
-                    }
-
-                    let req_str = String::from_utf8_lossy(&buf);
-                    let Some(req_line) = req_str.lines().next() else {
-                        continue;
-                    };
-                    let mut parts = req_line.split_whitespace();
-                    let _method = parts.next().unwrap_or("");
-                    let target = parts.next().unwrap_or("/");
-                    let Ok(cb_url) = reqwest::Url::parse(&format!(
-                        "http://localhost:{}{target}",
-                        flow.callback_port
-                    )) else {
-                        let resp = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                        let _ = socket.write_all(resp.as_bytes()).await;
-                        continue;
-                    };
-                    if cb_url.path() != "/auth/callback" {
-                        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                        let _ = socket.write_all(resp.as_bytes()).await;
-                        continue;
-                    }
-
-                    let state_param = cb_url
-                        .query_pairs()
-                        .find(|(k, _)| k == "state")
-                        .map(|(_, v)| v.into_owned())
-                        .unwrap_or_default();
-                    let err_param = cb_url
-                        .query_pairs()
-                        .find(|(k, _)| k == "error" || k == "error_description")
-                        .map(|(_, v)| v.into_owned())
-                        .filter(|s| !s.trim().is_empty());
-                    let code_param = cb_url
-                        .query_pairs()
-                        .find(|(k, _)| k == "code")
-                        .map(|(_, v)| v.into_owned())
-                        .filter(|s| !s.trim().is_empty());
-
-                    if state_param != flow.state {
-                        let body = "<!doctype html><meta charset=\"utf-8\"><p>授权回调状态无效，请返回重试。</p>";
-                        let resp = format!(
-                            "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        );
-                        let _ = socket.write_all(resp.as_bytes()).await;
-                        continue;
-                    }
-
-                    if let Some(err_msg) = err_param {
-                        let body = "<!doctype html><meta charset=\"utf-8\"><p>授权未完成，可关闭窗口并重试。</p>";
-                        let resp = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        );
-                        let _ = socket.write_all(resp.as_bytes()).await;
-                        finished = true;
-                        if flow_seq.load(Ordering::SeqCst) == flow_id {
-                            let _ = app_handle.emit("qwitch://oauth-error", err_msg);
-                            if let Some(win) = app_handle.get_webview_window(&win_label) {
-                                let _ = win.close();
-                            }
-                        }
-                        break;
-                    }
-
-                    if code_param.is_none() {
-                        let body = "<!doctype html><meta charset=\"utf-8\"><p>授权回调状态无效，请返回重试。</p>";
-                        let resp = format!(
-                            "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        );
-                        let _ = socket.write_all(resp.as_bytes()).await;
-                        continue;
-                    }
-
-                    let body = "<!doctype html><meta charset=\"utf-8\"><p>Codex 授权已接收，正在返回 Qwitch…</p>";
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = socket.write_all(resp.as_bytes()).await;
-                    let _ = socket.shutdown().await;
-
-                    finished = true;
-                    let code = code_param.unwrap_or_default();
-                    match CodexSubAdapter::exchange_oauth_code(
-                        &code,
-                        &flow.verifier,
-                        &flow.redirect_uri,
-                    )
-                    .await
-                    {
-                        Ok(envelope) => {
-                            persist_oauth_envelope(
-                                &app_handle,
-                                &db,
-                                &host_arc,
-                                &master_key,
-                                &adapter,
-                                &scheduler_arc,
-                                &flow_seq,
-                                flow_id,
-                                &win_label,
-                                &tool_id_owned,
-                                &label_owned,
-                                target_id_owned.as_deref(),
-                                envelope,
-                            )
-                            .await;
-                        }
-                        Err(err) => {
-                            if flow_seq.load(Ordering::SeqCst) == flow_id {
-                                let _ = app_handle.emit(
-                                    "qwitch://oauth-error",
-                                    crate::storage::crypto::sanitize_log_message(&format!("{err}")),
-                                );
-                                if let Some(win) = app_handle.get_webview_window(&win_label) {
-                                    let _ = win.close();
-                                }
-                            }
-                        }
-                    }
-                    break;
-                }
-
-                if !finished && flow_seq.load(Ordering::SeqCst) == flow_id {
-                    if let Some(win) = app_handle.get_webview_window(&win_label) {
-                        let _ = app_handle.emit(
-                            "qwitch://oauth-error",
-                            "Codex 内置授权登录超时（5 分钟未完成），请重试",
-                        );
-                        let _ = win.close();
-                    }
-                }
-            });
-        }
+        OAuthMode::CodexCallback { .. } => {}
         OAuthMode::CopilotDevicePoll { auth } => {
             tauri::async_runtime::spawn(async move {
                 let mut consecutive_errors: u32 = 0;
@@ -2013,6 +1943,49 @@ pub(crate) fn consume_oauth_nonce(
         guard.clear();
     }
     Ok(guard.insert(nonce.to_string()))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CodexCallbackResult {
+    Code(String),
+    Error(String),
+    InvalidState,
+    Empty,
+}
+
+fn is_codex_callback_url(url: &tauri::Url, expected_port: u16) -> bool {
+    url.scheme() == "http"
+        && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+        && url.port() == Some(expected_port)
+        && url.path() == "/auth/callback"
+}
+
+fn parse_codex_callback_url(url: &tauri::Url, expected_state: &str) -> CodexCallbackResult {
+    let state = url
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default();
+    if state != expected_state {
+        return CodexCallbackResult::InvalidState;
+    }
+    if let Some(err) = url
+        .query_pairs()
+        .find(|(k, _)| k == "error" || k == "error_description")
+        .map(|(_, v)| v.into_owned())
+        .filter(|s| !s.trim().is_empty())
+    {
+        return CodexCallbackResult::Error(err);
+    }
+    if let Some(code) = url
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.into_owned())
+        .filter(|s| !s.trim().is_empty())
+    {
+        return CodexCallbackResult::Code(code);
+    }
+    CodexCallbackResult::Empty
 }
 
 fn is_trae_callback_url(url: &tauri::Url, expected_port: u16) -> bool {
@@ -2476,5 +2449,52 @@ mod tests {
         assert!(!trae_callback_has_payload(
             &reqwest::Url::parse("http://127.0.0.1:43210/authorize?userJwt=%20").unwrap()
         ));
+    }
+
+    #[test]
+    fn codex_callback_url_and_state_validation() {
+        let cb: tauri::Url = "http://localhost:1455/auth/callback?code=abc&state=st1"
+            .parse()
+            .unwrap();
+        assert!(is_codex_callback_url(&cb, 1455));
+        assert!(is_codex_callback_url(
+            &"http://127.0.0.1:1455/auth/callback?code=abc&state=st1"
+                .parse()
+                .unwrap(),
+            1455
+        ));
+        assert!(!is_codex_callback_url(&cb, 1456));
+        assert!(!is_codex_callback_url(
+            &"http://localhost:1455/other?code=abc&state=st1"
+                .parse()
+                .unwrap(),
+            1455
+        ));
+        assert_eq!(
+            parse_codex_callback_url(&cb, "st1"),
+            CodexCallbackResult::Code("abc".into())
+        );
+        assert_eq!(
+            parse_codex_callback_url(&cb, "wrong"),
+            CodexCallbackResult::InvalidState
+        );
+        assert_eq!(
+            parse_codex_callback_url(
+                &"http://localhost:1455/auth/callback?error=access_denied&state=st1"
+                    .parse()
+                    .unwrap(),
+                "st1"
+            ),
+            CodexCallbackResult::Error("access_denied".into())
+        );
+        assert_eq!(
+            parse_codex_callback_url(
+                &"http://localhost:1455/auth/callback?state=st1"
+                    .parse()
+                    .unwrap(),
+                "st1"
+            ),
+            CodexCallbackResult::Empty
+        );
     }
 }

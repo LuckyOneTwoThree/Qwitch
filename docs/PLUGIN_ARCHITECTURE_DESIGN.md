@@ -235,7 +235,8 @@ manifest 的 schema 版本只有一个真相源：`src-tauri/src/plugins/mod.rs`
 
 子进程 RPC 的方法集与参数由 `src-tauri/src/plugins/subprocess.rs` 唯一决定，下表仅列当前存在的方法与参数语义。
 
-**账号生命周期方法**（v2 命名风格；v1 适配器桥 `src-tauri/src/adapter/external.rs` 改用下列名称，不再存在 `import_local` / `parse_manual_token` / `inspect_quota` / `claim_daily` / `apply_session` / `refresh_credential` 这套 v1 名）：
+**账号生命周期方法**（下面这组 `account.*` 名称属于 v2 子进程插件协议，由 `plugins/subprocess.rs` 调用）：
+（旧 v1 外部适配器桥 `src-tauri/src/adapter/external.rs` —— 即旧 `adapters/` 目录的外部适配器 —— 仍沿用 v1 方法名 `import_local` / `parse_manual_token` / `inspect_quota` / `claim_daily` / `apply_session` / `refresh_credential`；两套协议并存，新插件请按 v2 的 `account.*` 实现。）
 
 | 方法 | 传入 | 说明 |
 | --- | --- | --- |

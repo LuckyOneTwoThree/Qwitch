@@ -2291,6 +2291,20 @@ fn merge_tool_arguments(accumulated: &mut String, next: &str) {
     accumulated.push_str(next); // 增量片段
 }
 
+/// 把上游下发的 `function.arguments` 归一成 JSON 字符串。
+///
+/// 标准 OpenAI 形态是 JSON 字符串；但部分兼容层/中转会把 `arguments` 直接返回成
+/// JSON 对象（或数组）。只认 `as_str()` 会把真实参数整段丢掉、静默替换成 `{}`，
+/// 让客户端在错误前提下执行工具。这里兼容两种形态：字符串原样返回，对象/数组序列化。
+/// 缺失或其它类型返回调用方给的兜底串（通常是 `"{}"` 或 `""`）。
+pub(super) fn tool_arguments_to_string(value: Option<&Value>, default: &str) -> String {
+    match value {
+        Some(Value::String(s)) => s.clone(),
+        Some(v @ (Value::Object(_) | Value::Array(_))) => v.to_string(),
+        _ => default.to_string(),
+    }
+}
+
 /// 参数是否是一个完整的 JSON **对象**（工具参数必然是对象；数组/标量不算全量快照）。
 fn is_complete_json_object(text: &str) -> bool {
     let trimmed = text.trim();

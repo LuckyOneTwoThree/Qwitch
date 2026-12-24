@@ -3497,6 +3497,32 @@ fn openai_frame_tool_calls_reads_all_historical_shapes() {
 }
 
 #[test]
+fn tool_arguments_accept_object_shape_instead_of_silently_dropping() {
+    // 部分兼容层把 `arguments` 直接下发为 JSON 对象而非字符串。
+    // 只认 as_str() 会把真实参数整段丢掉、静默替换成空参数。
+    assert_eq!(
+        tool_arguments_to_string(Some(&json!({"path":"a.txt"})), "{}"),
+        "{\"path\":\"a.txt\"}"
+    );
+    // 字符串形态原样保留（不重复编码）
+    assert_eq!(
+        tool_arguments_to_string(Some(&json!("{\"path\":\"a.txt\"}")), "{}"),
+        "{\"path\":\"a.txt\"}"
+    );
+    // 缺失/其它类型回落到调用方给的兜底串
+    assert_eq!(tool_arguments_to_string(None, "{}"), "{}");
+    assert_eq!(tool_arguments_to_string(Some(&json!(null)), "{}"), "{}");
+
+    // 流式帧里的对象形态同样要序列化进 args_delta
+    let v = json!({"choices":[{"delta":{"tool_calls":[
+        {"index":0,"id":"call_obj","function":{"name":"write_file","arguments":{"path":"a.txt"}}}
+    ]}}]});
+    let out = openai_frame_tool_calls(&v);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].3, "{\"path\":\"a.txt\"}");
+}
+
+#[test]
 fn tool_argument_merge_distinguishes_snapshot_from_fragment() {
     // 增量分片：必须拼接
     let mut acc = String::new();

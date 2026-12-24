@@ -114,15 +114,15 @@ pub(super) fn openai_frame_tool_calls(v: &Value) -> Vec<(i64, String, String, St
                 .or_else(|| tc.pointer("/function_call/name"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let args = tc
-                .pointer("/function/arguments")
-                .or_else(|| tc.pointer("/function_call/arguments"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let args = super::tool_arguments_to_string(
+                tc.pointer("/function/arguments")
+                    .or_else(|| tc.pointer("/function_call/arguments")),
+                "",
+            );
             if id.is_empty() && name.is_empty() && args.is_empty() {
                 continue;
             }
-            out.push((index, id.to_string(), name.to_string(), args.to_string()));
+            out.push((index, id.to_string(), name.to_string(), args));
         }
     }
     if let Some(fc) = delta
@@ -130,9 +130,9 @@ pub(super) fn openai_frame_tool_calls(v: &Value) -> Vec<(i64, String, String, St
         .filter(|v| v.is_object())
     {
         let name = fc.get("name").and_then(Value::as_str).unwrap_or("");
-        let args = fc.get("arguments").and_then(Value::as_str).unwrap_or("");
+        let args = super::tool_arguments_to_string(fc.get("arguments"), "");
         if !name.is_empty() || !args.is_empty() {
-            out.push((0, String::new(), name.to_string(), args.to_string()));
+            out.push((0, String::new(), name.to_string(), args));
         }
     }
     out

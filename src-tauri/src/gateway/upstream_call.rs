@@ -643,12 +643,11 @@ pub(super) fn parse_upstream_response_body_raw(body_txt: &str, model: &str) -> I
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_string)
                                 .unwrap_or_else(|| format!("call_{idx}"));
-                            let args = tc
-                                .pointer("/function/arguments")
-                                .or_else(|| tc.pointer("/function_call/arguments"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("{}")
-                                .to_string();
+                            let args = super::tool_arguments_to_string(
+                                tc.pointer("/function/arguments")
+                                    .or_else(|| tc.pointer("/function_call/arguments")),
+                                "{}",
+                            );
                             Some((id, name.to_string(), args))
                         })
                         .collect()
@@ -660,11 +659,7 @@ pub(super) fn parse_upstream_response_body_raw(body_txt: &str, model: &str) -> I
                 .filter(|v| v.is_object())
             {
                 if let Some(name) = fc.get("name").and_then(Value::as_str) {
-                    let args = fc
-                        .get("arguments")
-                        .and_then(Value::as_str)
-                        .unwrap_or("{}")
-                        .to_string();
+                    let args = super::tool_arguments_to_string(fc.get("arguments"), "{}");
                     tool_calls.push((format!("call_{}", tool_calls.len()), name.to_string(), args));
                 }
             }

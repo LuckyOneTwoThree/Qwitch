@@ -453,48 +453,22 @@ pub(super) async fn send_trae_stream_buffered(
     let route = resolve_trae_route_meta(&member.tool_id, wire_model);
     let body = build_trae_body_with_route(ir_req, &route)?;
 
-    let app_version = if identity.app_version.trim().is_empty() {
-        "0.1.69".to_string()
-    } else {
-        identity.app_version.clone()
-    };
-    let device_id = identity.device_id.clone();
-    let uid = identity.uid.clone();
-
     let url = format!("{host}/api/agent/v3/llm_utils_chat");
-    // 头一整套每次都得带齐，所以做成可复用的构造器（空回合追问要再发一次）
-    let build = |body: &Value| {
-        let mut req = client
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream")
-            .header("Authorization", format!("Cloud-IDE-JWT {token}"))
-            .header("X-Cloudide-Token", &token)
-            .header("x-ide-token", &token)
-            .header("x-app-id", "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8")
-            .header("x-app-version", &app_version)
-            .header("x-app-version-code", "20260917")
-            .header("x-ide-version", &app_version)
-            .header("x-ide-version-code", "20260917")
-            .header("x-ide-version-type", "stable")
-            .header("x-device-type", "windows")
-            .header("x-os-version", "Windows 10")
-            .header("x-system-type", "Windows")
-            .header("x-device-cpu", "AMD")
-            .header("x-request-id", Uuid::new_v4().to_string())
-            .json(body);
-        if !device_id.trim().is_empty() {
-            req = req
-                .header("x-device-id", &device_id)
-                .header("x-machine-id", &device_id);
-        }
-        if !uid.trim().is_empty() {
-            req = req.header("x-uid", &uid);
-        }
-        req
+    let region = (member.tool_id == "trae_cn" || host.contains("-cn.")).then(|| "CN".to_string());
+    let ctx = TraeRetryCtx {
+        client: client.clone(),
+        url,
+        token,
+        device_id: identity.device_id,
+        uid: identity.uid,
+        device_type: identity.device_type,
+        os_version: identity.os_version,
+        device_brand: identity.device_brand,
+        region,
+        body: body.clone(),
     };
 
-    let resp = send_with_head_timeout(build(&body), "Trae ").await?;
+    let resp = send_with_head_timeout(trae_request_builder(&ctx, &body), "Trae ").await?;
     let status = resp.status();
     let raw = read_bounded_response_text(resp, "Trae").await?;
     // 排障开关：Trae 的 token_usage 事件字段名一直没定死（用量恒记 0），
@@ -554,7 +528,9 @@ pub(super) async fn send_trae_stream_buffered(
             let merged = merge_trae_consecutive_roles(std::mem::take(msgs));
             *msgs = merged;
         }
-        if let Ok(resp) = send_with_head_timeout(build(&retry_body), "Trae ").await {
+        if let Ok(resp) =
+            send_with_head_timeout(trae_request_builder(&ctx, &retry_body), "Trae ").await
+        {
             if resp.status().is_success() {
                 if let Ok(next_raw) = read_bounded_response_text(resp, "Trae").await {
                     if trae_first_error(200, &next_raw).is_none() {
@@ -628,14 +604,8 @@ pub(crate) async fn send_trae_stream(
     let route = resolve_trae_route_meta(&member.tool_id, wire_model);
     let body = build_trae_body_with_route(ir_req, &route)?;
 
-    let app_version = if identity.app_version.trim().is_empty() {
-        "0.1.69".to_string()
-    } else {
-        identity.app_version.clone()
-    };
-    let device_id = identity.device_id.clone();
-    let uid = identity.uid.clone();
     let url = format!("{host}/api/agent/v3/llm_utils_chat");
+    let region = (member.tool_id == "trae_cn" || host.contains("-cn.")).then(|| "CN".to_string());
 
     // 首轮与「空回合追问」共用同一套请求构造：头必须完全一致（缺一个 IDE 头就被判
     // 参数非法），request_id 每次新建。
@@ -643,9 +613,12 @@ pub(crate) async fn send_trae_stream(
         client: client.clone(),
         url,
         token,
-        app_version,
-        device_id,
-        uid,
+        device_id: identity.device_id,
+        uid: identity.uid,
+        device_type: identity.device_type,
+        os_version: identity.os_version,
+        device_brand: identity.device_brand,
+        region,
         body: body.clone(),
     };
 
@@ -707,14 +680,31 @@ pub(crate) struct TraeRetryCtx {
     pub(crate) client: reqwest::Client,
     pub(crate) url: String,
     pub(crate) token: String,
-    pub(crate) app_version: String,
     pub(crate) device_id: String,
     pub(crate) uid: String,
+    pub(crate) device_type: String,
+    pub(crate) os_version: String,
+    pub(crate) device_brand: Option<String>,
+    pub(crate) region: Option<String>,
     pub(crate) body: Value,
 }
 
 /// 构造一次 Trae 对话请求（首轮与「空回合追问」共用，保证头一致）。
 pub(crate) fn trae_request_builder(ctx: &TraeRetryCtx, body: &Value) -> reqwest::RequestBuilder {
+    const TRAE_SOLO_CLIENT_VERSION: &str = "0.1.69";
+    const TRAE_SOLO_CLIENT_VERSION_CODE: &str = "20260917";
+
+    let system_type = match ctx.device_type.trim().to_ascii_lowercase().as_str() {
+        "mac" | "macos" | "darwin" => "macOS",
+        "win" | "windows" => "Windows",
+        _ => "Linux",
+    };
+    let device_cpu = if std::env::consts::ARCH == "aarch64" {
+        "ARM64"
+    } else {
+        "x64"
+    };
+
     let mut req = ctx
         .client
         .post(&ctx.url)
@@ -724,17 +714,25 @@ pub(crate) fn trae_request_builder(ctx: &TraeRetryCtx, body: &Value) -> reqwest:
         .header("X-Cloudide-Token", &ctx.token)
         .header("x-ide-token", &ctx.token)
         .header("x-app-id", "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8")
-        .header("x-app-version", &ctx.app_version)
-        .header("x-app-version-code", "20260917")
-        .header("x-ide-version", &ctx.app_version)
-        .header("x-ide-version-code", "20260917")
+        // 与 `model_discovery.rs` 保持同一组已验证可用的客户端版本与 version_code 配对，
+        // 避免把桌面端 3.4.x 版本号与 SOLO 0.1.69 的 version_code 混拼触发风控。
+        .header("x-app-version", TRAE_SOLO_CLIENT_VERSION)
+        .header("x-app-version-code", TRAE_SOLO_CLIENT_VERSION_CODE)
+        .header("x-ide-version", TRAE_SOLO_CLIENT_VERSION)
+        .header("x-ide-version-code", TRAE_SOLO_CLIENT_VERSION_CODE)
         .header("x-ide-version-type", "stable")
-        .header("x-device-type", "windows")
-        .header("x-os-version", "Windows 10")
-        .header("x-system-type", "Windows")
-        .header("x-device-cpu", "AMD")
+        .header("x-device-type", ctx.device_type.trim())
+        .header("x-os-version", ctx.os_version.trim())
+        .header("x-system-type", system_type)
+        .header("x-device-cpu", device_cpu)
         .header("x-request-id", Uuid::new_v4().to_string())
         .json(body);
+    if let Some(region) = ctx.region.as_deref().filter(|s| !s.trim().is_empty()) {
+        req = req.header("X-User-Region", region);
+    }
+    if let Some(brand) = ctx.device_brand.as_deref().filter(|s| !s.trim().is_empty()) {
+        req = req.header("x-device-brand", brand);
+    }
     if !ctx.device_id.trim().is_empty() {
         req = req
             .header("x-device-id", &ctx.device_id)

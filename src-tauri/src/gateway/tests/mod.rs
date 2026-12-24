@@ -3035,18 +3035,16 @@ async fn probe_real_trae_raw_upstream_chunk_timing() {
     .expect("host");
     let host = host.trim_end_matches('/').to_string();
     let identity = TraeAdapter::chat_request_identity(&cred, &token);
-    let app_version = if identity.app_version.trim().is_empty() {
-        "0.1.69".to_string()
-    } else {
-        identity.app_version.clone()
-    };
     let ctx = TraeRetryCtx {
         client: long_running_http_client().clone(),
         url: format!("{host}/api/agent/v3/llm_utils_chat"),
         token,
-        app_version,
-        device_id: identity.device_id.clone(),
-        uid: identity.uid.clone(),
+        device_id: identity.device_id,
+        uid: identity.uid,
+        device_type: identity.device_type,
+        os_version: identity.os_version,
+        device_brand: identity.device_brand,
+        region: Some("CN".to_string()),
         body: Value::Null,
     };
     use crate::gateway::ir::{IrMessage, IrPart, IrRole};
@@ -4714,6 +4712,13 @@ fn is_concurrency_limit_response_recognizes_trae_4011_rate_limit() {
             .as_u16(),
         429
     );
+}
+
+#[test]
+fn is_risk_challenge_response_recognizes_trae_access_rejected() {
+    let body = r#"{"error":{"code":null,"message":"{\"code\":4011,\"message\":\"access_rejected [U002]\"}","type":"trae_error"}}"#;
+    assert!(crate::gateway::upstream_classify::is_risk_challenge_response(403, body));
+    assert!(!crate::gateway::upstream_classify::is_risk_challenge_response(500, body));
 }
 
 #[test]

@@ -57,6 +57,9 @@ pub struct TraeChatIdentity {
     pub device_id: String,
     pub uid: String,
     pub app_version: String,
+    pub device_type: String,
+    pub os_version: String,
+    pub device_brand: Option<String>,
 }
 
 impl TraeDeviceHeaders {
@@ -387,14 +390,26 @@ impl TraeAdapter {
         }
     }
 
-    /// 供网关 `send_trae_stream` 使用的对话身份：设备 id、uid、app 版本。
-    /// 从账号快照 `trae_device.json` 或 OAuth Token `extra` 取 device_id / app_version，从 Cloud-IDE-JWT
-    /// 的 `data.id` 取 uid。任缺失则由调用方回退到默认值。
+    /// 供网关 `send_trae_stream` 使用的对话身份：设备 id、uid、app 版本与平台指纹。
+    /// 从账号快照 `trae_device.json` 或 OAuth Token `extra` 取设备字段，从 Cloud-IDE-JWT
+    /// 的 `data.id` 取 uid。任缺失则由调用方回退到本机平台默认值。
     pub fn chat_request_identity(cred: &CredentialEnvelope, token: &str) -> TraeChatIdentity {
+        let default_os = Self::detect_os_version().unwrap_or_else(|| {
+            if cfg!(target_os = "macos") {
+                "macOS".to_string()
+            } else if cfg!(target_os = "windows") {
+                "Windows 10".to_string()
+            } else {
+                "Linux".to_string()
+            }
+        });
         let mut id = TraeChatIdentity {
             device_id: String::new(),
             uid: String::new(),
             app_version: DEFAULT_TRAE_APP_VERSION.to_string(),
+            device_type: Self::device_type_tag().to_string(),
+            os_version: default_os,
+            device_brand: Self::detect_device_brand(),
         };
         match &cred.payload {
             CredentialPayload::LocalSnapshot { files } => {
@@ -405,6 +420,21 @@ impl TraeAdapter {
                             if let Some(v) = identity.app_version {
                                 if !v.trim().is_empty() {
                                     id.app_version = v;
+                                }
+                            }
+                            if let Some(v) = identity.device_type {
+                                if !v.trim().is_empty() {
+                                    id.device_type = v;
+                                }
+                            }
+                            if let Some(v) = identity.os_version {
+                                if !v.trim().is_empty() {
+                                    id.os_version = v;
+                                }
+                            }
+                            if let Some(v) = identity.device_brand {
+                                if !v.trim().is_empty() {
+                                    id.device_brand = Some(v);
                                 }
                             }
                         }
@@ -425,6 +455,27 @@ impl TraeAdapter {
                     .filter(|s| !s.is_empty())
                 {
                     id.app_version = v.to_string();
+                }
+                if let Some(v) = extra
+                    .get("device_type")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                {
+                    id.device_type = v.to_string();
+                }
+                if let Some(v) = extra
+                    .get("os_version")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                {
+                    id.os_version = v.to_string();
+                }
+                if let Some(v) = extra
+                    .get("device_brand")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                {
+                    id.device_brand = Some(v.to_string());
                 }
             }
             _ => {}
@@ -4189,5 +4240,34 @@ mod tests {
         let chat_id = TraeAdapter::chat_request_identity(&cred, "tok");
         assert_eq!(chat_id.device_id, "dev-oauth-1");
         assert_eq!(chat_id.app_version, "2.3.4");
+    }
+
+    #[test]
+    fn snapshot_device_identity_populates_chat_platform_headers() {
+        let mut files = HashMap::new();
+        let dev_json = serde_json::json!({
+            "device_id": "999888777",
+            "device_brand": "Mac15,12",
+            "device_type": "mac",
+            "os_version": "macOS 15.2",
+            "app_version": "3.4.42"
+        });
+        files.insert(
+            DEVICE_SNAPSHOT_KEY.to_string(),
+            BASE64.encode(dev_json.to_string().as_bytes()),
+        );
+        let cred = CredentialEnvelope {
+            tool_id: "trae_cn".to_string(),
+            uid: "u1".to_string(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::LocalSnapshot { files },
+        };
+        let chat_id = TraeAdapter::chat_request_identity(&cred, "tok");
+        assert_eq!(chat_id.device_id, "999888777");
+        assert_eq!(chat_id.device_type, "mac");
+        assert_eq!(chat_id.os_version, "macOS 15.2");
+        assert_eq!(chat_id.device_brand.as_deref(), Some("Mac15,12"));
+        assert_eq!(chat_id.app_version, "3.4.42");
     }
 }

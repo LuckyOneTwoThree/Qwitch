@@ -62,6 +62,7 @@ pub(super) fn is_risk_challenge_response(code: u16, body: &str) -> bool {
         || lower.contains("captcha")
         || lower.contains("challenge")
         || lower.contains("risk_control")
+        || lower.contains("access_rejected")
 }
 
 /// 判定一次上游响应是否为「豆包内容安全审核拦截」。

@@ -79,7 +79,7 @@ Rust 后端通过统一的平台宿主接口屏蔽操作系统差异：
 |---|---|---|
 | 1 UI 交互层 | `src/pages/`、`src/components/` | 分区按需加载（设置 / API 资产 / Agent 接线 / 路由观测为独立 chunk），保活分区用 `memo` 隔离父层重渲 |
 | 2 核心调度层 | `src-tauri/src/scheduler/`、`gateway/`、`agent_wiring/`、`commands/` | 三协议 IR 转换、锁模与水位调度、客户端冷切换事务 |
-| 3a 内置厂商 | `src-tauri/src/providers/<tool_id>/` | 每个厂商一个自包含包：`adapter.rs`（采集与切号）、`discoverer.rs`（模型发现）、`egress.rs`（出口能力）、`manifest.rs`（插件清单）、`paths.rs`（本机路径）、`protocol.rs`（私有协议，按需） |
+| 3a 内置厂商 | `src-tauri/src/providers/<tool_id>/` | 每个厂商一个自包含包：`adapter.rs`（采集与切号）、`discoverer.rs`（模型发现）、`egress.rs`（出口能力）、`manifest.rs`（插件清单）、`paths.rs`（本机路径）、`protocol.rs`（私有协议，按需）、`edition.rs`（版本变体，按需） |
 | 3b 插件底座 | `src-tauri/src/plugins/` | `registry.rs`（单一快照发布）、`declarative.rs` + `manifest.rs`（声明式 v2）、`installer.rs`（导入/卸载）、`ingress/` 与 `egress/`、`permissions.rs`、`order.rs` |
 | 4 存储与平台 | `src-tauri/src/storage/`、`platform/` | 加密 SQLite（`storage/mod.rs` 建表）、钥匙串、平台原语 |
 
@@ -107,7 +107,7 @@ Rust 后端通过统一的平台宿主接口屏蔽操作系统差异：
 
 内置厂商不再按「第几期内置哪几个」列举，清单与顺序以 `src-tauri/src/providers/mod.rs` 的 `ALL` 为准。每个厂商是一个自包含包 `src-tauri/src/providers/<tool_id>/`，内含 `adapter.rs`（采集、查额、领取、切号）、`discoverer.rs`（实时模型目录）、`egress.rs`（出口能力）、`manifest.rs`（插件清单）、`paths.rs`（本机路径与安装探测）；核心模块只通过这张表查表，不再按厂商 ID 做业务分发。
 
-外部扩展不写进 `providers/`，而是独立插件目录 `plugins/<plugin_id>/`：`manifest.json` 声明插件 ID、方向（入口 / 出口 / 混合）、支持平台、能力清单、可执行入口与超时策略。manifest 的 schema 版本只有一个常量来源：`src-tauri/src/plugins/mod.rs` 的 `MANIFEST_SCHEMA_VERSION`。通信协议、信任模型与目录布局以 [PLUGIN_ARCHITECTURE_DESIGN.md](PLUGIN_ARCHITECTURE_DESIGN.md) 为唯一权威源，本文不重复。
+外部扩展不写进 `providers/`，而是独立插件目录 `<data_dir>/plugins/<plugin_id>/`：`manifest.json` 声明插件 ID、方向（入口 / 出口 / 混合）、支持平台、能力清单、可执行入口与超时策略。manifest 的 schema 版本只有一个常量来源：`src-tauri/src/plugins/mod.rs` 的 `MANIFEST_SCHEMA_VERSION`。通信协议、信任模型与目录布局以 [PLUGIN_ARCHITECTURE_DESIGN.md](PLUGIN_ARCHITECTURE_DESIGN.md) 为唯一权威源，本文不重复。
 
 Adapter 的输入输出结构体从第一天起就采用**纯 JSON 可序列化 Schema**，目的是让同一套能力既能由 Rust 内置实现，也能由外部子进程实现，避免以后搬迁实现时重写数据结构。
 
@@ -124,7 +124,7 @@ Adapter 的输入输出结构体从第一天起就采用**纯 JSON 可序列化 
 ### 5.2 本地数据安全规范
 * **主密钥托管**：应用首次初始化时生成随机加密主密钥，存入系统原生钥匙串（macOS Keychain / Windows Credential Manager）。
 * **凭据加密存储**：所有 Token、Cookie、加密信封快照均加密后存入本地 SQLite；内存中使用完毕后及时清理，日志输出强制脱敏（UID 仅保留前后缀，严禁打印完整 Token）。
-* **加密导出备份**：后续提供备份导出功能时，强制使用用户口令派生的对称加密（如 AES-256-GCM），不默认导出明文凭据。
+* **加密导出备份**：已实现 `.qwitch-backup` v1 导出 / 导入（`src-tauri/src/storage/backup.rs`、`src-tauri/src/commands/backup.rs`）：PBKDF2-HMAC-SHA256（600,000 次迭代）+ AES-256-GCM（Header JSON 作为 AAD）+ Deflate 压缩，不导出明文凭据。
 
 ---
 
@@ -132,7 +132,7 @@ Adapter 的输入输出结构体从第一天起就采用**纯 JSON 可序列化 
 
 ### 6.1 视觉与体验原则
 * **极简克制**：采用现代桌面端卡片式布局，自适应系统浅色/深色模式，信息层级清晰（工具 -> 账号 -> 额度水位 -> 状态胶囊）。
-* **状态明确**：所有账号状态通过语义化标签区分：`正常`、`待领取`、`已领取`、`凭据过期`、`风控暂停`。
+* **状态明确**：账号状态（`AccountStatus`）区分 `active` / `expired` / `risk_paused` / `disabled`；领取状态（`ClaimStatus`）区分 `unknown` / `available` / `claimed` / `unsupported`，两者不混用。
 
 ### 6.2 双端协同交互
 * **系统托盘（高频场景）**：

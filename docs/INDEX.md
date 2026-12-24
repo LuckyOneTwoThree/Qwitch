@@ -30,6 +30,8 @@
 | `docs/PLUGIN_ARCHITECTURE_DESIGN.md` | **外部插件协议的唯一权威源**：Kernel + Ingress/Egress 模型、manifest 契约、信任与安装流程、兼容引擎（2026-12-12 升格为现行） |
 | `docs/BRAND_IDENTITY.md` | 品牌色、图标形态与导出规范 |
 | `docs/QUOTA_COCKPIT_DESIGN.md` | 额度常驻感知与网关驾驶舱（M1 低额度/恢复回切通知与共享底座 + M2 跨平台悬浮胶囊）需求边界与技术设计（已实现） |
+| `qwitch-plugins/README.md` | 官方插件目录结构、manifest 硬约束与校验 / 打包命令 |
+| `qwitch-plugins/wrappers/README.md` | 子进程插件包装入口脚本约定 |
 
 ## 参考（以代码为准，正文只写指针）
 
@@ -58,13 +60,14 @@
 
 | 文档 | 生成命令 | 校验 |
 |---|---|---|
-| `docs/ERROR_CODES.md` | `npm run docs:i18n` | CI 会重新生成并 `git diff --exit-code` |
+| `docs/ERROR_CODES.md` | `npm run docs:i18n` | CI 用 `npm run docs:i18n:check` 校验生成物与词典一致 |
 
 ## 已归档（`docs/archive/`，不再维护）
 
 一次性审计报告、历史问题诊断、UI 提案快照、已完成的技术方案与策略复盘。
-归档件的判定标准很简单：**不再随代码更新，也不会因为代码改动而变错**。
-仅在追溯「当时为什么这么定」时查阅；正文若与现行文档冲突，一律以现行文档为准。
+归档件是**当时快照**，正文含当时的状态声明与数字，不代表现状；仅在追溯「当时为什么这么定」时查阅，正文若与现行文档或代码冲突，一律以现行文档与代码为准。
+
+以下归档件含当时状态声明，仅作历史快照：`PROJECT_COGNITION_SUMMARY.md`（早期版本快照）、`BACKEND_ARCH_REVIEW.md` / `FRONTEND_UX_AUDIT.md`（「仍待处理」多数已落地）、`OVERSEAS_P0_PLAN.md`（「Next Round onboarding Planned」已实现）、`PROJECT_HEALTH_AUDIT_2026-12-24.md`（修复状态见 CHANGELOG）。
 
 其中较有价值的几份：
 
@@ -76,7 +79,8 @@
 | `观测数据生命周期审查与优化方案_2026-12-11.md` | 0.11.2 观测数据清理的设计依据 |
 | `Trae思考档位采集与映射.md` / `豆包思考档位实现.md` | 厂商侧逆向结论，不可再生 |
 | `strategy-2026-12/` | 2026-12 节点的战略与指标复盘，下一轮立项的启封点 |
-| `PROJECT_HEALTH_AUDIT_2026-12-24.md` | 全量工程审查快照：网关 / 插件 / 存储 / 前端 / 门禁五域的问题清单与优化路线建议 |
+| `PROJECT_HEALTH_AUDIT_2026-12-24.md` | 全量工程审查快照：网关 / 插件 / 存储 / 前端 / 门禁五域的问题清单与优化路线建议（当时状态；修复状态见 CHANGELOG） |
+| `DOUBAO_CODEARTS_CLAIM_FEASIBILITY_2026-11-27.md` | 豆包 / 码道签到可行性与厂商逆向结论（含 2026-12-06 更正横幅） |
 
 ## 已知待同步清单
 
@@ -96,6 +100,15 @@
 - ~~`docs/PLUGIN_ARCHITECTURE_DESIGN.md` 决策 A/B 未标注状态~~：两节均已补「落地状态」标注。
 - ~~`README.md` / `README.en.md` 缺「路由方案（共享方案）」系统说明~~：中英均已补。
 
+**已完成（2026-12-24）**
+
+- ~~2026-12-24 文档深度审计的同步项~~：README 中英、`ADAPTER_SPEC`、`PLUGIN_ARCHITECTURE_DESIGN`、`POOL_GATEWAY_DESIGN`、`ARCHITECTURE`、`CORE_DESIGN`、`API_ASSETS_DESIGN`、`QUOTA_COCKPIT_DESIGN`、`I18N_GUIDE`、`UI_SYSTEM`、`BRAND_IDENTITY`、`SECURITY`、`AGENTS`、`CONTRIBUTING`、PR 模板与 bug 表单已按代码现状同步。
+- ~~`docs-link-audit` 按 basename 匹配导致未登记文档通过~~：改为按 `docs/INDEX.md` 中的完整路径登记匹配，并登记 `qwitch-plugins/README.md` 与 `qwitch-plugins/wrappers/README.md`。
+- ~~`docs-number-audit` 漏掉 README 易变数字~~：补充内置订阅工具、provider presets、备份资产类数等规则。
+
 **待办**
 
-当前无。新增或改名文档时请同步本索引。
+- `src-tauri/src/storage/backup.rs` 注释中的内置适配器数量与 `ROTATING_RT_TOOLS` 实际项数不符（代码注释，待后续代码波次处理）。
+- `npm run docs:i18n:check` 在无 `node_modules` 的干净 worktree 需先 `npm ci`（环境提示，非文档缺陷）。
+
+新增或改名文档时请同步本索引。

@@ -1,6 +1,6 @@
 # Qwitch 双端插件化与入口/出口自动适配架构设计方案
 
-> **状态**：现行 · 外部插件协议的唯一权威源（最后核对 2026-12-12）
+> **状态**：现行 · 外部插件协议的唯一权威源（最后核对 2026-12-24）
 > **关联文档**：[架构与基线设计](ARCHITECTURE.md) · [号池网关与 Agent 指向架构设计](POOL_GATEWAY_DESIGN.md) · [内置适配器规范](ADAPTER_SPEC.md)
 
 ---
@@ -64,8 +64,8 @@ OpenCode/Magpie 的 npm 插件生态仅解决「获取 Token + 拦截 `fetch` �
 
 | 层级 | 插件形态 | 适用场景 | 核心优势 |
 | --- | --- | --- | --- |
-| **Layer 0：纯声明式** | 零代码 `manifest.json`（`transport: "declarative"`） | • **多数简单入口**：仅需修改 JSON/JSONC/TOML/YAML 的 Agent（如 Qoder、Cursor、OpenCode、MiMo、ZCode 等）<br>• **标准协议出口**：兼容 OpenAI / Anthropic / Responses 的 API Key 或中转站 | 零外部运行时、零安全风险、Rust 原生执行、维护成本最低 |
-| **Layer 1：受控子进程** | NDJSON 流式 RPC + SHA-256 钉扎（`transport: "subprocess"`） | • **私有协议出口**：需特殊签名、Cookie、加密头、查额/签到/冷切的订阅（如 Codex 订阅、豆包、Trae、Qoder）<br>• **复杂入口**：需镜像目录或双开隔离（如 Claude Desktop 3p） | 语言无关（Python/Node/Bun/单文件二进制）、单插件包内聚账号与推理全闭环、支持 `daemon` 空闲回收池 |
+| **Layer 0：纯声明式** | 零代码 `manifest.json`（`transport: "declarative"`） | • **多数简单入口**：仅需修改 JSON/JSONC/TOML/YAML 的 Agent（外部插件形态示例：Qoder、Cursor 等；内置入口如 OpenCode、MiMo、ZCode 由 Rust 内置插件实现，不走外部插件通道）<br>• **标准协议出口**：兼容 OpenAI / Anthropic / Responses 的 API Key 或中转站 | 零外部运行时、零安全风险、Rust 原生执行、维护成本最低 |
+| **Layer 1：受控子进程** | NDJSON 流式 RPC + SHA-256 钉扎（`transport: "subprocess"`） | • **私有协议出口**：需特殊签名、Cookie、加密头、查额/签到/冷切的订阅（外部插件形态示例：Codex 订阅、豆包、Trae、Qoder 等；内置实现由 `providers/<tool_id>/` 提供，不走外部插件通道）<br>• **复杂入口**：需镜像目录或双开隔离（如 Claude Desktop 3p） | 语言无关（Python/Node/Bun/单文件二进制）、单插件包内聚账号与推理全闭环、支持 `daemon` 空闲回收池 |
 | **Layer 2：生态薄包装**（可选，不进内核） | 用 `bun build` / `esbuild` 打包成单文件的 Layer 1 插件 | 快速复用现成 `@magpie-community/opencode-*-auth` 社区插件 | 无 `node_modules` 污染、外壳套一层极薄的 Qwitch NDJSON 适配器并补齐 `egressProfile`，对内核完全透明 |
 
 ---
@@ -294,7 +294,7 @@ pub enum ProbeStatus {
 
 pub struct CompatibilityIssue {
     pub severity: IssueSeverity, // Blocker | Warning | AutoShaped
-    pub code: String,            // 稳定码，如 "NO_PROTOCOL_BRIDGE", "MISSING_TOOLS", "BUFFERED_TOOL_STREAM"
+    pub code: String,            // 稳定码，如 "NO_PROTOCOL_BRIDGE", "MISSING_TOOLS", "BUFFERED_TEXT_STREAM"
     pub title: String,           // 词典未命中时的回落原文（中文）
     pub detail: String,
     pub suggestion: Option<String>,
@@ -323,12 +323,15 @@ pub struct CompatibilityReport {
 
 ### 5.3 四步自动判定算法
 1. **Step 1：协议桥接寻路**：在 `ingress.wireProtocols × egress.wireProtocols` 中寻找最优路径（`直通 > 跨协议增量流式 > 跨协议缓冲`）。若 `ingress.quirks.supportsCustomBaseUrl == false`，直接返回 `Incompatible(CLIENT_NO_CUSTOM_ENDPOINT)`；若无合法桥接路径，返回 `Incompatible(NO_PROTOCOL_BRIDGE)`。
-2. **Step 2：硬性能力求交**：核对 `ingress.requires`（`streaming`、`tools`、`vision`、`thinking`）。若出口 `provides` 为 `false` 且内核无法模拟（如 `tools` 无法凭空模拟，而 `streaming: false` 可由内核聚合模拟），追加 `Blocker` → `Incompatible`。
+2. **Step 2：硬性能力求交**：核对 `ingress.requires`（`streaming`、`tools`、`vision`、`thinking`）。若出口 `provides` 为 `false` 且内核无法模拟（如 `tools` 无法凭空模拟，而 `streaming: false` 可由内核聚合模拟），追加 `Blocker` → `Incompatible`：`MISSING_TOOLS` / `MISSING_VISION` / `MISSING_THINKING`；`streaming: false` 且出口 `must_stream` 为 `Blocker(CONTRADICTORY_STREAMING)`，否则为 `Warning(SYNTHESIZED_STREAMING)`。
 3. **Step 3：软降级与约束自动整形（Auto-Shaping）**：
-   - 跨协议带 `tools` 走缓冲 → `Warning(BUFFERED_TOOL_STREAM)`；
-   - 跨协议推理 → `Warning(REASONING_SIGNATURE_STRIPPED)`；
-   - `optional` 特性缺失（如 `vision`）→ `Warning(OPTIONAL_VISION_UNSUPPORTED)`；
-   - 命中内核已实现的 `constraints`（`mustStream`、`requiresInstructions`、`disallowStore`、`stripTemperatureOnReasoning`、`anthropic_whitelist_alias`）→ 记录为 `AutoShaped`，不影响绿灯。
+   - 跨协议文本未增量下发（如 Responses 上游 + 非 Responses 客户端，或 Responses 跨协议增量流式关闭）→ `Warning(BUFFERED_TEXT_STREAM)`；
+   - 跨协议带 `tools` → `AutoShaped(CROSS_PROTOCOL_TOOL_BLOCKED)`（工具调用末尾整块给出，正文仍逐块流出）；
+   - 跨协议推理 → `AutoShaped(REASONING_SIGNATURE_STRIPPED)`；
+   - `optional` 特性缺失（`vision` / `thinking` / `compact`）→ `AutoShaped(OPTIONAL_VISION_UNSUPPORTED / OPTIONAL_THINKING_UNSUPPORTED / OPTIONAL_COMPACT_UNSUPPORTED)`；
+   - 出口上游为读全量再转换且私有上游逐帧转换关闭 → `AutoShaped(UPSTREAM_BUFFERS_RESPONSE)`；
+   - 探针检测到系统提示词易触发上游风控 → `Warning(SYSTEM_PROMPT_BLOCKED_BY_UPSTREAM)`；
+   - 命中内核已实现的 `constraints`（`mustStream`、`requiresInstructions`、`disallowStore`、`stripTemperatureOnReasoning`、`anthropic_whitelist_alias`）→ 记录为 `AutoShaped`（`AUTO_SHAPE_*`），不影响绿灯。
 4. **Step 4：运行时能力探针覆写（Active Preflight Probe）**：
    - `ProbeCapabilities` 中任一实测为 `false` 的项会**降权**静态声明中的 `provides`，并记 `ProbeFailed`；全空表示「未能得出结论」，保持 `Unverified`，不因「没有 false」就误判为绿灯。
    - 探针结果的存取与覆盖语义见 `src-tauri/src/plugins/compat.rs` 与 `src-tauri/src/storage/plugins.rs`；探针的生产链路是否启用、何时失效，一律以代码为准。

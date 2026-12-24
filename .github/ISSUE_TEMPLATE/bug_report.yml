@@ -25,7 +25,7 @@ body:
     id: version
     attributes:
       label: Qwitch 版本 / Version
-      placeholder: 例如 v0.13.0 或 main 分支 commit hash
+      placeholder: 例如 v0.14.0 或 main 分支 commit hash
     validations:
       required: true
 

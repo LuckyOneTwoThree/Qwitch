@@ -109,13 +109,19 @@ for (const file of files) {
 }
 
 // 3. 索引完整性：新增文档必须出现在 docs/INDEX.md
+// 按完整仓库路径匹配（INDEX 中用反引号包裹路径），避免任意目录的 README.md
+// 因 INDEX 里恰好有 `README.md` 而被误判为已登记。
 const indexFile = "docs/INDEX.md";
 if (existsSync(join(ROOT, indexFile))) {
   const index = readFileSync(join(ROOT, indexFile), "utf8");
+  const registered = new Set();
+  for (const m of index.matchAll(/`([^`\n]+)`/g)) {
+    registered.add(m[1].trim());
+  }
   const exempt = new Set([indexFile, "README.md", "README.en.md", "CHANGELOG.md", "AGENTS.md"]);
   for (const file of files) {
     if (exempt.has(file) || file.startsWith(ARCHIVE)) continue;
-    if (!index.includes(posix.basename(file))) {
+    if (!registered.has(file)) {
       violations.push(`${file}: 未在 docs/INDEX.md 登记`);
     }
   }

@@ -40,7 +40,7 @@ Qwitch 在本地管理用户的 AI 账号凭据、加密数据库与回环网关
 - **本地存储与加密**：账号凭据使用 AES-256-GCM 加密后写入本机 SQLite，主密钥优先存入操作系统钥匙串；跨机导出备份采用口令加密。
 - **本地回环网关**：网关默认关闭，开启后仅绑定 `127.0.0.1` 本机回环地址，并为不同接入 Agent 分配独立令牌；不支持公网暴露。
 - **外部插件与权限隔离**：外部插件默认不加载，需用户显式导入与启用；敏感写操作（如每日签到）需显式授权。但用户自行导入并信任的外部脚本插件本质上在本机运行，请仅安装来源可信的插件。
-- **安装包签名状态**：当前 macOS 与 Windows 安装包尚未购买商业代码签名证书；Windows 发布包附带 `SHA256SUMS` 供校验完整性。
+- **安装包签名状态**：默认未签名（macOS 支持可选的 Apple 签名 / 公证流程，由发布配置开关控制）；Windows 发布包附带 `SHA256SUMS` 供校验完整性。
 - **客户端凭据交互**：切号与导入需读写目标桌面/CLI 客户端的本机配置文件或会话存储，属于项目核心能力；若你发现非预期路径读写或权限扩大，请按上述私密渠道报告。
 
 ---
@@ -50,4 +50,4 @@ Qwitch 在本地管理用户的 AI 账号凭据、加密数据库与回环网关
 - Only the latest release and `main` branch receive security fixes.
 - **Do not** disclose vulnerabilities publicly in issues or PRs, and **never** attach real tokens, cookies, API keys, `qwitch.db`, or backup archives.
 - Report vulnerabilities privately via [GitHub Security Advisories](https://github.com/LuckyOneTwoThree/Qwitch/security/advisories/new), including affected version, OS, impact, and minimal reproduction steps.
-- By design: credentials are encrypted locally with AES-256-GCM (master key stored via OS keychain when available), the local gateway is disabled by default and binds strictly to `127.0.0.1`, external plugins are opt-in, and release installers are currently unsigned (Windows releases include `SHA256SUMS`).
+- By design: credentials are encrypted locally with AES-256-GCM (master key stored via OS keychain when available), the local gateway is disabled by default and binds strictly to `127.0.0.1`, external plugins are opt-in, and release installers are unsigned by default (macOS supports an optional signing/notarization flow; Windows releases include `SHA256SUMS`).

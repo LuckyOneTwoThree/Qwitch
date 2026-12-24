@@ -46,6 +46,30 @@ const RULES = [
     re: /\d+\s*组\s*(?:厂商|预设)/g,
     hint: "改指代码中的预设表，不要写组数",
   },
+  {
+    re: /\d+\s*个\s*内置订阅(?:工具|厂商)?/g,
+    hint: "改指 `providers/mod.rs` 的 `ALL`，不要写数量",
+  },
+  {
+    re: /\d+\s+built-?in\s+subscription\s+(?:tools?|providers?)/gi,
+    hint: "point to `providers/mod.rs::ALL` instead of a count",
+  },
+  {
+    re: /\d+\s*(?:个|组)?\s*(?:API\s*)?provider\s*presets?/gi,
+    hint: "改指 `API_PROVIDER_PRESETS`，不要写数量",
+  },
+  {
+    re: /\d+\s+presets\b/gi,
+    hint: "point to `API_PROVIDER_PRESETS` instead of a count",
+  },
+  {
+    re: /\d+\s*(?:类|个)\s*(?:备份)?资产/g,
+    hint: "改指 `BackupPayload`，不要写数量",
+  },
+  {
+    re: /\d+\s+data\s+classes?/gi,
+    hint: "point to `BackupPayload` instead of a count",
+  },
 ];
 
 const EXEMPT = [/^CHANGELOG\.md$/, /^docs\/ERROR_CODES\.md$/, /^docs\/archive\//];

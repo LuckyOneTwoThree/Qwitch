@@ -1,7 +1,7 @@
 # Qwitch 号池网关与 Agent 指向架构设计（路线 C）
 
-> **文档状态**：设计基线（支撑产品原型审阅与后续分期落地）  
-> **适用版本**：v0.5.1 已落地（原 v0.6.x 规划基线，已在 0.5.1 代码库实现网关/号池/挂载）  
+> **文档状态**：参考（以代码为准，最后核对 2026-12-24）  
+> **适用版本**：以当前代码为准（原 v0.5.1 设计基线已随实现演进）  
 > **关联文档**：[架构与基线设计](ARCHITECTURE.md) · [核心契约与数据模型](CORE_DESIGN.md) · [内置适配器规范](ADAPTER_SPEC.md) · [插件架构设计](PLUGIN_ARCHITECTURE_DESIGN.md)
 
 ---
@@ -22,11 +22,11 @@
 
 ### 1.2 不可妥协的工程与安全边界
 
-沿用 [ARCHITECTURE.md](ARCHITECTURE.md#L17-L21) 与安全基线：
+沿用 [ARCHITECTURE.md](ARCHITECTURE.md#13-明确的非目标non-goals) 与安全基线：
 1. **Local-First & Human-in-the-Loop**：本地网关**默认关闭**，必须由用户主动开启服务、主动创建号池并确认挂载某 Agent；不静默扫描或劫持未授权配置文件。
 2. **零明文插件落盘**：严禁外部插件在磁盘写入 `plugin-auth.json` 等明文凭据；所有 Token 均由 Rust 主进程按需从 AES-256-GCM SQLite 解密后经内存通道单次注入，刷新后由 Rust 单飞加密落盘。
 3. **Loopback 隔离与反重绑定**：网关仅绑定 `127.0.0.1:<port>`（默认 `8187`），强校验 `Host` 头与绑定专属 Token（`qwitch-bind-<token>`），拦截浏览器 `Origin` / `Sec-Fetch-*` 跨域与 DNS Rebinding 请求（`403`）。
-4. **IPC 最小权限延续**：前端永远不传递任意配置文件写入路径；目标 Agent 的探测、读写、备份与还原均由 Rust 后端硬编码白名单目录或受控环境变量解析完成，并按 `main` / `tray` 窗口拆分 capability。
+4. **IPC 最小权限延续**：前端永远不传递任意配置文件写入路径；目标 Agent 的探测、读写、备份与还原均由 Rust 后端硬编码白名单目录或受控环境变量解析完成，并按 `main` / `tray` / `capsule` 窗口拆分 capability（`capsule` 为最小权限子集）。
 
 ### 1.3 两条产品原则（从已归档交互稿提炼，不得推翻）
 
@@ -111,15 +111,15 @@ pub enum IrPart {
 1. **同模前置过滤**：
    - 仅保留 `supported_models` 包含 `requested_model` 的账号成员；
    - 排除 `enabled == false`、`accounts.status != Active`、处于运行时 `cooldown_until_ms > now` 的成员；
-   - 若池策略 `skip_active_client_account == true`，跳过 `is_active_on_client == true` 的成员；
+   - 若池策略 `skip_active_client_account == true`，仅当对应桌面端进程正在运行且出口未声明 `concurrent_with_desktop_client` 时，跳过 `is_active_on_client == true` 的成员；
    - 若 `fallback_api_key_enabled == false`，排除兜底成员（历史 `custom_api_key`，以及用户主动降到 T3 的 `api_*` 账号；判定口径见 `src-tauri/src/domain/api_providers.rs` 的 `is_fallback_api_key_member`）；
-   - 强制排除 `codearts` 中标记为 `client_readonly` 的只读监控账号（防一次性 refresh token 互废）。
+   - `codearts` 的 `client_readonly` 只读凭据可入池，但不主动消耗客户端一次性 `refreshToken`。
    - 若主模型无可用成员：**默认严格报错拒绝私自换模型**；仅当用户在该模型的 `PoolModelPolicy` 显式配置了 `fallback_model_id` 时才转入备用模型轨道并透明记录日志。
 2. **两层排序（梯队优先 × 梯队内策略）**：
-   - **跨梯队铁律**：严格按 **`T1 主力档 → T2 备选降级档 → T3 付费兜底档（API Key 强制锁定）`** 分层；只要 T1 存在健康成员，绝不降级至 T2 / T3。
+   - **跨梯队铁律**：严格按 **`T1 主力档 → T2 备选降级档 → T3 付费兜底档`** 分层；只要 T1 存在健康成员，绝不降级至 T2 / T3。
    - **梯队内部策略**：
      - `quota_first`（**同工具水位优先**）：不同工具额度量纲不同，跨工具严守用户编排顺位，**仅在同类型工具多账号间按 `quota_snapshots` 剩余水位降序竞争**；
-     - `order`（**固定顺位**）：严格按梯队与成员 `priority` 顺序顺延（历史 `drain`「单号优先耗尽」与 `order` 行为一致，已合并，旧值读入时自动归一为 `order`）；
+     - `order`（**固定顺位**）：严格按梯队与成员 `priority` 顺序顺延（`PoolStrategy::Drain` 枚举仍保留以兼容旧数据，读入时与 `order` 一样归一为 `Order`）；
      - `round_robin`（**均衡轮询**）：在当前最高可用梯队内轮转分摊并发压力。
 3. **会话亲和（Session Affinity）覆盖**：
    - 提取会话键：优先 `X-Conversation-ID` / `session_id` / OpenCode session header，缺失时取首条用户消息摘要哈希；
@@ -137,22 +137,22 @@ pub enum IrPart {
 ### 3.3 锁隔离与并发安全
 
 - **绝不复用 `AntiRiskScheduler.queue_lock`**：现有的 `AntiRiskScheduler` 是单队列 + 1.5~3.5s 随机抖动的串行防风控队列（见 [scheduler/mod.rs](../src-tauri/src/scheduler/mod.rs)）。网关长连接 SSE 推理必须并发异步执行，不能被批量签到/查额阻塞，也不能反过来阻塞查额。
-- **共享 `RefreshSingleFlight`**：按 `account_id` 粒度建立内存级异步单飞表 `DashMap<AccountId, Arc<Mutex<()>>>`（或 `tokio::sync::Notify` 广播结果），确保「网关并发请求」与「用户手动刷新额度」同一时刻不会对同一账号发出两次 `refresh_credential`。
+- **共享 `RefreshSingleFlight`**：按 `account_id` 粒度在 `GatewayRuntime` 中维护 `Arc<tokio::sync::Mutex<()>>` 单飞锁表（`refresh_lock_for`），确保「网关并发请求」与「用户手动刷新额度」同一时刻不会对同一账号发出两次 `refresh_credential`。
 - **锁等待可观测，读写连接组不轻拆**：`QwitchDatabase::conn` 每次取锁都记一条等待时长（原子累加，不额外取锁），`lock_wait_snapshot()` 给出 `acquisitions / contended(>1ms) / slow(>50ms) / total_us / max_us`。口径上来后可以确认一件事：**一次请求收尾只取两次锁**——「轨迹 + 用量」在 `append_and_finalize_routing_trace` 里同一个事务写完（用例 `trace_and_usage_write_acquires_lock_once` 把它钉成契约），外加一次号池统计。没有长事务、也没有每行 fsync，等锁只可能来自备份/迁移这类运维期操作，而它们已经走阻塞池。因此「写连接 + 读连接组」的收益不足以抵掉「两百多个存储方法逐个判读写 + 跨连接读旧快照」的风险，暂不拆；等 `slow` 桶真的涨起来再按数据重启这项。
 - **锁中毒不封库**：`QwitchDatabase::conn` 在 `Mutex<Connection>` 中毒时直接接管内部值继续用并打一行日志，而不是把中毒升级成永久错误——SQLite 单条语句没有半提交状态，`Transaction` 也会在栈展开时回滚；若按错误处理，一次持锁 panic 之后每次读写都会失败，用户只能重启。回归用例见 `storage::tests::poisoned_connection_lock_is_recovered_instead_of_bricking_storage`。
 - **存储层同步锁不占 worker**：`QwitchDatabase` 内部是一把同步 `Mutex<Connection>`（WAL 下写本来就串行）。网关请求路径上的每一次存储调用——路由快照、候选凭据读取、轨迹 / 统计 / 操作日志写入、账号状态更新、刷新凭据回写——都经 [db_blocking.rs](../src-tauri/src/gateway/db_blocking.rs) 放进 `spawn_blocking`：备份、迁移、批量写入持锁期间，等锁的请求落在阻塞池，worker 始终可调度，正在转发的 SSE 流不会被一起冻住。存储层仍是单连接串行，这一层只保证「等锁不占 worker」；命令层同样通过阻塞池执行存储调用。回归用例见 `gateway::tests::held_db_lock_does_not_freeze_the_runtime`。
-- **连接并发上限**：网关监听循环用信号量限制同时在处理的连接数与溢出等待数，常量 `MAX_GATEWAY_CONCURRENT_CONNS` / `MAX_GATEWAY_OVERFLOW_WAITERS` 定义在 `src-tauri/src/gateway/mod.rs` 的 `start_server` 内（以代码为准）。超限连接会被直接拒绝；池内账号冷却时原地等待（`COOLDOWN_GRACE_MS`）会占用一个连接许可，扩并发前需一并评估。
+- **连接并发上限**：网关监听循环用信号量限制同时在处理的连接数与溢出等待数，常量 `MAX_GATEWAY_CONCURRENT_CONNS` / `MAX_GATEWAY_OVERFLOW_WAITERS` 定义在 `src-tauri/src/gateway/mod.rs` 的 `start_server` 内（以代码为准）。超限连接会被直接拒绝；池内账号冷却时原地等待（`COOLDOWN_GRACE_MS`）会在 sleep 前释放连接许可、醒来后重新获取，不占用连接许可。
 
 ### 3.4 外部插件子进程桥（`src-tauri/src/plugins/subprocess.rs`）
 
-- **协议裁剪**：基于 stdio 行级 NDJSON RPC（参考 `magpie/internal/plugin/host.js` 的背压与取消机制，剔除 MCP / 中间件 / 搜索 / Pi 扩展等无关模块），仅保留：
-  - `init`：加载已通过 Qwitch 哈希信任校验的插件入口；
-  - `list_models`：执行 `config` 钩子采集声明的模型元数据；
-  - `fetch_stream`：携带本次选中账号的内存 `auth` 快照，在 `AsyncLocalStorage` 作用域内执行 `auth.loader` 的自定义 `fetch`，流式回传 `head` / `chunk(base64)` / `done`，支持 `abort` 与流控 `credit`。
+- **协议裁剪**：基于 stdio 行级 NDJSON RPC，v2 方法集以 `src-tauri/src/plugins/subprocess.rs` 为准（语义与参数表见 [PLUGIN_ARCHITECTURE_DESIGN.md](PLUGIN_ARCHITECTURE_DESIGN.md) §4.4）：
+  - 账号生命周期：`account.importLocal` / `account.parseToken` / `account.inspectQuota` / `account.claimDaily` / `account.fetchProfile` / `account.applySession` / `account.backupSession` / `account.restoreSession` / `account.refresh`；
+  - 推理、模型发现与中止：`discover_models` / `invoke_stream` / `abort`（流式回传 `head` / `chunk` / `auth_refreshed` / `done` / `error`）。
+  - 旧 v1 外部适配器桥 [adapter/external.rs](../src-tauri/src/adapter/external.rs) 仍沿用 `import_local` / `parse_manual_token` / `inspect_quota` / `claim_daily` / `apply_session` / `refresh_credential` 等方法，两套协议并存。
 - **凭据注入与回写契约**：
-  - 桥接进程禁用本地 `plugin-auth.json` 文件写入；拦截插件调用的 `client.auth.set(...)`：仅暂存当前请求上下文并通过 `{ event: "auth_refreshed", accountId, authPatch }` 回传 Rust；
+  - 桥接进程禁用本地 `plugin-auth.json` 文件写入；插件通过 `{ event: "auth_refreshed", accountId, authPatch }` 回传刷新结果；
   - Rust 侧验证后反向合并入 `CredentialEnvelope`，经 `AES-256-GCM(AAD)` 更新 `qwitch.db`。
-- **安全复用**：继续走 Qwitch [adapter/external.rs](../src-tauri/src/adapter/external.rs) 机制——目录内容 SHA-256 哈希绑定、原生系统弹窗一次性信任票据、环境变量严格白名单（仅透传 `PATH`/`HOME`/`TMPDIR` 等必需变量，绝不透传无关凭据）。
+- **安全复用**：v2 插件走 `plugins/subprocess.rs` + `plugins/installer.rs` 机制——目录内容 SHA-256 哈希绑定、原生系统弹窗一次性信任票据、环境变量严格白名单（仅透传 `PATH`/`HOME`/`TMPDIR` 等必需变量，绝不透传无关凭据）；v1 旧桥复用 [adapter/external.rs](../src-tauri/src/adapter/external.rs) 的同类校验。
 
 ### 3.5 私有协议链路的测试分层与真机探针
 
@@ -166,22 +166,22 @@ pub enum IrPart {
 
 ## 4. 上游订阅接入矩阵与约束
 
-内置订阅厂商的清单与顺序以 `src-tauri/src/providers/mod.rs` 的 `ALL` 为准，均可直接作为号池成员源；API 资产（`api_*`）与历史 `custom_api_key` 走标准 HTTP 出口，同样可入池参与调度（兜底口径见 §3.2）：
+内置订阅厂商的清单与顺序以 `src-tauri/src/providers/mod.rs` 的 `ALL` 为准，均可直接作为号池成员源；API 资产（`api_*`）走标准 HTTP 出口，同样可入池参与调度（兜底口径见 §3.2）；历史 `custom_api_key` 账号启动时由 `migrate_legacy_custom_api_key` 迁移为 `api_custom*`。
 
 | 上游工具 (`tool_id`) | 通道策略 | 参考来源 / 模块 | Qwitch 凭据桥接字段 | 关键约束与工程对策 |
 | --- | --- | --- | --- | --- |
-| **MiniMax Code CN** (`minimax_code_cn`) | **Rust 原生** | `providers/minimax_code_cn/adapter.rs` + `storage/model_discovery.rs` | `auth.json` 明文 `accessToken` + `refresh_credential` | Token ~1h 过期，依赖 `RefreshSingleFlight` 提前 5 分钟刷新；实时模型探测对齐 `?region=cn&buildEnv=prod` 与对象映射解析 |
-| **WorkBuddy** (`workbuddy`) | **Rust 原生** | `gateway/upstream_call.rs` + `gateway/body_rewrite.rs` | `decrypted_token.txt` / `workbuddy-desktop.info` + `uid` | `copilot.tencent.com` 强制校验 `User-Agent: WorkBuddy/<ver>`（错误码 `10085`）；需处理加密快照未解密时的状态引导 |
+| **MiniMax Code CN** (`minimax_code_cn`) | **Rust 原生（Anthropic Messages）** | `providers/minimax_code_cn/adapter.rs` + `storage/model_discovery.rs` | `auth.json` 明文 `accessToken` + `refresh_credential` | Token ~1h 过期，依赖 `RefreshSingleFlight` 提前 5 分钟刷新；实时模型探测对齐 `?region=cn&buildEnv=prod` 与对象映射解析 |
+| **WorkBuddy** (`workbuddy`) | **Rust 原生** | `providers/workbuddy/{adapter,egress,manifest,paths}.rs` + `gateway/upstream_call.rs` + `gateway/body_rewrite.rs` | `decrypted_token.txt` / `workbuddy-desktop.info` + `uid` | `copilot.tencent.com` 强制校验 `User-Agent: WorkBuddy/<ver>`（错误码 `10085`）；需处理加密快照未解密时的状态引导 |
 | **WorkBuddy AI（国际版）** (`workbuddy_ai`) | **Rust 原生** | `providers/workbuddy/adapter.rs`（`WorkBuddyEdition::AI`）+ `providers/workbuddy_ai/{manifest,egress,paths}.rs` + `storage/model_discovery.rs` | `decrypted_token.txt` / `workbuddy-desktop-ai.info` + `uid` | 与国行共用协议、SSE 转换与请求体清洗，默认端点 `https://www.workbuddy.ai`、默认 `X-Domain: www.workbuddy.ai`；OAuth `platform=workbuddy-ai`；模型 wire ID 与目录 ID 恒等（不做 `kimi-k3 -> kimi-k3-1` 重写）；配置目录优先 `~/.workbuddy-ai/auth` 并回退旧 `CodeBuddyExtension` |
-| **有道龙虾** (`lobsterai`) | **Rust 原生** | `providers/lobsterai/adapter.rs` + `storage/model_discovery.rs` | `decrypted_token.txt` + `refreshToken` + `yid` | 已有提前 5 分钟刷新能力并同步回传新 Token 入库；免除活跃桌面端跳过，支持实时模型目录探测 |
-| **Qoder CN** (`qoder_cn`) | **Rust 原生** | `adapter/qoder_cosy.rs` + `gateway/qoder.rs` | `decrypted_token.txt` + `device_token` + `machine_id` | 对话推理强依赖 `device_token`、`Cosy-MachineId` 与 `rsa 0.10` PKCS#1 v1.5 加密封装及 Cosy 签名；支持工具调用与实时模型目录探测，免除活跃桌面端跳过 |
-| **Trae CN** (`trae_cn`) | **Rust 原生 SSE** | `providers/trae_cn/adapter.rs` + `gateway/trae.rs` + `storage/model_discovery.rs` | `Cloud-IDE-JWT` + `trae_device.json` | 强绑定账号级设备身份（`x-device-*`），严格复用 `trae_device.json`；实时模型探测对齐 `batch_get_detail_param` / `get_detail_param` 回退；建议开启活跃号互斥 |
-| **豆包工作** (`doubaowork`) | **Rust 原生 HTTP/SSE** | `providers/doubaowork/{adapter,egress}.rs` | Cookie (`sessionid` / `sid_tt`) + `UniParams` | 字节 AGW 私有流式协议；原生支持会话初始化、增量 SSE/非流式响应、响应后异步清理临时会话，并从本机缓存目录读取模型清单 |
-| **华为云码道** (`codearts`) | **Rust 原生签名上游** | `providers/codearts/adapter.rs` + `gateway/upstream_send.rs` | `accessKey` / `secretKey` / `securityToken`（区分 `client_readonly` / `isolated_oauth`） | 华为云 `SDK-HMAC-SHA256` 签名上游（支持 `.myhuaweicloud.cn` 回退）；`client_readonly` 可入池但不主动消耗客户端一次性 `refreshToken`（遇到 `APIG.0602` 过期仅尝试本机磁盘只读重同步），`isolated_oauth` 走单飞 DPoP 刷新；遇到 `TM.00001041` 并发限流做短冷却 |
-| **Codex 订阅** (`codex_sub`) | **Rust 原生 OpenAI Responses** | `providers/codex_sub/{adapter,egress,paths}.rs` | `$CODEX_HOME`（默认 `~/.codex`）下 `auth.json` 的 `access_token` / `refresh_token`，以及 `chatgpt_account_id` | 出口固定为 `chatgpt.com/backend-api/codex/responses`，必须带 `ChatGPT-Account-Id` 头；清单声明 `must_stream`、`requires_instructions`、`disallow_store`、推理模型剥离 `temperature`；刷新提前量为 5 分钟，当前活跃账号刷新后会回写 `auth.json`；OAuth 本机回调固定端口见 `CODEX_CALLBACK_PORT` |
-| **GitHub Copilot** (`github_copilot`) | **Rust 原生 OpenAI Chat** | `providers/github_copilot/{adapter,egress,paths}.rs` | 本机 `apps.json` / `hosts.json`（或 gh CLI `hosts.yml`）中的 GitHub OAuth token | 长期 OAuth token 必须先用 `copilot_internal/v2/token` 换短期 Copilot token，进程内缓存并在过期前 60s 重新交换；请求需带 `Copilot-Integration-Id` / `Editor-Version` 等编辑器身份头；`token_switch: never` 且 `supports_client_switch = false`（客户端是 VS Code，不做冷切换）；额度按 Premium Requests 计 |
-| **Claude 订阅** (`claude_sub`) | **合规模式（不参与网关推理）** | `providers/claude_sub/{adapter,egress,paths}.rs` | `$CLAUDE_CONFIG_DIR`（默认 `~/.claude`）下 `.credentials.json` 的 OAuth `access_token` | `wire_protocols` 为空、`egress` 直接返回 `ERR_CLAUDE_SUB_COMPLIANCE_ONLY`：按 Anthropic 消费者条款只提供 5h/7d 额度查询与本机账号切换，跨工具网关池明确不路由；OAuth 登录依赖本机 Claude Code CLI；模型目录为空 |
-| **通用标准 API Key** (`custom_api_key`) | **Rust 原生** | `gateway/upstream_send.rs` + `gateway/upstream_call.rs` | API Key + Base URL + Protocol | 零外部依赖、零风控风险；支持放号池末位做免费额度耗尽后的自动兜底 |
+| **有道龙虾** (`lobsterai`) | **Rust 原生** | `providers/lobsterai/adapter.rs` + `storage/model_discovery.rs` | `decrypted_token.txt` + `refreshToken` + `yid` | 已有提前 5 分钟刷新能力并同步回传新 Token 入库；manifest 声明 `concurrent_with_desktop_client = true`（免除活跃桌面端跳过），支持实时模型目录探测 |
+| **Qoder CN** (`qoder_cn`) | **Rust 原生** | `adapter/qoder_cosy.rs` + `gateway/qoder.rs` | `decrypted_token.txt` + `device_token` + `machine_id` | 对话推理强依赖 `device_token`、`Cosy-MachineId` 与 `rsa 0.10` PKCS#1 v1.5 加密封装及 Cosy 签名；支持工具调用与实时模型目录探测；manifest 声明 `concurrent_with_desktop_client = true`（免除活跃桌面端跳过） |
+| **Trae CN** (`trae_cn`) | **Rust 原生 SSE** | `providers/trae_cn/adapter.rs` + `gateway/trae.rs` + `storage/model_discovery.rs` | `Cloud-IDE-JWT` + `trae_device.json` | 强绑定账号级设备身份（`x-device-*`），严格复用 `trae_device.json`；实时模型探测对齐 `batch_get_detail_param` / `get_detail_param` 回退；manifest 声明 `concurrent_with_desktop_client = false`（参与活跃桌面端跳过） |
+| **豆包工作** (`doubaowork`) | **Rust 原生 HTTP/SSE** | `providers/doubaowork/{adapter,egress}.rs` | Cookie (`sessionid` / `sid_tt`) + `UniParams` | 字节 AGW 私有流式协议；原生支持会话初始化、增量 SSE/非流式响应、响应后异步清理临时会话，并从本机缓存目录读取模型清单；manifest 声明 `concurrent_with_desktop_client = true` |
+| **华为云码道** (`codearts`) | **Rust 原生签名上游** | `providers/codearts/adapter.rs` + `gateway/upstream_send.rs` | `accessKey` / `secretKey` / `securityToken`（区分 `client_readonly` / `isolated_oauth`） | 华为云 `SDK-HMAC-SHA256` 签名上游（支持 `.myhuaweicloud.cn` 回退）；`client_readonly` 可入池但不主动消耗客户端一次性 `refreshToken`（遇到 `APIG.0602` 过期仅尝试本机磁盘只读重同步），`isolated_oauth` 走单飞 DPoP 刷新；遇到 `TM.00001041` 并发限流做短冷却；manifest 声明 `concurrent_with_desktop_client = true` |
+| **Codex 订阅** (`codex_sub`) | **Rust 原生 OpenAI Responses** | `providers/codex_sub/{adapter,egress,paths}.rs` | `$CODEX_HOME`（默认 `~/.codex`）下 `auth.json` 的 `access_token` / `refresh_token`，以及 `chatgpt_account_id` | 出口固定为 `chatgpt.com/backend-api/codex/responses`，必须带 `ChatGPT-Account-Id` 头；清单声明 `must_stream`、`requires_instructions`、`disallow_store`、推理模型剥离 `temperature`；刷新提前量为 5 分钟，当前活跃账号刷新后会回写 `auth.json`；OAuth 本机回调固定端口见 `CODEX_CALLBACK_PORT`；manifest 声明 `concurrent_with_desktop_client = true` |
+| **GitHub Copilot** (`github_copilot`) | **Rust 原生 OpenAI Chat** | `providers/github_copilot/{adapter,egress,paths}.rs` | 本机 `apps.json` / `hosts.json`（或 gh CLI `hosts.yml`）中的 GitHub OAuth token | 长期 OAuth token 必须先用 `copilot_internal/v2/token` 换短期 Copilot token，进程内缓存并在过期前 60s 重新交换；请求需带 `Copilot-Integration-Id` / `Editor-Version` 等编辑器身份头；`token_switch: never` 且 `supports_client_switch = false`（客户端是 VS Code，不做冷切换）；额度按 Premium Requests 计；manifest 声明 `concurrent_with_desktop_client = true` |
+| **Claude 订阅** (`claude_sub`) | **合规模式（不参与网关推理）** | `providers/claude_sub/{adapter,egress,paths}.rs` | `$CLAUDE_CONFIG_DIR`（默认 `~/.claude`）下 `.credentials.json` 的 OAuth `access_token` | `wire_protocols` 为空、`egress` 直接返回 `ERR_CLAUDE_SUB_COMPLIANCE_ONLY`：按 Anthropic 消费者条款只提供 5h/7d 额度查询与本机账号切换，跨工具网关池明确不路由；OAuth 登录依赖本机 Claude Code CLI；模型目录为空；manifest 声明 `concurrent_with_desktop_client = true` |
+| **通用标准 API Key**（历史 `custom_api_key`） | **Rust 原生** | `gateway/upstream_send.rs` + `gateway/upstream_call.rs` | API Key + Base URL + Protocol | 启动时由 `migrate_legacy_custom_api_key` 迁移为 `api_custom*`；新配置请使用 API 资产（`api_*`） |
 
 ---
 
@@ -196,14 +196,13 @@ pub enum IrPart {
 - **接入协议**：OpenAI Chat Completions（`http://127.0.0.1:<port>/v1`）。
 - **核心规范（防坑要点）**：
   - 探测 `opencode --version` 区分 **1.x** 与 **2.x**：
-    - **1.x**：写入 `provider.qwitch`（`npm: "@ai-sdk/openai-compatible"`、`options.baseURL`、`options.apiKey`、`models: { "pool/<slug>": ... }`），并设置 `model` / `small_model`。
-    - **2.x**：必须写入 **`providers.qwitch`**（`package: "aisdk:@ai-sdk/openai-compatible"`、`settings.baseURL`、`settings.apiKey`），默认模型写入 `agents.title.model` 等 v2 路径。若配置文件同时存在 `provider` 与 `providers`，OpenCode 2 会整块忽略 `provider`，导致更新不可见。
-  - **多号池同列映射**：1 个 OpenCode 实例可同时挂载多个 Qwitch 号池，`qwitch` provider 下暴露各号池开启的具体模型清单（`<pool_slug>/<model_id>`，同名模型自动附带号池显示名区分），`model` 设为选定的 `★ 默认模型`。
+    - **1.x**：写入 `provider.qwitch-<vendor>`（按厂商拆分 provider id；`npm: "@ai-sdk/openai-compatible"`、`options.baseURL`、`options.apiKey`、`models: { "<wire_model_id>": ... }`），顶层 `model` 设为 `<provider>/<wire_model_id>`。
+    - **2.x**：必须写入 **`providers.qwitch-<vendor>`**（`package: "aisdk:@ai-sdk/openai-compatible"`、`settings.baseURL`、`settings.apiKey`、`models: { "<wire_model_id>": ... }`），顶层 `model` 同样设为 `<provider>/<wire_model_id>`。若配置文件同时存在 `provider` 与 `providers`，OpenCode 2 会整块忽略 `provider`，导致更新不可见。
+  - **多号池同列映射**：1 个 OpenCode 实例可同时挂载多个 Qwitch 号池；模型按厂商分组，每个厂商一个 `qwitch-<vendor>` provider，模型键为 `wire_model_id`（同名模型自动附带号池显示名区分），`model` 设为选定的 `★ 默认模型`。
 
 ### 5.2 DeepSeek Harness (`dsh`)
-- **配置文件**：`$DSH_HOME`（默认 `~/.dsh`）下的多 Profile 补丁文件：
+- **配置文件**：`$DSH_HOME`（默认 `~/.dsh`）下的桌面版补丁文件（当前实现只解析桌面版 profile，未写入 Web/CLI profile）：
   - 桌面版：`~/.dsh/profiles/desktop/cordis.patch.yml`
-  - Web/CLI：`~/.dsh/profiles/web/cordis.patch.yml`
   - 凭据双处：`~/.dsh/.env` 与 `~/.dsh/.credentials.yaml`
 - **接入协议**：OpenAI Chat Completions（`http://127.0.0.1:<port>/v1`）。
 - **核心规范（防坑要点）**：
@@ -213,7 +212,7 @@ pub enum IrPart {
 
 ### 5.3 Claude 桌面版 (`claude_desktop`)
 - **配置文件**：
-  - macOS：`~/Library/Application Support/Claude/` 与 `Claude-3p/`（开启独立双开模式时使用隔离目录 `~/Library/Application Support/Claude-Qwitch-3p/` 与隔离启动器 `~/Applications/Claude Qwitch.app`）
+  - macOS：`~/Library/Application Support/Claude/` 与 `Claude-3p/`（开启独立双开模式时使用隔离目录 `~/Library/Application Support/Claude-Qwitch-3p/`，并通过 `open -n -a /Applications/Claude.app --args --user-data-dir=<隔离目录>` 启动官方 Claude.app）
   - Windows：`%LOCALAPPDATA%\Claude\` 与 `Claude-3p\`（若检测到 MSIX 商店版，同步覆盖 `LocalCache\Local\` 与真实 `%LOCALAPPDATA%`）
 - **接入协议**：Anthropic Messages（`POST /v1/messages`、`POST /v1/messages/count_tokens`、`GET /v1/models`）。
 - **核心规范（防坑要点）**：
@@ -231,10 +230,10 @@ pub enum IrPart {
 - **配置文件**：`$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）。
 - **接入协议**：OpenAI Responses API（`POST /v1/responses`、`POST /v1/responses/compact`、`GET /v1/models`）。
 - **核心规范（防坑要点）**：
-  1. **第一期采用独立 `[model_providers.qwitch]` 模式**：
-     - 写入 `model_provider = "qwitch"`、`model = "pool/<slug>"`、以及 `[model_providers.qwitch]`（`name = "Qwitch"`, `base_url = "http://127.0.0.1:<port>/v1"`, `wire_api = "responses"`, `experimental_bearer_token = "<binding_token>"`），同时生成关联模型 catalog JSON（含合理的 `context_window` 与 `auto_compact_token_limit` 防止上下文溢出不压缩）。
+  1. **独立 `[model_providers.qwitch]` 模式**：
+     - 写入 `model_provider = "qwitch"`、`model = "<默认 wire 模型 ID>"`、`model_catalog_json = "~/.codex/qwitch_models.json"`、以及 `[model_providers.qwitch]`（`name = "Qwitch Multi-Pool Gateway"`, `base_url = "http://127.0.0.1:<port>/v1"`, `wire_api = "responses"`, `experimental_bearer_token = "<binding_token>"`, `http_headers = { "x-openai-actor-authorization" = "qwitch" }`, `requires_openai_auth = true`, `stream_idle_timeout_ms = 600000`），同时生成关联模型 catalog JSON（含合理的 `context_window` 与 `auto_compact_token_limit` 防止上下文溢出不压缩）。
   2. **解绑绝不删除 `[model_providers.qwitch]` 表**：Codex 在加载历史线程时若找不到线程记录的 `model_provider` 会直接拒绝加载配置；解绑仅把顶层 `model_provider` 与 `model` 按 Stash 还原，保留 `[model_providers.qwitch]` 定义表。
-  3. **WebSocket 升级 `426` 降级**：Codex 对 `/responses` 优先尝试 WebSocket；第一期网关收到 `Upgrade: websocket` 直接返回 `426 Upgrade Required`，Codex 自动平滑降级至 HTTP SSE POST。
+  3. **WebSocket 升级 `426` 降级**：Codex 对 `/responses` 优先尝试 WebSocket；网关收到 `Upgrade: websocket` 直接返回 `426 Upgrade Required`，Codex 自动平滑降级至 HTTP SSE POST。
   4. **`app-server` 精准热重启**：macOS 上关闭 Codex 窗口时后台 `app-server` 进程不退出导致新配置不生效，Qwitch 提供「仅重启 app-server（不关闭桌面窗口）」动作。
   5. **本机代理 502 诊断**：Codex 底层 `reqwest` 在开启系统全局代理 / `HTTP_PROXY` 时可能把 `127.0.0.1` 发给代理导致 502。挂载与自检流程必须检测本机代理并提示配置 `NO_PROXY=127.0.0.1,localhost`。
   6. **未匹配模型严格不静默换模型**：若未命中任何已启用号池模型且为非 Qwitch 作用域模型（不含已注册 `<tool_id>/` 前缀），当检测到 Codex 自有登录态时直连 Codex 自有凭据；其余未匹配请求一律返回 `404 Not Found` 诊断信息，绝不静默切换到其他号池模型。
@@ -245,7 +244,7 @@ pub enum IrPart {
 - **核心规范**：注入 Qwitch 网关端点与绑定令牌；修改模型清单或网关端口后支持从 Qwitch 优雅重启桌面客户端生效。
 
 ### 5.6 ZCode (`zcode`)
-- **配置文件**：`~/.zcode/v2/config.json`（同时回退 `~/.zcode/v2/provider_config.json`）。
+- **配置文件**：`~/.zcode/v2/config.json`（同时写入 `~/.zcode/v2/provider_config.json` 的 rules 形式配置）。
 - **接入协议**：Anthropic Messages（`http://127.0.0.1:<port>`）。
 - **核心规范**：注入 Anthropic 兼容网关地址与绑定令牌；修改模型清单或网关端口后支持从 Qwitch 优雅重启桌面客户端生效。
 
@@ -305,20 +304,22 @@ pub enum IrPart {
 | `agent_config_stashes` | 挂载前的原配置文件加密备份 | 绑定时写；解绑与漂移修复读 |
 | `gateway_request_logs` | 单次请求的路由流水（协议、最终账号与模型、TTFT、token 用量），不存 prompt / response 明文 | 网关写；路由观测读 |
 | `gateway_usage_daily` | 按日 × 工具 × 账号 × 方案 × Agent × 模型的用量聚合与 TTFT 直方图 | 网关写入 + 启动回填；用量面板读 |
-
-> **缓存命中率口径**：与 magpie 的 `cache_unknown` 语义一致——上游明确不统计提示缓存（`magpie_cache_unknown`）或厂商声明 `counts_no_cache` 且缓存读写均为 0 的已计量请求，计入 `cache_unknown_count` / `cache_unknown_tokens` 并从命中率分母中剔除；剩余可统计请求为 0 时前端显示「—」而非 0%。字段与迁移以 `src-tauri/src/storage/mod.rs` 为准。
 | `account_discovered_models` | 账号维度的实时模型缓存 | 模型探测写；UI 与调度读 |
 | `api_providers` | API 资产厂商配置与最近测通结果 | `src-tauri/src/storage/api_providers.rs` 写；命令层与注册表读 |
 | `plugin_states` | 插件启用 / 已添加 / 钉扎哈希 / 覆盖内置 / 权限 | 插件命令写；注册表读 |
 | `plugin_builtin_restore` | 内置插件被覆盖前的原始启用状态 | 覆盖与恢复流程读写 |
 | `plugin_capability_probes` | 出口插件 × 模型的能力探测结果缓存 | 探测写；兼容性评估读 |
 | `plugin_orders` | 出口 / 入口插件各自的展示排序 | 排序命令写；注册表快照读 |
+| `quota_alert_dedup` | 低额度 / 连续故障 / 恢复回切提醒的周期去重键与触发时间 | 通知评估写；启动与每日维护裁剪读 |
+| `api_model_pricing`（存于 `app_settings`） | API 模型参考单价（USD / CNY 每百万 token） | 用量看板设置写；备份导出与费用估算读 |
+
+> **缓存命中率口径**：与 magpie 的 `cache_unknown` 语义一致——上游明确不统计提示缓存（`magpie_cache_unknown`）或厂商声明 `counts_no_cache` 且缓存读写均为 0 的已计量请求，计入 `cache_unknown_count` / `cache_unknown_tokens` 并从命中率分母中剔除；剩余可统计请求为 0 时前端显示「—」而非 0%。字段与迁移以 `src-tauri/src/storage/mod.rs` 为准。
 
 字段名、默认值、索引与补列逻辑以 `src-tauri/src/storage/mod.rs` 为准。
 
 ### 6.2 命令分组与权限边界
 
-命令清单不在文档里枚举，唯一真相是 `src-tauri/src/lib.rs` 的 `generate_handler!`；它必须与 `src-tauri/build.rs` 的 `APP_COMMANDS`、`src-tauri/capabilities/default.json` 与 `src-tauri/capabilities/tray.json` 三处对齐，由 `src-tauri/tests/command_acl.rs` 守护（规则见 [AGENTS.md](../AGENTS.md) §3）。按职责可分为几组：
+命令清单不在文档里枚举，唯一真相是 `src-tauri/src/lib.rs` 的 `generate_handler!`；它必须与 `src-tauri/build.rs` 的 `APP_COMMANDS`、`src-tauri/capabilities/default.json` 与 `src-tauri/capabilities/tray.json` 对齐，`capsule.json` 为最小权限子集，均由 `src-tauri/tests/command_acl.rs` 守护（规则见 [AGENTS.md](../AGENTS.md) §3）。按职责可分为几组：
 
 - **网关与端口**：启停网关、改端口、端口占用检查、代理模拟开关。
 - **方案与成员**：方案增删改、模型策略、成员顺位、工具模型与调度时间。
@@ -328,7 +329,7 @@ pub enum IrPart {
 - **额度与领取**：单号查额、批量查额、批量领取（后两者共用单队列锁）。
 - **日志 / 用量 / 备份**：操作日志查询与导出、网关用量概览与 CSV 导出、加密备份导入导出、迁移冻结状态。
 
-权限边界：托盘与主窗口加载同一份前端 bundle，因此两个 capability 的命令白名单是**对齐**的——按窗口收窄只会让托盘的合法操作变成 ACL 拒绝（理由写在 `src-tauri/capabilities/tray.json` 的 description 里）；前端永远不传任意文件路径，写入目标由后端按厂商 `paths` 规范解析。
+权限边界：托盘与主窗口加载同一份前端 bundle，因此 `main` 与 `tray` 两个 capability 的命令白名单是**对齐**的——按窗口收窄只会让托盘的合法操作变成 ACL 拒绝（理由写在 `src-tauri/capabilities/tray.json` 的 description 里）；`capsule.json` 是最小权限子集（仅胶囊窗口所需命令，且不含高危命令，由 `command_acl.rs` 校验）；前端永远不传任意文件路径，写入目标由后端按厂商 `paths` 规范解析。
 
 实时同步事件沿用以 `qwitch://` 前缀的事件名（网关状态、方案更新、绑定更新、用量刷新等），前端监听点即事件清单来源。
 

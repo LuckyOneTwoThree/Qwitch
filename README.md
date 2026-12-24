@@ -98,11 +98,11 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 
 - **路由方案（共享方案）**：号池以「路由方案」为单位组织——一条方案包含成员梯队（主 / 备 / 兜底）、模型策略（开放模型、默认模型与降级模型）以及调度策略（会话亲和、冷却时长、401 自动刷新、跳过活跃账号等）。方案可被多个 Agent 共用：每个 Agent 通过绑定指向一条方案，改绑或解绑只影响该 Agent，不会改动方案本身或其他 Agent。
 - **三协议互转**：OpenAI Chat / Responses / Anthropic Messages，支持流式、多模态视觉与工具调用。
-- **11 个内置订阅工具**：全部走 Rust 原生上游协议，不经过第三方桥接（Claude Pro/Max 默认合规模式不入池代理）。
+- **内置订阅工具**（清单以 `src-tauri/src/providers/mod.rs` 的 `ALL` 为准）：全部走 Rust 原生上游协议，不经过第三方桥接（Claude Pro/Max 默认合规模式不入池代理）。
 - **号池**：同工具多账号按主备顺序、剩余额度或轮询选择；同一会话优先留在同一账号，复用上游 Prompt Cache。
 - **故障转移**：429 冷却换号、401 单飞刷新凭据并写回加密库、502/503 透传上游错误摘要；可配置通用 API Key 兜底。
 - **长流稳定与企业网络**：所有流式上游禁用总超时，启用 TCP keepalive 与 180 秒首包/空闲超时，并每 15 秒向下游发送 SSE 保活帧（Anthropic `event: ping` / OpenAI `: keep-alive`）；自动展开底层断链错误链并脱敏凭据；支持 `SSL_CERT_FILE` / `CURL_CA_BUNDLE` 自定义企业 CA 证书。
-- **防互踢**：「跳过桌面端活跃账号」默认开启，仅在客户端进程确实运行时避让；LobsterAI、Qoder CN 免除跳过。
+- **防互踢**：「跳过桌面端活跃账号」默认开启，仅在客户端进程确实运行时避让；是否免除跳过由插件 manifest 的 `concurrent_with_desktop_client` 决定（当前为 `true` 的是 LobsterAI、Qoder CN、豆包工作、码道 CodeArts、Codex 订阅、GitHub Copilot、Claude 订阅，以各 `providers/*/manifest.rs` 为准）。
 - 文本形式的工具调用（DeepSeek DSML）会反解为结构化 `tool_calls`，流式 `usage` 会回填到路由日志与用量看板。
 
 <p align="center">
@@ -175,10 +175,10 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 
 ### 加密备份与跨机迁移
 
-在「设置与环境 → 常规」（或首次引导第一步 / 空工作区入口）支持一键导出与导入 `.qwitch-backup` 全资产加密备份：
+在「设置与环境 → 常规与外观」（或首次引导第一步 / 空工作区入口）支持一键导出与导入 `.qwitch-backup` 全资产加密备份：
 
 - **强加密格式**：`.qwitch-backup` v1 采用 **PBKDF2-HMAC-SHA256（600,000 次迭代）+ AES-256-GCM（Header JSON 作为 AAD）+ Deflate 压缩**，防篡改且内置解压体积上限保护（常规 64 MiB / 大快照 1 GiB）。
-- **12 类资产全覆盖**：订阅账号、API 资产、号池与成员、模型方案、已发现模型目录、Agent 绑定、脱敏设置、内置插件状态与排序、最新额度快照以及近 90 天每日用量统计。
+- **全量资产覆盖（以 `BackupPayload` 为准）**：订阅账号、API 资产、号池与成员、模型方案、已发现模型目录、Agent 绑定、脱敏设置、内置插件状态与排序、最新额度快照、外部插件提示、近 90 天每日用量统计与 API 模型参考单价。
 - **两种模式**：
   - **换机迁移模式**：自动剥离绑定本机硬件/OS 的会话快照，保留可跨机复用的令牌，并对需重新登录或重绑的账号标注 `needs_reauth` / `cold_switch_needs_rebind`。
   - **本机灾备模式**：完整保留本机数据（可选包含大体积桌面快照），用于同机恢复。
@@ -257,7 +257,7 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 
 说明：
 
-- 11 个内置订阅工具均以 **Rust 原生协议**实现，并在插件中心与 Agent 接入统一走插件清单，可按需启停或裁剪。
+- 内置订阅工具（清单以 `src-tauri/src/providers/mod.rs` 的 `ALL` 为准）均以 **Rust 原生协议**实现，并在插件中心与 Agent 接入统一走插件清单，可按需启停或裁剪。
 - **Claude Pro / Max（合规模式）**：为尊重 Anthropic 消费级服务条款并降低封号风险，`claude_sub` 刻意限制为 5h/7d 额度监控与本地 Claude Code 凭据切换，不开放跨工具 OAuth 网关代理。
 - **豆包工作**：原生 HTTP/SSE 上游，支持流式 / 非流式与临时会话清理；切号需先「关联本机」（保存整份 profile 快照），只写 Cookie 不足以进入登录态。
 - **码道 CodeArts**：华为云签名上游，支持 `USER_LOGIN` 每日签到；本机只读凭据可直接参与调度且不消耗一次性 `refreshToken`；macOS 支持双向切号并自动回吸轮换令牌。
@@ -410,14 +410,14 @@ npm run lint         # ESLint，--max-warnings=0
 npm test             # 前端单测与 i18n / 组件测试
 npm run audit:i18n   # 三语词典与错误码一致性审计
 npm run audit:ui     # UI 规范与设计 Token 审计
-npm run verify       # 一键跑完 build + lint + test + audit:ui + audit:i18n
+npm run verify       # 一键跑完 lint + audit:i18n + audit:ui + audit:docs + docs:i18n:check + test + build
 cd src-tauri && cargo test   # 后端单测与 ACL 集成测试
 cargo fmt --check && cargo clippy --all-targets -- -D warnings
 ```
 
-CI 在 macOS / Windows 双平台跑 `npm audit`、ESLint、`audit:i18n` / `audit:ui`、前端构建与测试、Rust fmt / clippy / 全量测试，以及 Tauri `--no-bundle` 构建冒烟；Linux 上额外跑 shellcheck 与 `cargo audit`。
+CI 分三个 job：Linux 上跑前端门禁（`npm audit`、ESLint、`audit:i18n` / `audit:ui`、`audit:docs`、`docs:i18n:check`、前端测试与构建）；macOS 与 Windows 上跑 `bash -n`、Rust fmt / clippy / 全量测试与 Tauri `--no-bundle` 构建冒烟；Linux 上另有 `audit` job 跑 shellcheck 与 `cargo audit`。
 
-发布由 `v*` 标签触发：先校验三处版本号与 CHANGELOG 段落，再生成 macOS（Apple Silicon / Intel）与 Windows x64 安装包，附 SHA256SUMS。
+发布由 `v*` 标签触发：先校验四处版本号（`package.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock`）与 CHANGELOG 段落，再生成 macOS（Apple Silicon / Intel）与 Windows x64 安装包，附 SHA256SUMS。
 
 <details>
 <summary>技术栈与项目结构</summary>
@@ -426,8 +426,8 @@ CI 在 macOS / Windows 双平台跑 `npm audit`、ESLint、`audit:i18n` / `audit
 | --- | --- |
 | 桌面框架 | Tauri v2（tray-icon、macOS private API、single-instance） |
 | 前端 | React 18、TypeScript strict、Tailwind CSS 4、Vite 6、Vitest |
-| 后端 | Rust 1.88+、tokio、rusqlite、reqwest（rustls）、keyring、aes-gcm、pbkdf2、flate2 |
-| 工程质量 | cargo fmt / clippy `-D warnings` / test、cargo audit、tsc、ESLint、Vitest、wiremock、npm audit、`audit:i18n` / `audit:ui` |
+| 后端 | Rust 1.88+、tokio、rusqlite、reqwest（rustls）、keyring、aes-gcm、ring、flate2 |
+| 工程质量 | cargo fmt / clippy `-D warnings` / test、cargo audit、tsc、ESLint、Vitest、wiremock、npm audit、`audit:i18n` / `audit:ui` / `audit:docs`、`docs:i18n:check` |
 
 ```
 Qwitch/
@@ -441,25 +441,25 @@ Qwitch/
 │  └─ data/                  # 开发态浏览器 Mock
 ├─ src-tauri/                # Rust 后端
 │  └─ src/
-│     ├─ commands/           # Tauri IPC 命令（accounts / api_providers / plugins / pools / backup / usage / oauth / settings ...）
-│     ├─ providers/          # 11 个内置订阅工具统一封装（manifest / adapter / egress / discoverer / paths）
+│     ├─ commands/           # Tauri IPC 命令（accounts / api_providers / plugins / pools / backup / usage / oauth / settings / cockpit / logs / profile / switch ...）
+│     ├─ providers/          # 内置订阅工具统一封装（清单以 providers/mod.rs 的 ALL 为准；manifest / adapter / egress / discoverer / paths）
 │     ├─ gateway/            # 本地多协议网关（ir.rs 三协议 IR / scheduler.rs / textcalls.rs / 长流保活）
 │     ├─ plugins/            # 插件架构 V2：清单 / 注册表 / 兼容引擎 / 安装器 / subprocess & daemon 宿主
 │     ├─ agent_wiring/       # 内置 Agent 挂载门面（实现位于 plugins/ingress，按需探测、事务写入、备份还原与漂移检测）
 │     ├─ adapter/            # 适配器公共抽象 + 外部 JSON-RPC 协议
-│     ├─ scheduler/          # 防风控串行调度器与凭据保活
+│     ├─ scheduler/          # 防风控串行调度器（AntiRiskScheduler）
 │     ├─ platform/           # 钥匙串 / 进程 / 路径 / 自启 / 自定义 CA
 │     ├─ storage/            # SQLite / 加密 / 号池 / 模型发现 / 备份迁移 / 用量统计 / 插件状态 / 迁移
-│     ├─ domain/             # 领域模型、API 厂商预设与设置
+│     ├─ domain/             # 领域模型与设置（API 厂商预设见前端 src/types/apiProvider.ts）
 │     ├─ update.rs           # GitHub Releases 更新检查与校验
 │     └─ i18n.rs             # 原生托盘菜单、系统对话框与结构化错误码三语本地化
 ├─ qwitch-plugins/           # 官方声明式 / 外部插件仓库（ingress/zed、ingress/qoder、egress/codex-sub）
 ├─ scripts/                  # 排障、迁移、i18n/UI 审计与文档生成脚本
 ├─ docs/                     # 设计文档、ERROR_CODES.md、I18N_GUIDE.md、UI_SYSTEM.md、assets/ 及 archive/
-└─ .github/workflows/        # CI 双平台门禁 + Release 流水线
+└─ .github/workflows/        # CI 三 job 门禁（Linux 前端 / macOS+Windows Rust 与构建 / Linux 审计）+ Release 流水线
 ```
 
-后端注册的 IPC 命令全部在 `lib.rs` 的 `generate_handler!` 中声明，并在 `build.rs` 与 `capabilities/*.json` 中显式白名单授权；`main` 与 `tray` 权限 1:1 对齐，由 `tests/command_acl.rs` 守护，避免运行时被 ACL 拒绝。
+后端注册的 IPC 命令全部在 `lib.rs` 的 `generate_handler!` 中声明，并在 `build.rs` 与 `capabilities/*.json` 中显式白名单授权；`main` 与 `tray` 权限 1:1 对齐，另有最小权限 `capsule.json`（仅胶囊窗口所需命令，且不含高危命令），由 `tests/command_acl.rs` 守护，避免运行时被 ACL 拒绝。
 
 </details>
 
@@ -472,6 +472,7 @@ Qwitch/
 | [错误码手册](docs/ERROR_CODES.md) | 全部后端结构化 `ERR_*` 错误码的三语说明（由 `npm run docs:i18n` 自动生成） |
 | [国际化规范](docs/I18N_GUIDE.md) | 三语词典组织、复数/插值约定与 CI 门禁说明 |
 | [UI 设计系统](docs/UI_SYSTEM.md) | 色彩 Token、排版、间距与组件规范 |
+| [品牌定位与命名规范](docs/BRAND_IDENTITY.md) | 品牌色、图标形态与导出规范 |
 | [插件架构设计](docs/PLUGIN_ARCHITECTURE_DESIGN.md) | 双端插件模型、manifest 契约、信任与安装流程、兼容引擎 |
 | [API 资产设计](docs/API_ASSETS_DESIGN.md) | 多厂商 API 资产、预设清单与同厂商多 Key 号池设计 |
 | [架构与基线设计](docs/ARCHITECTURE.md) | 项目定位、模块划分、防风控规范、非目标与演进 |

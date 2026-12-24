@@ -1777,20 +1777,18 @@ pub(super) async fn handle_http_connection(
                                 );
                                 runtime.evaluate_cockpit_alerts_async();
                                 attempts.push(RoutingAttempt {
-                                account_label: cand.label.clone(),
-                                tool_id: cand.tool_id.clone(),
-                                model: plan.effective_model.clone(),
-                                tier: Some(cand.tier),
-                                outcome: RoutingAttemptOutcome::Cooldown429,
-                                latency_ms: t_hop.elapsed().as_millis() as u64,
-                                detail: if is_session_cap {
-                                    format!("并发会话数已达上限，请关闭码道桌面端或其它并发会话后重试（冷却 {cool_sec}s）")
-                                } else {
-                                    format!(
-                                        "HTTP 429 限流，置入 {cool_sec}s 冷却并切换下一账号"
-                                    )
-                                },
-                            });
+                                    account_label: cand.label.clone(),
+                                    tool_id: cand.tool_id.clone(),
+                                    model: plan.effective_model.clone(),
+                                    tier: Some(cand.tier),
+                                    outcome: RoutingAttemptOutcome::Cooldown429,
+                                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                                    detail: if is_session_cap {
+                                        format!("ERR_GATEWAY_SESSION_CAP|{cool_sec}s")
+                                    } else {
+                                        format!("ERR_GATEWAY_RATE_LIMITED_429|{cool_sec}s")
+                                    },
+                                });
                                 break;
                             } else if is_risk_challenge_response(code, &body_txt) {
                                 // 风控 / 人机验证：账号要冷却一段时间。
@@ -1804,30 +1802,28 @@ pub(super) async fn handle_http_connection(
                                 );
                                 runtime.evaluate_cockpit_alerts_async();
                                 attempts.push(RoutingAttempt {
-                                account_label: cand.label.clone(),
-                                tool_id: cand.tool_id.clone(),
-                                model: plan.effective_model.clone(),
-                                tier: Some(cand.tier),
-                                outcome: RoutingAttemptOutcome::Cooldown429,
-                                latency_ms: t_hop.elapsed().as_millis() as u64,
-                                detail: format!(
-                                    "上游风控/人机验证（HTTP {code}），置入 {cool_sec}s 冷却并切换下一账号"
-                                ),
-                            });
+                                    account_label: cand.label.clone(),
+                                    tool_id: cand.tool_id.clone(),
+                                    model: plan.effective_model.clone(),
+                                    tier: Some(cand.tier),
+                                    outcome: RoutingAttemptOutcome::Cooldown429,
+                                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                                    detail: format!(
+                                        "ERR_GATEWAY_UPSTREAM_RISK_CHALLENGE|{code} / {cool_sec}s"
+                                    ),
+                                });
                                 break;
                             } else if is_account_unusable_message(&body_txt) {
                                 cool_unusable_account(&runtime, &db, cand, &body_txt).await;
                                 attempts.push(RoutingAttempt {
-                                account_label: cand.label.clone(),
-                                tool_id: cand.tool_id.clone(),
-                                model: plan.effective_model.clone(),
-                                tier: Some(cand.tier),
-                                outcome: RoutingAttemptOutcome::Cooldown429,
-                                latency_ms: t_hop.elapsed().as_millis() as u64,
-                                detail: format!(
-                                    "上游报告账号暂时不可用（HTTP {code}），已置入冷却并切换下一账号"
-                                ),
-                            });
+                                    account_label: cand.label.clone(),
+                                    tool_id: cand.tool_id.clone(),
+                                    model: plan.effective_model.clone(),
+                                    tier: Some(cand.tier),
+                                    outcome: RoutingAttemptOutcome::Cooldown429,
+                                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                                    detail: format!("ERR_GATEWAY_ACCOUNT_UNUSABLE|{code}"),
+                                });
                                 break;
                             } else if is_auth_expired_response(code, &body_txt) {
                                 // 部分上游（如华为云 APIG.0602）用 HTTP 400 返回 token 过期；
@@ -2389,20 +2385,18 @@ pub(super) async fn handle_http_connection(
                         chrono::Utc::now().timestamp_millis() + (cool_sec as i64) * 1000,
                     );
                     attempts.push(RoutingAttempt {
-                    account_label: cand.label.clone(),
-                    tool_id: cand.tool_id.clone(),
-                    model: plan.effective_model.clone(),
-                    tier: Some(cand.tier),
-                    outcome: RoutingAttemptOutcome::Cooldown429,
-                    latency_ms: t_hop.elapsed().as_millis() as u64,
-                    detail: if is_session_cap {
-                        format!("并发会话数已达上限，请关闭码道桌面端或其它并发会话后重试（冷却 {cool_sec}s）")
-                    } else {
-                        format!(
-                            "HTTP 429 限流，置入 {cool_sec}s 冷却并切换下一账号"
-                        )
-                    },
-                });
+                        account_label: cand.label.clone(),
+                        tool_id: cand.tool_id.clone(),
+                        model: plan.effective_model.clone(),
+                        tier: Some(cand.tier),
+                        outcome: RoutingAttemptOutcome::Cooldown429,
+                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        detail: if is_session_cap {
+                            format!("ERR_GATEWAY_SESSION_CAP|{cool_sec}s")
+                        } else {
+                            format!("ERR_GATEWAY_RATE_LIMITED_429|{cool_sec}s")
+                        },
+                    });
                 }
                 Ok((code, err_body)) if is_risk_challenge_response(code, &err_body) => {
                     let cool_sec = pool.cooldown_seconds.max(60);
@@ -2417,9 +2411,7 @@ pub(super) async fn handle_http_connection(
                         tier: Some(cand.tier),
                         outcome: RoutingAttemptOutcome::Cooldown429,
                         latency_ms: t_hop.elapsed().as_millis() as u64,
-                        detail: format!(
-                            "上游风控/人机验证（HTTP {code}），置入 {cool_sec}s 冷却并切换下一账号"
-                        ),
+                        detail: format!("ERR_GATEWAY_UPSTREAM_RISK_CHALLENGE|{code} / {cool_sec}s"),
                     });
                 }
                 Ok((code, err_body)) if is_account_unusable_message(&err_body) => {
@@ -2431,9 +2423,7 @@ pub(super) async fn handle_http_connection(
                         tier: Some(cand.tier),
                         outcome: RoutingAttemptOutcome::Cooldown429,
                         latency_ms: t_hop.elapsed().as_millis() as u64,
-                        detail: format!(
-                            "上游报告账号暂时不可用（HTTP {code}），已置入冷却并切换下一账号"
-                        ),
+                        detail: format!("ERR_GATEWAY_ACCOUNT_UNUSABLE|{code}"),
                     });
                 }
                 Ok((code, _)) if auth_refresh_transient_err.is_some() => {

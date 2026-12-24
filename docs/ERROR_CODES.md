@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 654 个错误码。
+共 658 个错误码。
 
 ## account
 
@@ -350,6 +350,7 @@
 | Key | zh-CN | en |
 |---|---|---|
 | `gateway_account_missing_token` | 账号 {detail} 缺少有效 API Token | Account {detail} has no valid API token. |
+| `gateway_account_unusable` | 上游报告账号暂时不可用（HTTP {detail}），已置入冷却并切换下一账号 | Upstream reports the account is temporarily unusable (HTTP {detail}); cooling down and switching to the next account |
 | `gateway_agent_paused` | 该 Agent 已被手动暂停（重启应用后自动恢复） | This agent was paused manually (automatically resumed on app restart). |
 | `gateway_auth_reuse` | 401 复用并发单飞已刷新的最新凭据重试 | Retried with the latest credential already refreshed by the concurrent single-flight on 401 |
 | `gateway_both_no_account` | 主模型与显式降级模型均无可用账号：{detail} | Neither the primary model nor the explicit fallback has an available account: {detail} |
@@ -388,9 +389,11 @@
 | `gateway_port_taken_rollback_still_down` | 端口 {detail} 已被其它进程占用（切换过程中被抢占），回滚后仍无法启动，网关当前处于停止状态，请手动重新启用 | Port {detail} was taken by another process during the switch; it still cannot start after rollback and the gateway is stopped. Re-enable it manually. |
 | `gateway_port_taken_rolled_back` | 端口 {detail} 已被其它进程占用（切换过程中被抢占），已回滚并恢复服务 | Port {detail} was taken by another process during the switch; rolled back and restored the service. |
 | `gateway_primary_fallback` | 主模型不可用，按显式降级配置由「{detail}」接管 | Primary model unavailable; explicit fallback {detail} took over |
+| `gateway_rate_limited_429` | HTTP 429 限流，置入 {detail} 冷却并切换下一账号 | HTTP 429 rate limited; cooling down for {detail} and switching to the next account |
 | `gateway_refresh_401` | 上游返回 401，RefreshSingleFlight 已按 account_id 单飞刷新并加密写回 qwitch.db | Upstream returned 401; RefreshSingleFlight refreshed by account_id and encrypted the write-back to qwitch.db |
 | `gateway_retry_new_token` | 使用新 Token 原地重试「{detail}」成功 | Retried {detail} in place with the new token and succeeded |
 | `gateway_route_ok` | 真实网关路由成功返回（HTTP {detail}） | Real gateway route succeeded with HTTP {detail} |
+| `gateway_session_cap` | 并发会话数已达上限，请关闭码道桌面端或其它并发会话后重试（冷却 {detail}） | Concurrent session limit reached; close CodeArts desktop or other sessions and retry (cooldown {detail}) |
 | `gateway_sse_frame_limit` | 上游 SSE 单帧超过大小上限，已中断 | A single upstream SSE frame exceeded the size limit and was interrupted |
 | `gateway_stopped_during_start` | 网关在启动过程中被停止 | The gateway was stopped while starting |
 | `gateway_stream_interrupted` | 流中断：{detail} | Stream interrupted: {detail} |
@@ -404,6 +407,7 @@
 | `gateway_tools_unsupported` | 当前请求包含 tools 工具调用，出口插件「{detail}」声明不支持 tools，已自动跳过 | This request contains tool calls but egress plugin {detail} declares no tools support; skipped it |
 | `gateway_upstream_header_timeout_180` | 上游响应头超时（180s） | Upstream response headers timed out (180s). |
 | `gateway_upstream_request_failed` | 上游请求失败：{detail} | Upstream request failed: {detail} |
+| `gateway_upstream_risk_challenge` | 上游风控/人机验证（HTTP {detail}），置入冷却并切换下一账号 | Upstream risk control / captcha challenge (HTTP {detail}); cooling down and switching to the next account |
 | `gateway_upstream_unreachable` | 上游请求未到达或传输失败：{detail} | Upstream request never arrived or transport failed: {detail} |
 | `gateway_vision_unsupported` | 当前请求包含图片输入，出口插件「{detail}」不支持视觉模态，已自动跳过 | This request contains image inputs but egress plugin {detail} does not support vision; skipped it |
 

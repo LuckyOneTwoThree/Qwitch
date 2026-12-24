@@ -19,8 +19,8 @@ use super::{
 };
 use crate::domain::{resolve_trae_route_meta, CredentialEnvelope, PoolMember, TraeRouteMeta};
 
-fn can_use_agent_v3(member: &PoolMember, ir_req: &IrRequest) -> bool {
-    member.tool_id == "trae_cn" && !ir_req.has_images()
+fn can_use_agent_v3(member: &PoolMember) -> bool {
+    member.tool_id == "trae_cn"
 }
 
 fn is_trae_4011_refusal(code: Option<&str>, msg: &str) -> bool {
@@ -613,11 +613,12 @@ pub(crate) async fn send_trae_stream(
     // 「内容块数组」（LLMRawMessageContent），string 会触发 Go 反序列化错误，而
     // 用 text 字段则被服务端判为 4001 参数非法。
     let route = resolve_trae_route_meta(&member.tool_id, wire_model);
-    let use_v3 = can_use_agent_v3(member, ir_req);
+    let use_v3 = can_use_agent_v3(member);
 
     // 若该账号近 1 小时内已通过 agent-v3 成功对话，直接优先走 agent-v3，避免每次先白撞一次 4011。
+    // 若因外链图片或上传失败返回 Ok(None)，不清空偏好并回退 llm_utils_chat。
     if use_v3 && trae_agent_v3::should_prefer_v3(&member.account_id) {
-        let v3_resp = trae_agent_v3::send_trae_agent_v3_stream(
+        if let Some(v3_resp) = trae_agent_v3::send_trae_agent_v3_stream(
             client,
             member,
             &token,
@@ -626,13 +627,15 @@ pub(crate) async fn send_trae_stream(
             ir_req,
             &route,
         )
-        .await?;
-        if v3_resp.status().is_success() {
-            trae_agent_v3::mark_v3_preferred(&member.account_id);
-        } else {
-            trae_agent_v3::clear_v3_preferred(&member.account_id);
+        .await?
+        {
+            if v3_resp.status().is_success() {
+                trae_agent_v3::mark_v3_preferred(&member.account_id);
+            } else {
+                trae_agent_v3::clear_v3_preferred(&member.account_id);
+            }
+            return Ok(v3_resp);
         }
-        return Ok(v3_resp);
     }
 
     let body = build_trae_body_with_route(ir_req, &route)?;
@@ -661,7 +664,7 @@ pub(crate) async fn send_trae_stream(
         let raw = read_bounded_response_text(resp, "Trae").await?;
         let trimmed = raw.trim();
         if use_v3 && is_trae_4011_refusal(None, trimmed) {
-            if let Ok(v3_resp) = trae_agent_v3::send_trae_agent_v3_stream(
+            if let Ok(Some(v3_resp)) = trae_agent_v3::send_trae_agent_v3_stream(
                 client,
                 member,
                 &token,
@@ -693,7 +696,7 @@ pub(crate) async fn send_trae_stream(
     .await?;
     if let Some((code, msg)) = peek.error {
         if use_v3 && is_trae_4011_refusal(code.as_deref(), &msg) {
-            if let Ok(v3_resp) = trae_agent_v3::send_trae_agent_v3_stream(
+            if let Ok(Some(v3_resp)) = trae_agent_v3::send_trae_agent_v3_stream(
                 client,
                 member,
                 &token,
@@ -717,7 +720,7 @@ pub(crate) async fn send_trae_stream(
         let plain: String = reader.pending().iter().cloned().collect();
         if let Some((code, msg)) = trae_plain_json_error(&plain) {
             if use_v3 && is_trae_4011_refusal(code.as_deref(), &msg) {
-                if let Ok(v3_resp) = trae_agent_v3::send_trae_agent_v3_stream(
+                if let Ok(Some(v3_resp)) = trae_agent_v3::send_trae_agent_v3_stream(
                     client,
                     member,
                     &token,

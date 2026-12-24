@@ -29,6 +29,9 @@ use crate::domain::{PoolMember, TraeRouteMeta};
 
 pub(crate) const TRAE_V3_BILLING_HOST: &str = "https://api5-normal.mchost.guru";
 pub(crate) const TRAE_V3_PATH: &str = "/api/agent/v3/create_agent_task";
+const TRAE_V3_UPLOAD_URL_PATH: &str = "/api/ide/v1/get_resource_upload_url";
+const TRAE_V3_UPLOAD_COMMIT_PATH: &str = "/api/ide/v1/commit_resource_upload_result";
+const OLD_IMAGE_PLACEHOLDER: &str = "[历史图片（早前轮次已发过，本轮未重新附上）]";
 const TRAE_V3_CLIENT_VERSION: &str = "3.4.38";
 const TRAE_V3_CLIENT_CODE: &str = "20261124";
 const TRAE_V3_APP_ID: &str = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8";
@@ -36,7 +39,14 @@ const TRAE_V3_BASE_KEY_HEX: &str =
     "6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955";
 
 const V3_PREFER_TTL_MS: i64 = 60 * 60 * 1000;
+const UPLOADED_IMAGE_TTL_MS: i64 = 60 * 60 * 1000;
+const MAX_UPLOADED_IMAGES: usize = 500;
 const MAX_ROTATED_CONVS: usize = 512;
+
+fn uploaded_images_map() -> &'static Mutex<HashMap<String, (String, i64)>> {
+    static MAP: OnceLock<Mutex<HashMap<String, (String, i64)>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 fn v3_preferred_map() -> &'static Mutex<HashMap<String, i64>> {
     static MAP: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
@@ -198,7 +208,240 @@ pub(crate) fn unseal_v3_body(body_b64: &str, pin_hex: &str, at: &str) -> Result<
 // 请求体与请求头构造
 // ---------------------------------------------------------------------------
 
-pub(crate) fn flatten_ir_for_v3(ir_req: &IrRequest) -> Option<(String, String)> {
+#[derive(Debug, Clone)]
+pub(crate) struct V3ImageBlob {
+    pub(crate) data: Vec<u8>,
+    pub(crate) mime: &'static str,
+    pub(crate) ext: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct V3Flattened {
+    pub(crate) prompt: String,
+    pub(crate) system: String,
+    pub(crate) images: Vec<V3ImageBlob>,
+}
+
+fn image_kind(raw_mime: &str) -> Option<(&'static str, &'static str)> {
+    match raw_mime.trim().to_ascii_lowercase().as_str() {
+        "image/png" => Some(("image/png", "png")),
+        "image/jpeg" | "image/jpg" => Some(("image/jpeg", "jpg")),
+        "image/webp" => Some(("image/webp", "webp")),
+        "image/gif" => Some(("image/gif", "gif")),
+        _ => None,
+    }
+}
+
+fn parse_data_uri_base64(raw: &str) -> Option<(&str, &str)> {
+    let rest = raw.strip_prefix("data:")?;
+    let (meta, b64) = rest.split_once(";base64,")?;
+    let mime = meta.split(';').next()?.trim();
+    Some((mime, b64.trim()))
+}
+
+pub(crate) fn extract_inline_v3_image(
+    media_type: &str,
+    data_base64: Option<&str>,
+    url: Option<&str>,
+) -> Option<V3ImageBlob> {
+    if let Some(raw_b64) = data_base64.map(str::trim).filter(|s| !s.is_empty()) {
+        let (mime_raw, b64) = if let Some((m, payload)) = parse_data_uri_base64(raw_b64) {
+            (m, payload)
+        } else {
+            (media_type, raw_b64)
+        };
+        let (mime, ext) = image_kind(mime_raw)?;
+        let data = BASE64.decode(b64).ok()?;
+        if !data.is_empty() {
+            return Some(V3ImageBlob { data, mime, ext });
+        }
+        return None;
+    }
+    let raw_url = url.map(str::trim).filter(|s| !s.is_empty())?;
+    let (mime_raw, b64) = parse_data_uri_base64(raw_url)?;
+    let (mime, ext) = image_kind(mime_raw)?;
+    let data = BASE64.decode(b64).ok()?;
+    if data.is_empty() {
+        None
+    } else {
+        Some(V3ImageBlob { data, mime, ext })
+    }
+}
+
+fn crc32_hex(data: &[u8]) -> String {
+    let mut crc = flate2::Crc::new();
+    crc.update(data);
+    format!("{:08x}", crc.sum())
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(data))
+}
+
+fn find_override_resource_id(v: &Value) -> Option<String> {
+    match v {
+        Value::Object(map) => {
+            if let Some(s) = map
+                .get("override_resource_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                return Some(s.to_string());
+            }
+            for child in map.values() {
+                if let Some(found) = find_override_resource_id(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(items) => items.iter().find_map(find_override_resource_id),
+        _ => None,
+    }
+}
+
+fn unwrap_upload_response(mut val: Value) -> Value {
+    if let Value::Object(ref mut map) = val {
+        for key in ["Result", "result", "data"] {
+            if let Some(Value::Object(inner)) = map.get(key).cloned() {
+                for (k, v) in inner {
+                    map.insert(k, v);
+                }
+            }
+        }
+    }
+    val
+}
+
+pub(crate) async fn upload_v3_image(
+    client: &reqwest::Client,
+    token: &str,
+    uid: &str,
+    device_id: &str,
+    blob: &V3ImageBlob,
+) -> Result<String, String> {
+    let cache_key = format!(
+        "{}|{}",
+        if !uid.trim().is_empty() { uid } else { token },
+        sha256_hex(&blob.data)
+    );
+    let now_ms = Utc::now().timestamp_millis();
+    {
+        let g = uploaded_images_map()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_id, ts)) = g.get(&cache_key) {
+            if now_ms.saturating_sub(*ts) < UPLOADED_IMAGE_TTL_MS {
+                return Ok(cached_id.clone());
+            }
+        }
+    }
+
+    let ask = |path: &'static str, payload: Value| {
+        let url = format!("{TRAE_V3_BILLING_HOST}{path}");
+        let req =
+            build_v3_headers_base(client.post(&url), token, uid, device_id, None).json(&payload);
+        async move {
+            let resp = send_with_head_timeout(req, "Trae agent-v3 upload ").await?;
+            let status = resp.status();
+            let text = read_bounded_response_text(resp, "Trae agent-v3 upload").await?;
+            if !status.is_success() {
+                return Err(format!("{path} answered {status}: {}", text.trim()));
+            }
+            let parsed: Value = serde_json::from_str(&text)
+                .map_err(|e| format!("{path} invalid JSON response: {e}"))?;
+            Ok(unwrap_upload_response(parsed))
+        }
+    };
+
+    let target_name = format!("{}.{}", Uuid::new_v4(), blob.ext);
+    let to = ask(
+        TRAE_V3_UPLOAD_URL_PATH,
+        json!({ "targets": [target_name], "biz_type": "image" }),
+    )
+    .await?;
+    let store = to
+        .get("store_infos")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .ok_or_else(|| "upload response missing store_infos".to_string())?;
+    let store_uri = store
+        .get("store_uri")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "upload response missing store_uri".to_string())?
+        .to_string();
+    let store_auth = store.get("auth").and_then(Value::as_str).unwrap_or("");
+    let raw_host = match to.get("upload_hosts") {
+        Some(Value::Array(arr)) => arr.first().and_then(Value::as_str),
+        Some(Value::String(s)) => Some(s.as_str()),
+        _ => None,
+    }
+    .filter(|s| !s.trim().is_empty())
+    .ok_or_else(|| "upload response missing upload_hosts".to_string())?;
+    let put_host = if raw_host.starts_with("http://") || raw_host.starts_with("https://") {
+        raw_host.trim_end_matches('/').to_string()
+    } else {
+        format!("https://{}", raw_host.trim_end_matches('/'))
+    };
+    let put_url = format!("{put_host}/{}", store_uri.trim_start_matches('/'));
+    let put_resp = send_with_head_timeout(
+        client
+            .put(&put_url)
+            .header("Authorization", store_auth)
+            .header("Content-CRC32", crc32_hex(&blob.data))
+            .header("Content-Type", blob.mime)
+            .body(blob.data.clone()),
+        "Trae agent-v3 image PUT ",
+    )
+    .await?;
+    if !put_resp.status().is_success() {
+        let status = put_resp.status();
+        let err_txt = read_bounded_response_text(put_resp, "Trae agent-v3 image PUT")
+            .await
+            .unwrap_or_default();
+        return Err(format!("image PUT answered {status}: {}", err_txt.trim()));
+    }
+    let session_key = to
+        .get("session_key")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let done = ask(
+        TRAE_V3_UPLOAD_COMMIT_PATH,
+        json!({
+            "oids": [store_uri],
+            "success_oids": [store_uri],
+            "session_key": session_key,
+            "biz_type": "image",
+        }),
+    )
+    .await
+    .ok();
+    let id = done
+        .as_ref()
+        .and_then(find_override_resource_id)
+        .or_else(|| find_override_resource_id(&to))
+        .unwrap_or_else(|| store_uri.clone());
+
+    let mut g = uploaded_images_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if g.len() >= MAX_UPLOADED_IMAGES {
+        if let Some(oldest_k) = g
+            .iter()
+            .min_by_key(|(_, (_, ts))| *ts)
+            .map(|(k, _)| k.clone())
+        {
+            g.remove(&oldest_k);
+        }
+    }
+    g.insert(cache_key, (id.clone(), now_ms));
+    Ok(id)
+}
+
+pub(crate) fn flatten_ir_for_v3(ir_req: &IrRequest) -> Option<V3Flattened> {
     let mut system_parts: Vec<String> = Vec::new();
     if let Some(sys) = ir_req
         .system_prompt
@@ -220,8 +463,65 @@ pub(crate) fn flatten_ir_for_v3(ir_req: &IrRequest) -> Option<(String, String)> 
         }
     }
 
+    // 计算当前轮次边界：仅上传最新 user 块以及上一条 assistant 之后的新图片（含 tool 结果），
+    // 更早轮次的图片按官方客户端约定替换为占位符；当前轮次无法内联上传的图片返回 None 回退旧通道。
+    let mut end = ir_req.messages.len();
+    while end > 0 && ir_req.messages[end - 1].role == IrRole::Assistant {
+        end -= 1;
+    }
+    let mut asked = end;
+    while asked > 0 && ir_req.messages[asked - 1].role != IrRole::Assistant {
+        asked -= 1;
+    }
+    let mut user_end = end;
+    while user_end > 0 && ir_req.messages[user_end - 1].role != IrRole::User {
+        user_end -= 1;
+    }
+    let mut user_from = user_end;
+    while user_from > 0 && ir_req.messages[user_from - 1].role == IrRole::User {
+        user_from -= 1;
+    }
+
+    let mut images: Vec<V3ImageBlob> = Vec::new();
+    let mut lost_latest_image = false;
+
+    let collect_parts =
+        |parts: &[IrPart], at: usize, images: &mut Vec<V3ImageBlob>, lost: &mut bool| -> String {
+            let mut pieces: Vec<String> = Vec::new();
+            for p in parts {
+                match p {
+                    IrPart::Text(t) if !t.trim().is_empty() => pieces.push(t.clone()),
+                    IrPart::Image {
+                        media_type,
+                        data_base64,
+                        url,
+                    } => {
+                        let is_recent = at >= asked || (at >= user_from && at < user_end);
+                        if is_recent {
+                            if let Some(blob) = extract_inline_v3_image(
+                                media_type,
+                                data_base64.as_deref(),
+                                url.as_deref(),
+                            ) {
+                                images.push(blob);
+                                pieces.push(format!("[Image #{}]", images.len()));
+                                continue;
+                            }
+                            if at >= asked {
+                                *lost = true;
+                                continue;
+                            }
+                        }
+                        pieces.push(OLD_IMAGE_PLACEHOLDER.to_string());
+                    }
+                    _ => {}
+                }
+            }
+            pieces.join("\n").trim().to_string()
+        };
+
     let mut blocks: Vec<String> = Vec::new();
-    for msg in &ir_req.messages {
+    for (at, msg) in ir_req.messages.iter().enumerate() {
         match msg.role {
             IrRole::System => {
                 let text = collect_text_parts(&msg.parts);
@@ -230,13 +530,13 @@ pub(crate) fn flatten_ir_for_v3(ir_req: &IrRequest) -> Option<(String, String)> 
                 }
             }
             IrRole::User => {
-                let text = collect_text_parts(&msg.parts);
+                let text = collect_parts(&msg.parts, at, &mut images, &mut lost_latest_image);
                 if !text.is_empty() {
                     blocks.push(format!("User: {text}"));
                 }
             }
             IrRole::Assistant => {
-                let text = collect_text_parts(&msg.parts);
+                let text = collect_parts(&msg.parts, at, &mut images, &mut lost_latest_image);
                 let mut out = if text.is_empty() {
                     "Assistant:".to_string()
                 } else {
@@ -278,7 +578,7 @@ pub(crate) fn flatten_ir_for_v3(ir_req: &IrRequest) -> Option<(String, String)> 
                     }
                 }
                 if !pushed_result {
-                    let text = collect_text_parts(&msg.parts);
+                    let text = collect_parts(&msg.parts, at, &mut images, &mut lost_latest_image);
                     if !text.is_empty() {
                         blocks.push(format!("Tool result:\n{text}"));
                     }
@@ -287,10 +587,14 @@ pub(crate) fn flatten_ir_for_v3(ir_req: &IrRequest) -> Option<(String, String)> 
         }
     }
 
-    if blocks.is_empty() {
+    if blocks.is_empty() || lost_latest_image {
         return None;
     }
-    Some((blocks.join("\n\n"), system_parts.join("\n\n")))
+    Some(V3Flattened {
+        prompt: blocks.join("\n\n"),
+        system: system_parts.join("\n\n"),
+        images,
+    })
 }
 
 fn collect_text_parts(parts: &[IrPart]) -> String {
@@ -406,6 +710,7 @@ fn random_hex_12() -> String {
     hex::encode(b)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_v3_task_body(
     ir_req: &IrRequest,
     token: &str,
@@ -414,20 +719,39 @@ pub(crate) fn build_v3_task_body(
     base_model: &str,
     conv_id: &str,
     effort: Option<&str>,
+    flat: &V3Flattened,
+    image_ids: &[String],
 ) -> Option<Value> {
-    let (flat_prompt, system) = flatten_ir_for_v3(ir_req)?;
+    if flat.images.len() != image_ids.len() {
+        return None;
+    }
+    let system = &flat.system;
     let (mcp_tool_list, mcp_tool_name, tool_names) = pack_v3_tools(ir_req);
     let note = tool_note(&tool_names);
     let prompt = if note.is_empty() {
-        flat_prompt
+        flat.prompt.clone()
     } else {
-        format!("{flat_prompt}\n\n{note}")
+        format!("{}\n\n{note}", flat.prompt)
     };
-    let query = serde_json::to_string(&json!([{
+    let mut query_items = vec![json!({
         "type": "text",
         "data": { "content": prompt },
-    }]))
-    .ok()?;
+    })];
+    let mut input_messages = vec![json!({
+        "type": "text",
+        "text_content": prompt,
+    })];
+    for id in image_ids {
+        query_items.push(json!({
+            "type": "image",
+            "data": { "image_id": id },
+        }));
+        input_messages.push(json!({
+            "type": "image",
+            "image_id": id,
+        }));
+    }
+    let query = serde_json::to_string(&query_items).ok()?;
     let (date_str, stamp_str) = shanghai_day_strings();
     let unique_user = if !device_id.trim().is_empty() {
         device_id
@@ -563,10 +887,7 @@ pub(crate) fn build_v3_task_body(
             "query": query,
             "user_input": {
                 "id": random_hex_12(),
-                "messages": [{
-                    "type": "text",
-                    "text_content": prompt,
-                }],
+                "messages": input_messages,
                 "query": query,
             },
         }),
@@ -617,13 +938,12 @@ pub(crate) fn build_v3_task_body(
     Some(body)
 }
 
-pub(crate) fn build_v3_request(
-    client: &reqwest::Client,
-    url: &str,
+fn build_v3_headers_base(
+    req: reqwest::RequestBuilder,
     token: &str,
     uid: &str,
     device_id: &str,
-    sealed: &SealedV3Body,
+    sealed: Option<&SealedV3Body>,
 ) -> reqwest::RequestBuilder {
     use rand::RngCore;
     let mut trace_b = [0u8; 16];
@@ -633,11 +953,16 @@ pub(crate) fn build_v3_request(
     rng.fill_bytes(&mut span_b);
     let trace = hex::encode(trace_b);
     let span = hex::encode(span_b);
-    let at_ms = Utc::now().timestamp_millis().to_string();
-    client
-        .post(url)
+    let mut out = req
         .header("Content-Type", "application/json")
-        .header("Accept", "text/event-stream")
+        .header(
+            "Accept",
+            if sealed.is_some() {
+                "text/event-stream"
+            } else {
+                "application/json"
+            },
+        )
         .header("User-Agent", "TraeClient/TTNet")
         .header("Authorization", format!("Cloud-IDE-JWT {token}"))
         .header("X-Cloudide-Token", token)
@@ -668,10 +993,26 @@ pub(crate) fn build_v3_request(
         .header("Traceparent", format!("00-{trace}-{span}-01"))
         .header("X-Flow-Traceparent", format!("04-{trace}-{span}-01"))
         .header("X-Request-Id", format!("req_{}", Uuid::new_v4()))
-        .header("X-Trae-Request-Id", Uuid::new_v4().to_string())
-        .header("X-Request-Pin", &sealed.pin)
-        .header("X-Requested-At", &sealed.at)
-        .header("X-Requested-At-Ms", &at_ms)
+        .header("X-Trae-Request-Id", Uuid::new_v4().to_string());
+    if let Some(s) = sealed {
+        let at_ms = Utc::now().timestamp_millis().to_string();
+        out = out
+            .header("X-Request-Pin", &s.pin)
+            .header("X-Requested-At", &s.at)
+            .header("X-Requested-At-Ms", &at_ms);
+    }
+    out
+}
+
+pub(crate) fn build_v3_request(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    uid: &str,
+    device_id: &str,
+    sealed: &SealedV3Body,
+) -> reqwest::RequestBuilder {
+    build_v3_headers_base(client.post(url), token, uid, device_id, Some(sealed))
         .body(sealed.body.clone())
 }
 
@@ -1293,7 +1634,21 @@ pub(crate) async fn send_trae_agent_v3_stream(
     device_id: &str,
     ir_req: &IrRequest,
     route: &TraeRouteMeta,
-) -> Result<reqwest::Response, String> {
+) -> Result<Option<reqwest::Response>, String> {
+    let Some(flat) = flatten_ir_for_v3(ir_req) else {
+        return Ok(None);
+    };
+    let mut image_ids = Vec::with_capacity(flat.images.len());
+    for blob in &flat.images {
+        match upload_v3_image(client, token, uid, device_id, blob).await {
+            Ok(id) => image_ids.push(id),
+            Err(err) => {
+                eprintln!("Qwitch Trae agent-v3 图片上传失败，回退 llm_utils_chat: {err}");
+                return Ok(None);
+            }
+        }
+    }
+
     let base_model = route
         .config_name
         .trim_end_matches("-max")
@@ -1305,14 +1660,10 @@ pub(crate) async fn send_trae_agent_v3_stream(
     let mut conv_id = resolve_v3_conversation_id(&member.account_id, ir_req.session.as_deref());
 
     for attempt in 0..2 {
-        let Some(body_val) =
-            build_v3_task_body(ir_req, token, uid, device_id, base_model, &conv_id, effort)
-        else {
-            return Ok(trae_error_response(
-                400,
-                None,
-                "Trae agent-v3 could not flatten empty conversation",
-            ));
+        let Some(body_val) = build_v3_task_body(
+            ir_req, token, uid, device_id, base_model, &conv_id, effort, &flat, &image_ids,
+        ) else {
+            return Ok(None);
         };
         let plain = serde_json::to_string(&body_val).map_err(|e| e.to_string())?;
         let sealed = seal_v3_body(&plain)?;
@@ -1326,7 +1677,7 @@ pub(crate) async fn send_trae_agent_v3_stream(
                 conv_id = rotate_v3_conversation_id(&member.account_id, ir_req.session.as_deref());
                 continue;
             }
-            return Ok(trae_error_response(status.as_u16(), None, &msg));
+            return Ok(Some(trae_error_response(status.as_u16(), None, &msg)));
         }
 
         let mut reader = SseBlockReader::default();
@@ -1342,7 +1693,7 @@ pub(crate) async fn send_trae_agent_v3_stream(
                 conv_id = rotate_v3_conversation_id(&member.account_id, ir_req.session.as_deref());
                 continue;
             }
-            return Ok(trae_error_response(status.as_u16(), code, &msg));
+            return Ok(Some(trae_error_response(status.as_u16(), code, &msg)));
         }
 
         let declared: HashSet<String> = if tool_calls_disabled(&ir_req.tool_choice) {
@@ -1353,7 +1704,7 @@ pub(crate) async fn send_trae_agent_v3_stream(
         let state = V3StreamState::new(&ir_req.model, declared);
         let (sink, rx) = privstream::sse_channel();
         tokio::spawn(run_trae_v3_stream(resp, reader, state, sink));
-        return privstream::sse_response(rx);
+        return privstream::sse_response(rx).map(Some);
     }
     unreachable!()
 }
@@ -1413,6 +1764,7 @@ mod tests {
     #[test]
     fn build_v3_task_body_packs_tools_as_map_and_base_model() {
         let ir = sample_ir(true);
+        let flat = flatten_ir_for_v3(&ir).expect("flat");
         let body = build_v3_task_body(
             &ir,
             "tok",
@@ -1421,6 +1773,8 @@ mod tests {
             "deepseek-v4.1-flash",
             "conv-1",
             Some("high"),
+            &flat,
+            &[],
         )
         .expect("body");
         assert_eq!(body["config_name"], "deepseek-v4.1-flash");
@@ -1434,6 +1788,93 @@ mod tests {
             .unwrap();
         assert!(prompt.contains("User: List files"));
         assert!(prompt.contains("Available tools: list_dir."));
+    }
+
+    #[test]
+    fn crc32_hex_matches_standard_ieee_checksum() {
+        assert_eq!(crc32_hex(b"123456789"), "cbf43926");
+    }
+
+    #[test]
+    fn flatten_extracts_recent_inline_images_and_placeholders_old_ones() {
+        let png_b64 = BASE64.encode(b"\x89PNG\r\n\x1a\nfake");
+        let mut ir = sample_ir(false);
+        ir.messages = vec![
+            IrMessage {
+                role: IrRole::User,
+                parts: vec![
+                    IrPart::Text("old shot".into()),
+                    IrPart::Image {
+                        media_type: "image/png".into(),
+                        data_base64: Some(png_b64.clone()),
+                        url: None,
+                    },
+                ],
+            },
+            IrMessage {
+                role: IrRole::Assistant,
+                parts: vec![IrPart::Text("noted".into())],
+            },
+            IrMessage {
+                role: IrRole::User,
+                parts: vec![
+                    IrPart::Text("new shot".into()),
+                    IrPart::Image {
+                        media_type: "image/png".into(),
+                        data_base64: Some(png_b64),
+                        url: None,
+                    },
+                ],
+            },
+        ];
+        let flat = flatten_ir_for_v3(&ir).expect("flat with inline image");
+        assert_eq!(flat.images.len(), 1);
+        assert_eq!(flat.images[0].mime, "image/png");
+        assert_eq!(flat.images[0].ext, "png");
+        assert!(flat.prompt.contains(OLD_IMAGE_PLACEHOLDER));
+        assert!(flat.prompt.contains("[Image #1]"));
+
+        // External HTTP(S) image URL in the latest turn cannot be uploaded → None
+        ir.messages[2].parts[1] = IrPart::Image {
+            media_type: "image/png".into(),
+            data_base64: None,
+            url: Some("https://example.com/pic.png".into()),
+        };
+        assert!(flatten_ir_for_v3(&ir).is_none());
+    }
+
+    #[test]
+    fn build_v3_task_body_includes_uploaded_image_ids_in_query_and_user_input() {
+        let mut ir = sample_ir(false);
+        ir.messages[0].parts.push(IrPart::Image {
+            media_type: "image/png".into(),
+            data_base64: Some(BASE64.encode(b"\x89PNG\r\n\x1a\nimg")),
+            url: None,
+        });
+        let flat = flatten_ir_for_v3(&ir).expect("flat");
+        let ids = vec!["res-img-1".to_string()];
+        let body = build_v3_task_body(
+            &ir,
+            "tok",
+            "uid-1",
+            "dev-1",
+            "deepseek-v4.1-flash",
+            "conv-1",
+            None,
+            &flat,
+            &ids,
+        )
+        .expect("body with image");
+        let query_val: Value =
+            serde_json::from_str(body["query"].as_str().unwrap()).expect("query json");
+        assert_eq!(
+            query_val[1],
+            json!({ "type": "image", "data": { "image_id": "res-img-1" } })
+        );
+        assert_eq!(
+            body["user_input"]["messages"][1],
+            json!({ "type": "image", "image_id": "res-img-1" })
+        );
     }
 
     #[test]

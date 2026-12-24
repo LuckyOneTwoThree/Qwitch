@@ -21,6 +21,7 @@ import {
   type PendingModelWrite,
 } from "../usePoolPrototypeStore.modelPlan";
 import { describeProbeResult, probeTone } from "./probeText";
+import { deepEqual } from "./helpers";
 import type {
   AccountPool,
   AgentBinding,
@@ -94,15 +95,22 @@ export function usePoolWorkspace({
     (ws: PoolWorkspaceState) => {
       // 暴露模型的厂商名必须与后端生成对外模型 ID 用同一份解析，界面不能再按 i18n 另起一套。
       syncExposedVendorNames(ws.toolDisplayNames);
-      setGateway(ws.gateway);
+      // IPC 快照每次反序列化都是新引用：内容未变的切片保留旧引用，
+      // 否则无关切片也会换引用，让只订阅自身字段的消费方跟着重渲。
+      setGateway((prev) => (deepEqual(prev, ws.gateway) ? prev : ws.gateway));
       // 未落库的模型勾选必须重放到新快照上：模型勾选有 250ms 防抖窗口，
       // 窗口内回流的后端快照会把乐观更新整份覆盖掉，导致「勾了两个只生效一个」。
-      setPools(
-        reapplyPendingModelWrites(ws.pools, ws.agentBindings, pendingModelWritesRef.current)
-      );
-      setCandidates(ws.candidates);
-      setRawBindings(ws.agentBindings);
-      setTraces(ws.traces);
+      setPools((prev) => {
+        const next = reapplyPendingModelWrites(
+          ws.pools,
+          ws.agentBindings,
+          pendingModelWritesRef.current
+        );
+        return deepEqual(prev, next) ? prev : next;
+      });
+      setCandidates((prev) => (deepEqual(prev, ws.candidates) ? prev : ws.candidates));
+      setRawBindings((prev) => (deepEqual(prev, ws.agentBindings) ? prev : ws.agentBindings));
+      setTraces((prev) => (deepEqual(prev, ws.traces) ? prev : ws.traces));
       setIsWorkspaceReady(true);
       setHasWorkspaceSnapshot(true);
       const prevSelected = selectedPoolIdRef.current;

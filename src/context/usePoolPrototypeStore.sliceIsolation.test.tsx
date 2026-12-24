@@ -100,6 +100,11 @@ function workspace(traces: RoutingTraceItem[]) {
   };
 }
 
+/** 模拟 IPC 反序列化：每次响应都是全新对象/数组，即使内容未变。 */
+function cloneWorkspace(traces: RoutingTraceItem[]) {
+  return JSON.parse(JSON.stringify(workspace(traces))) as ReturnType<typeof workspace>;
+}
+
 function GatewayProbe({ onRender }: { onRender: () => void }) {
   usePoolGateway();
   onRender();
@@ -150,7 +155,7 @@ describe("工作区快照回流时的切片隔离", () => {
   it("仅 traces 变化时，gateway / bindings / pools / actions 订阅者不重渲", async () => {
     let currentTraces = [TRACE];
     invokeHolder.current = vi.fn(async (cmd: string) => {
-      if (cmd === "get_pool_workspace_state") return workspace(currentTraces);
+      if (cmd === "get_pool_workspace_state") return cloneWorkspace(currentTraces);
       if (cmd === "ensure_upstream_models_cmd") {
         return {
           probedCount: 0,
@@ -191,6 +196,16 @@ describe("工作区快照回流时的切片隔离", () => {
     const tracesBefore = tracesRenders.mock.calls.length;
     const actionsBefore = actionsRenders.mock.calls.length;
     const actionsIdentity = actionsRef.current;
+
+    // 内容完全相同的快照（但每次都是新反序列化引用）不应触发任何切片重渲
+    await act(async () => {
+      await actionsRef.current!.refreshWorkspace();
+    });
+    expect(tracesRenders.mock.calls.length).toBe(tracesBefore);
+    expect(gatewayRenders.mock.calls.length).toBe(gatewayBefore);
+    expect(bindingsRenders.mock.calls.length).toBe(bindingsBefore);
+    expect(poolsRenders.mock.calls.length).toBe(poolsBefore);
+    expect(actionsRenders.mock.calls.length).toBe(actionsBefore);
 
     currentTraces = [TRACE, { ...TRACE, id: "tr-2" }];
     await act(async () => {

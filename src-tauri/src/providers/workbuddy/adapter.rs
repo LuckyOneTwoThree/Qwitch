@@ -521,6 +521,10 @@ impl WorkBuddyAdapter {
         }
     }
 
+    fn claim_business_code_applies(status: u16) -> bool {
+        !(500..600).contains(&status) && status != 429
+    }
+
     fn format_display_identity(
         edition: WorkBuddyEdition,
         nickname: Option<&str>,
@@ -2055,8 +2059,9 @@ impl ToolAdapter for WorkBuddyAdapter {
 
         // 国际版官方客户端在 HTTP 400/200 的业务码里区分：1002 不符合资格、1003 活动结束、
         // 11140 安全风控拦截；这些响应体里的 msg 才是用户需要看到的真实原因。
-        // 5xx 仍按 HTTP 错误处理，避免把服务端故障误判为业务拒绝。
-        if !status.is_server_error() {
+        // 5xx 与 429 仍按 HTTP 错误处理：前者避免把服务端故障误判为业务拒绝，
+        // 后者必须保留 RateLimited 的账号暂停与工具熔断语义。
+        if Self::claim_business_code_applies(status.as_u16()) {
             if let Some((c, msg)) = Self::claim_business_code_message(&body) {
                 match Self::classify_claim_business_code(c) {
                     ClaimBusinessCode::NotEligible => {
@@ -2498,6 +2503,11 @@ mod tests {
             WorkBuddyAdapter::claim_business_code_message(&Value::Null),
             None
         );
+
+        assert!(WorkBuddyAdapter::claim_business_code_applies(200));
+        assert!(WorkBuddyAdapter::claim_business_code_applies(400));
+        assert!(!WorkBuddyAdapter::claim_business_code_applies(429));
+        assert!(!WorkBuddyAdapter::claim_business_code_applies(500));
     }
 
     struct TempDirHost {

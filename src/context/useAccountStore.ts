@@ -666,7 +666,11 @@ export function useAccountStore({
         toolId: target.toolId,
         actionType: "query",
         resultStatus: "success",
-        messageSanitized: `已刷新 ${target.label} (${target.uidMasked}) 的最新额度水位`,
+        messageSanitized: t(
+          "log.msg.query.refreshed",
+          { label: target.label, uid: target.uidMasked },
+          "zh-CN"
+        ),
         messageKey: "log.msg.query.refreshed",
         messageParams: JSON.stringify({ label: target.label, uid: target.uidMasked }),
       });
@@ -803,7 +807,11 @@ export function useAccountStore({
             toolId: acc.toolId,
             actionType: "query",
             resultStatus: "success",
-            messageSanitized: `已刷新 ${accountDisplayLabel(acc, t)} (${acc.uidMasked}) 的最新额度`,
+            messageSanitized: t(
+              "log.msg.query.refreshed",
+              { label: accountDisplayLabel(acc, t), uid: acc.uidMasked },
+              "zh-CN"
+            ),
             messageKey: "log.msg.query.refreshed",
             messageParams: JSON.stringify({ label: accountDisplayLabel(acc, t), uid: acc.uidMasked }),
           });
@@ -1009,7 +1017,11 @@ export function useAccountStore({
             toolId: acc.toolId,
             actionType: "claim",
             resultStatus: "skipped",
-            messageSanitized: `${accountDisplayLabel(acc, t)} 今日已领取，幂等校验自动跳过`,
+            messageSanitized: t(
+              "log.msg.claim.skippedAlreadyClaimed",
+              { label: accountDisplayLabel(acc, t) },
+              "zh-CN"
+            ),
             messageKey: "log.msg.claim.skippedAlreadyClaimed",
             messageParams: JSON.stringify({ label: accountDisplayLabel(acc, t) }),
           });
@@ -1055,7 +1067,16 @@ export function useAccountStore({
             toolId: acc.toolId,
             actionType: "claim",
             resultStatus: "success",
-            messageSanitized: `${accountDisplayLabel(acc, t)} (${acc.uidMasked}) 成功领取 +${bonus} 额度`,
+            messageSanitized: t(
+              "log.msg.claim.rewardGranted",
+              {
+                label: accountDisplayLabel(acc, t),
+                uid: acc.uidMasked,
+                amount: String(bonus),
+                unit: t("log.unit.credits", undefined, "zh-CN"),
+              },
+              "zh-CN"
+            ),
             messageKey: "log.msg.claim.rewardGranted",
             messageParams: JSON.stringify({
               label: accountDisplayLabel(acc, t),
@@ -1214,7 +1235,11 @@ export function useAccountStore({
         toolId: target.toolId,
         actionType: "switch",
         resultStatus: "success",
-        messageSanitized: `已将本机客户端切换至 ${target.label} (${target.uidMasked}) 并重新拉起`,
+        messageSanitized: t(
+          "log.msg.switch.done",
+          { label: target.label, uid: target.uidMasked },
+          "zh-CN"
+        ),
         messageKey: "log.msg.switch.done",
         messageParams: JSON.stringify({ label: target.label, uid: target.uidMasked }),
       });
@@ -1356,21 +1381,24 @@ export function useAccountStore({
               : acc
           )
         );
+        const logKey =
+          method === "local_import"
+            ? "log.msg.import.credentialUpdated"
+            : method === "token_paste"
+              ? "log.msg.import.manualCredential"
+              : "log.msg.import.oauthCredentialUpdated";
+        const logParams = {
+          label: trimmedLabel || target?.label || targetAccountId,
+          uid: target?.uidMasked ?? "",
+        };
         appendLog({
           accountId: targetAccountId,
           toolId,
           actionType: "import",
           resultStatus: "success",
-          messageSanitized: `通过 ${method} 补充/更新账号 ${trimmedLabel || target?.label || targetAccountId} 凭据`,
-          messageKey:
-            method === "local_import"
-              ? "log.msg.import.credentialUpdated"
-              : method === "token_paste"
-                ? "log.msg.import.manualCredential"
-                : "log.msg.import.oauthCredentialUpdated",
-          messageParams: JSON.stringify({
-            label: trimmedLabel || target?.label || targetAccountId,
-          }),
+          messageSanitized: t(logKey, logParams, "zh-CN"),
+          messageKey: logKey,
+          messageParams: JSON.stringify(logParams),
         });
         showToast(t("toast.accountCredentialsPatched"), "success");
         return;
@@ -1416,19 +1444,21 @@ export function useAccountStore({
         updatedAt: now,
       };
       setAccounts((prev) => [newAcc, ...prev]);
+      const logKey =
+        method === "local_import"
+          ? "log.msg.import.fromLocal"
+          : method === "token_paste"
+            ? "log.msg.import.manualCredential"
+            : "log.msg.import.oauthImported";
+      const logParams = { label: newAcc.label, uid: newAcc.uidMasked };
       appendLog({
         accountId: id,
         toolId,
         actionType: "import",
         resultStatus: "success",
-        messageSanitized: `通过 ${method} 导入账号 ${newAcc.label} (${newAcc.uidMasked})`,
-        messageKey:
-          method === "local_import"
-            ? "log.msg.import.fromLocal"
-            : method === "token_paste"
-              ? "log.msg.import.manualCredential"
-              : "log.msg.import.oauthImported",
-        messageParams: JSON.stringify({ label: newAcc.label, uid: newAcc.uidMasked }),
+        messageSanitized: t(logKey, logParams, "zh-CN"),
+        messageKey: logKey,
+        messageParams: JSON.stringify(logParams),
       });
       showToast(t("toast.accountImported", { label: accountDisplayLabel(newAcc, t), device: "" }), "success");
     },
@@ -1706,7 +1736,11 @@ export function useAccountStore({
         toolId: target.toolId,
         actionType: "import",
         resultStatus: "success",
-        messageSanitized: `已重新验证并恢复 ${target.label} 的正常状态`,
+        messageSanitized: t(
+          "log.msg.account.revalidated",
+          { label: target.label },
+          "zh-CN"
+        ),
         messageKey: "log.msg.account.revalidated",
         messageParams: JSON.stringify({ label: target.label }),
       });
@@ -1739,7 +1773,11 @@ export function useAccountStore({
         toolId: target.toolId,
         actionType: "import",
         resultStatus: "success",
-        messageSanitized: `已删除账号 ${target.label} (${target.uidMasked})`,
+        messageSanitized: t(
+          "log.msg.import.accountDeleted",
+          { label: target.label, uid: target.uidMasked },
+          "zh-CN"
+        ),
         messageKey: "log.msg.import.accountDeleted",
         messageParams: JSON.stringify({ label: target.label, uid: target.uidMasked }),
       });

@@ -4,13 +4,14 @@ use std::path::Path;
 use crate::adapter::write_private_file_atomic;
 use crate::domain::{AgentBindingOptions, AgentExposedModel, TargetAgentId, WireProtocolKind};
 
-use super::common::{has_port_ref, home_dir, AgentPaths, BuiltinAgentLogic, WriteCtx};
+use super::common::{has_port_ref, AgentPaths, BuiltinAgentLogic, WriteCtx};
+use super::paths;
 use super::IngressPlugin;
 
 #[cfg(target_os = "macos")]
 use super::common::{cmd_with, open_cmd, pgrep_exact, proc_matches, run_bounded};
 
-pub(crate) const CLAUDE_CONFIG_UUID: &str = "00000000-0000-4000-8000-717769746368";
+pub(crate) use super::paths::CLAUDE_CONFIG_UUID;
 
 pub struct ClaudeDesktopPlugin;
 
@@ -136,7 +137,7 @@ fn restart_claude_desktop_app(isolated: bool) {
         }
     }
     if isolated {
-        let data_dir = home_dir().join("Library/Application Support/Claude-Qwitch-3p");
+        let data_dir = paths::claude_desktop_twin_data_dir();
         let arg = format!("--user-data-dir={}", data_dir.display());
         let status = run_bounded(
             cmd_with(open_cmd(), |c| {
@@ -190,84 +191,8 @@ impl BuiltinAgentLogic for ClaudeDesktopPlugin {
         options: &AgentBindingOptions,
         base_dir_override: Option<&Path>,
     ) -> AgentPaths {
-        let home = home_dir();
         let isolated = options.claude_isolated_twin.unwrap_or(false);
-        let (base_support, active_dir, official_3p_dir) = if let Some(base) = base_dir_override {
-            (
-                base.to_path_buf(),
-                base.join(if isolated {
-                    "Claude-Qwitch-3p"
-                } else {
-                    "Claude-3p"
-                }),
-                base.join("Claude-3p"),
-            )
-        } else {
-            #[cfg(target_os = "macos")]
-            {
-                let app_sup = home.join("Library/Application Support");
-                let active = app_sup.join(if isolated {
-                    "Claude-Qwitch-3p"
-                } else {
-                    "Claude-3p"
-                });
-                (app_sup.clone(), active, app_sup.join("Claude-3p"))
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let app_sup = std::env::var_os("LOCALAPPDATA")
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_else(|| home.join("AppData/Local"));
-                let active = app_sup.join(if isolated {
-                    "Claude-Qwitch-3p"
-                } else {
-                    "Claude-3p"
-                });
-                (app_sup.clone(), active, app_sup.join("Claude-3p"))
-            }
-        };
-        let main_cfg = if base_dir_override.is_some() {
-            base_support.join("Claude/claude_desktop_config.json")
-        } else {
-            #[cfg(target_os = "macos")]
-            {
-                base_support.join("Claude/claude_desktop_config.json")
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let roaming = std::env::var_os("APPDATA")
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_else(|| home.join("AppData/Roaming"));
-                roaming.join("Claude/claude_desktop_config.json")
-            }
-        };
-        let lib_dir = active_dir.join("configLibrary");
-        let official_3p_lib = official_3p_dir.join("configLibrary");
-        let installed = base_dir_override.is_some()
-            || main_cfg.parent().is_some_and(|p| p.exists())
-            || active_dir.exists()
-            || official_3p_dir.exists();
-        let mut files = vec![
-            main_cfg,
-            lib_dir.join(format!("{CLAUDE_CONFIG_UUID}.json")),
-            lib_dir.join("_meta.json"),
-            official_3p_dir.join("claude_desktop_config.json"),
-        ];
-        if official_3p_dir != active_dir {
-            files.push(official_3p_lib.join(format!("{CLAUDE_CONFIG_UUID}.json")));
-            files.push(official_3p_lib.join("_meta.json"));
-            files.push(active_dir.join("claude_desktop_config.json"));
-        }
-        AgentPaths {
-            primary_display: if isolated {
-                "~/Library/Application Support/Claude-Qwitch-3p & Claude-3p/".into()
-            } else {
-                "~/Library/Application Support/Claude-3p/configLibrary/".into()
-            },
-            files,
-            installed,
-            version: "2.x 3p".into(),
-        }
+        paths::claude_desktop_paths(isolated, base_dir_override)
     }
 
     fn build_snippets(

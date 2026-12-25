@@ -366,19 +366,7 @@ fn detect_global_proxy_active_uncached() -> bool {
 /// 探测返回后才写入，等于每次调用都再挂死一次。
 pub(crate) const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-pub(crate) fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
-pub(crate) struct AgentPaths {
-    pub(crate) primary_display: String,
-    pub(crate) files: Vec<PathBuf>,
-    pub(crate) installed: bool,
-    pub(crate) version: String,
-}
+pub(crate) use super::paths::{home_dir, AgentPaths};
 
 /// 单次读写的写入上下文：已计算的暴露模型、默认 wire、网关地址与令牌。
 pub(crate) struct WriteCtx<'a> {

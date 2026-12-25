@@ -6,8 +6,9 @@ use crate::domain::{AgentBindingOptions, AgentExposedModel, TargetAgentId, WireP
 
 use super::common::{
     client_reasoning_levels, effective_agent_limits, exposed_model_supports_vision, has_port_ref,
-    home_dir, AgentPaths, BuiltinAgentLogic, WriteCtx,
+    AgentPaths, BuiltinAgentLogic, WriteCtx,
 };
+use super::paths;
 use super::IngressPlugin;
 
 #[cfg(target_os = "macos")]
@@ -230,19 +231,11 @@ impl BuiltinAgentLogic for ZcodePlugin {
         _options: &AgentBindingOptions,
         base_dir_override: Option<&Path>,
     ) -> AgentPaths {
-        let home = home_dir();
-        let dir = if let Some(base) = base_dir_override {
-            base.join("zcode")
-        } else {
-            home.join(".zcode")
-        };
-        let installed = base_dir_override.is_some() || dir.exists();
+        let (dir, files) = paths::ZCODE.resolve_files(base_dir_override);
+        let installed = paths::dir_installed(base_dir_override, &dir);
         AgentPaths {
-            primary_display: "~/.zcode/v2/config.json".into(),
-            files: vec![
-                dir.join("v2/config.json"),
-                dir.join("v2/provider_config.json"),
-            ],
+            primary_display: paths::ZCODE.display.into(),
+            files,
             installed,
             version: "ZCode".into(),
         }

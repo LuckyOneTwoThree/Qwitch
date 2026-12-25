@@ -1,16 +1,17 @@
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::adapter::write_private_file_atomic;
 use crate::domain::{AgentBindingOptions, AgentExposedModel, TargetAgentId, WireProtocolKind};
 
 use super::common::{
-    has_port_ref, home_dir, parse_jsonc_lenient, remove_qwitch_from_opencode_like,
+    has_port_ref, parse_jsonc_lenient, remove_qwitch_from_opencode_like,
     verify_opencode_like_provider, AgentPaths, BuiltinAgentLogic, WriteCtx,
 };
 use super::opencode::{
     clear_opencode_qwitch_providers, opencode_model_ref, opencode_qwitch_providers,
 };
+use super::paths;
 use super::IngressPlugin;
 
 #[cfg(target_os = "macos")]
@@ -85,23 +86,11 @@ impl BuiltinAgentLogic for MimoPlugin {
         _options: &AgentBindingOptions,
         base_dir_override: Option<&Path>,
     ) -> AgentPaths {
-        let home = home_dir();
-        let dir = if let Some(base) = base_dir_override {
-            base.join("mimocode")
-        } else if let Ok(custom) = std::env::var("MIMOCODE_CONFIG_DIR") {
-            PathBuf::from(custom)
-        } else {
-            home.join(".config/mimocode")
-        };
-        let cfg_file = ["mimocode.jsonc", "mimocode.json", "config.json"]
-            .iter()
-            .map(|n| dir.join(n))
-            .find(|p| p.exists())
-            .unwrap_or_else(|| dir.join("mimocode.jsonc"));
-        let installed = base_dir_override.is_some() || dir.exists();
+        let (dir, files) = paths::MIMO.resolve_files(base_dir_override);
+        let installed = paths::dir_installed(base_dir_override, &dir);
         AgentPaths {
-            primary_display: "~/.config/mimocode/mimocode.jsonc".into(),
-            files: vec![cfg_file],
+            primary_display: paths::MIMO.display.into(),
+            files,
             installed,
             version: "MiMo Code".into(),
         }

@@ -12,6 +12,7 @@ import {
 } from "../domain/poolDomain";
 
 export * from "../domain/poolDomain";
+export * from "./mockAgentBindings";
 
 export const AVAILABLE_UPSTREAM_CANDIDATES: UpstreamAccountCandidate[] = import.meta.env.DEV ? [
   {

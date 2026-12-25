@@ -1,12 +1,13 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::adapter::write_private_file_atomic;
 use crate::domain::{AgentBindingOptions, AgentExposedModel, TargetAgentId, WireProtocolKind};
 
 use super::common::{
     client_reasoning_levels, effective_agent_limits, escape_yaml_double_quoted,
-    exposed_model_supports_vision, has_port_ref, home_dir, AgentPaths, BuiltinAgentLogic, WriteCtx,
+    exposed_model_supports_vision, has_port_ref, AgentPaths, BuiltinAgentLogic, WriteCtx,
 };
+use super::paths;
 use super::IngressPlugin;
 
 #[cfg(target_os = "macos")]
@@ -319,22 +320,11 @@ impl BuiltinAgentLogic for DshPlugin {
         _options: &AgentBindingOptions,
         base_dir_override: Option<&Path>,
     ) -> AgentPaths {
-        let home = home_dir();
-        let dsh_home = if let Some(base) = base_dir_override {
-            base.join("dsh")
-        } else if let Ok(custom) = std::env::var("DSH_HOME") {
-            PathBuf::from(custom)
-        } else {
-            home.join(".dsh")
-        };
-        let installed = base_dir_override.is_some() || dsh_home.exists();
+        let (dir, files) = paths::DSH.resolve_files(base_dir_override);
+        let installed = paths::dir_installed(base_dir_override, &dir);
         AgentPaths {
-            primary_display: "~/.dsh/profiles/desktop/cordis.patch.yml".into(),
-            files: vec![
-                dsh_home.join("profiles/desktop/cordis.patch.yml"),
-                dsh_home.join(".env"),
-                dsh_home.join(".credentials.yaml"),
-            ],
+            primary_display: paths::DSH.display.into(),
+            files,
             installed,
             version: "0.2.x".into(),
         }

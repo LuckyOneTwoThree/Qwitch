@@ -123,6 +123,7 @@ export const poolMessages = {
   "pool.label.clientImported": "（客戶端匯入）",
   "pool.label.oauthIssued": "（已簽發獨立 OAuth）",
   "pool.label.noMembers": "無可用成員",
+  "pool.tier.noMembers": "無成員",
   "pool.label.justNow": "剛剛",
   "pool.hint.proxy502": "偵測到系統開啟 HTTP 全域代理，Codex 內建 reqwest 預設不讀 macOS 忽略清單，直連 127.0.0.1 可能回傳 502（建議設定 NO_PROXY=127.0.0.1,localhost）",
   "pool.hint.claudeRestartModels3p": "Claude 桌面版僅在啟動時讀取 3p 設定，請重新啟動以拉取最新多號池 /v1/models",

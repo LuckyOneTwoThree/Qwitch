@@ -10,7 +10,8 @@ use crate::domain::{
 use crate::storage::pools::StoredAgentBinding;
 use crate::storage::QwitchDatabase;
 
-use super::common::{has_cli_binary_on_path, has_port_ref, home_dir};
+use super::common::{has_cli_binary_on_path, has_port_ref};
+use super::paths;
 use super::IngressPlugin;
 
 const AGENT_ID: &str = "claude_code";
@@ -19,21 +20,10 @@ pub struct ClaudeCodePlugin;
 
 impl ClaudeCodePlugin {
     fn resolve_settings_path(base_dir_override: Option<&Path>) -> (PathBuf, bool) {
-        let claude_dir = if let Some(base) = base_dir_override {
-            base.join("claude")
-        } else if let Ok(custom) = std::env::var("CLAUDE_CONFIG_DIR") {
-            let trimmed = custom.trim();
-            if !trimmed.is_empty() {
-                PathBuf::from(trimmed)
-            } else {
-                home_dir().join(".claude")
-            }
-        } else {
-            home_dir().join(".claude")
-        };
+        let (dir, settings_path) = paths::CLAUDE_CODE.resolve_primary(base_dir_override);
         let installed =
-            base_dir_override.is_some() || claude_dir.exists() || has_cli_binary_on_path("claude");
-        (claude_dir.join("settings.json"), installed)
+            paths::dir_installed(base_dir_override, &dir) || has_cli_binary_on_path("claude");
+        (settings_path, installed)
     }
 
     fn default_wire_model(

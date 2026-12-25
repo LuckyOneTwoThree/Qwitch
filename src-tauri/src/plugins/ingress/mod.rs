@@ -15,6 +15,7 @@ pub(crate) mod hermes_config;
 pub(crate) mod mimo;
 pub(crate) mod minimax_code;
 pub(crate) mod opencode;
+pub(crate) mod paths;
 pub(crate) mod zcode;
 
 #[derive(Debug, Clone)]

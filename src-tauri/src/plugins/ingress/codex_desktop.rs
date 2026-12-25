@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::adapter::write_private_file_atomic;
 use crate::domain::{
@@ -10,9 +10,10 @@ use crate::domain::{
 use super::common::{
     client_reasoning_levels, effective_agent_limits, escape_toml_basic_string,
     exposed_model_supports_vision, extract_toml_section_block, has_cli_binary_on_path,
-    has_port_ref, home_dir, strip_toml_section, upsert_toml_key_line, AgentPaths,
-    BuiltinAgentLogic, WriteCtx,
+    has_port_ref, strip_toml_section, upsert_toml_key_line, AgentPaths, BuiltinAgentLogic,
+    WriteCtx,
 };
+use super::paths;
 use super::IngressPlugin;
 
 #[cfg(target_os = "macos")]
@@ -168,22 +169,12 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
         _options: &AgentBindingOptions,
         base_dir_override: Option<&Path>,
     ) -> AgentPaths {
-        let home = home_dir();
-        let codex_home = if let Some(base) = base_dir_override {
-            base.join("codex")
-        } else if let Ok(custom) = std::env::var("CODEX_HOME") {
-            PathBuf::from(custom)
-        } else {
-            home.join(".codex")
-        };
+        let (dir, files) = paths::CODEX_DESKTOP.resolve_files(base_dir_override);
         let installed =
-            base_dir_override.is_some() || codex_home.exists() || has_cli_binary_on_path("codex");
+            paths::dir_installed(base_dir_override, &dir) || has_cli_binary_on_path("codex");
         AgentPaths {
-            primary_display: "~/.codex/config.toml".into(),
-            files: vec![
-                codex_home.join("config.toml"),
-                codex_home.join("qwitch_models.json"),
-            ],
+            primary_display: paths::CODEX_DESKTOP.display.into(),
+            files,
             installed,
             version: "Responses".into(),
         }

@@ -49,6 +49,9 @@ function checkSanitized(path, text) {
       violations.push(`${rel}: 疑似含敏感信息（${needle}）`);
     }
   }
+  for (const match of text.matchAll(/\b(?:sk|ghp|gho|ghu|ghs|ghr)[_-][A-Za-z0-9_-]{8,}\b/g)) {
+    violations.push(`${rel}: 疑似含令牌前缀 ${match[0].slice(0, 8)}…`);
+  }
   text.split("\n").forEach((line, idx) => {
     const lineNo = idx + 1;
     for (const match of line.matchAll(/Bearer\s+(\S+)/g)) {
@@ -66,6 +69,14 @@ function checkSanitized(path, text) {
       "refreshToken",
       "sessionid",
       "cookie",
+      "api_key",
+      "apiKey",
+      "api-key",
+      "x-api-key",
+      "x-goog-api-key",
+      "OPENAI_API_KEY",
+      "openaiApiKey",
+      "openai_api_key",
     ]) {
       const re = new RegExp(`"${key}"\\s*:\\s*"([^"]*)"`, "g");
       for (const match of line.matchAll(re)) {

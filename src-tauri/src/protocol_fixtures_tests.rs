@@ -170,6 +170,30 @@ fn list_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn has_token_like(text: &str, prefix: &str) -> bool {
+    let bytes = text.as_bytes();
+    let needle = prefix.as_bytes();
+    let mut i = 0usize;
+    while i + needle.len() <= bytes.len() {
+        if &bytes[i..i + needle.len()] == needle {
+            let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let mut j = i + needle.len();
+            let mut tail = 0usize;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'-')
+            {
+                j += 1;
+                tail += 1;
+            }
+            if before_ok && tail >= 8 {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 fn assert_fixture_sanitized(path: &Path, text: &str) {
     let rel = path.display();
     let lower = text.to_ascii_lowercase();
@@ -188,6 +212,26 @@ fn assert_fixture_sanitized(path: &Path, text: &str) {
         assert!(
             !lower.contains(needle),
             "协议样本疑似含敏感信息（{needle}）: {rel}"
+        );
+    }
+    for prefix in [
+        "sk-",
+        "sk_",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xoxr-",
+        "xoxs-",
+    ] {
+        assert!(
+            !has_token_like(text, prefix),
+            "协议样本疑似含令牌前缀（{prefix}）: {rel}"
         );
     }
     for (idx, line) in text.lines().enumerate() {
@@ -211,12 +255,23 @@ fn assert_fixture_sanitized(path: &Path, text: &str) {
             "\"refreshToken\"",
             "\"sessionid\"",
             "\"cookie\"",
+            "\"api_key\"",
+            "\"apiKey\"",
+            "\"api-key\"",
+            "\"x-api-key\"",
+            "\"x-goog-api-key\"",
+            "\"OPENAI_API_KEY\"",
+            "\"openaiApiKey\"",
+            "\"openai_api_key\"",
         ] {
             if let Some(pos) = line.find(key) {
                 let rest = &line[pos + key.len()..];
                 if let Some(colon) = rest.find(':') {
                     let value = rest[colon + 1..].trim().trim_start_matches('"');
-                    let value = value.split('"').next().unwrap_or("");
+                    let value = value
+                        .split(|c: char| c == '"' || c == ',' || c.is_whitespace())
+                        .next()
+                        .unwrap_or("");
                     assert!(
                         value.is_empty()
                             || value == "null"

@@ -123,13 +123,16 @@ node scripts/sanitize-fixture.mjs /tmp/raw.sse.txt \
 `scripts/sanitize-fixture.mjs` 只做文本级替换，保留 SSE/JSON 形状：
 
 - `access_token` / `refresh_token` / `id_token` / `oauth_token` / `sessionid` /
-  `sid_tt` / `ttwid` / `uid_tt` / `cookie` / `authorization` / `api_key` / `secret` /
-  `password` 等键的值替换为 `REDACTED`；
-- `conversation_id` / `message_id` / `request_id` / `session_id` / `device_id` /
-  `account_id` / `uid` 等标识替换为 `REDACTED_ID`；
-- `Bearer` 令牌、JWT、`sk-*` / `ghp_*` / `github_pat_*` / `xox?-*` 令牌替换为占位符；
-- 邮箱替换为 `redacted@example.invalid`，手机号替换为 `13800000000`；
-- UUID 与长十六进制串替换为固定占位符。
+  `sid_tt` / `ttwid` / `uid_tt` / `cookie` / `authorization` / `api_key` / `apiKey` /
+  `api-key` / `x-api-key` / `OPENAI_API_KEY` / `openaiApiKey` / `secret` / `password` 等键的值
+  替换为 `REDACTED`；
+- `conversation_id` / `message_id` / `block_id` / `parent_id` / `request_id` /
+  `session_id` / `device_id` / `account_id` / `uid` 等标识按原值稳定映射为伪名：数字保持
+  纯数字与长度，非数字映射为不同的 `REDACTED_<hash>`，`parent_id` 等引用与对应
+  `block_id` 同步替换，避免豆包等按块 id 关联的协议样本被改坏；
+- `Bearer` 令牌、JWT、`sk-*` / `sk_*` / `ghp_*` / `github_pat_*` / `xox?-*` 令牌替换为占位符；
+- 邮箱替换为 `redacted@example.invalid`，手机号替换为 `00000000000`；
+- UUID 与长十六进制串按原值稳定映射为不同的伪 UUID / 伪十六进制串。
 
 脱敏后若仍命中敏感模式，脚本直接失败。CI 的 `protocol-fixture-audit.mjs` 与 Rust
 测试 `protocol_fixture_files_are_sanitized` 会对已提交样本做同样的检查。

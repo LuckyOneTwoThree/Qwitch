@@ -32,6 +32,7 @@ use super::upstream_send::{
     standard_http_fallback_allowed, StandardHttpOptions,
 };
 use super::urlguard::is_denied_custom_header_for;
+use super::FollowUpTracker;
 use super::{anthropic_tool_input_seed, merge_tool_arguments};
 use super::{textcalls, textguard};
 use crate::adapter::common::{
@@ -234,6 +235,7 @@ pub(super) async fn call_upstream_member(
     ir_req: &IrRequest,
     upstream_model: &str,
     auth_patch_tx: Option<&crate::plugins::egress::AuthPatchSender>,
+    follow_up: &FollowUpTracker,
 ) -> Result<(u16, String), String> {
     if !crate::plugins::registry::global_is_plugin_enabled(&member.tool_id) {
         return Err(format!(
@@ -243,7 +245,14 @@ pub(super) async fn call_upstream_member(
     }
     if let Some(transport) = crate::plugins::registry::global_egress_transport(&member.tool_id) {
         return transport
-            .call_buffered_with_patch(member, cred, ir_req, upstream_model, auth_patch_tx)
+            .call_buffered_with_patch_and_follow_up(
+                member,
+                cred,
+                ir_req,
+                upstream_model,
+                auth_patch_tx,
+                follow_up,
+            )
             .await;
     }
     if !standard_http_fallback_allowed(&member.tool_id) {

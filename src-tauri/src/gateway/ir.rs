@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use serde_json::{json, Value};
 
 use crate::domain::WireProtocolKind;
@@ -352,19 +354,56 @@ fn map_stop_to_openai_finish(stop: &str) -> &'static str {
     }
 }
 
-/// 把工具参数 JSON 字符串解析为对象；解析失败时退回 `{}` 并留一行日志。
+/// 工具参数 JSON 解析失败记录：供路由轨迹与响应头向排障侧暴露。
+#[derive(Debug, Clone)]
+pub(crate) struct ToolArgParseFailure {
+    pub(crate) tool_name: String,
+}
+
+thread_local! {
+    static TOOL_ARG_PARSE_FAILURES: RefCell<Option<Vec<ToolArgParseFailure>>> =
+        const { RefCell::new(None) };
+}
+
+fn record_tool_arg_parse_failure(failure: ToolArgParseFailure) {
+    TOOL_ARG_PARSE_FAILURES.with(|sink| {
+        if let Some(list) = sink.borrow_mut().as_mut() {
+            list.push(failure);
+        }
+    });
+}
+
+/// 在同步转换期间收集工具参数解析失败；转换结束后返回结果与失败列表。
+/// 未处于收集区间时只写运行日志，不保留状态，避免跨请求串扰。
+pub(crate) fn collect_tool_arg_parse_failures<T>(
+    f: impl FnOnce() -> T,
+) -> (T, Vec<ToolArgParseFailure>) {
+    let prev = TOOL_ARG_PARSE_FAILURES.with(|sink| sink.borrow_mut().replace(Vec::new()));
+    let out = f();
+    let failures = TOOL_ARG_PARSE_FAILURES
+        .with(|sink| sink.borrow_mut().take())
+        .unwrap_or_default();
+    TOOL_ARG_PARSE_FAILURES.with(|sink| *sink.borrow_mut() = prev);
+    (out, failures)
+}
+
+/// 把工具参数 JSON 字符串解析为对象；解析失败时退回 `{}` 并留日志。
 ///
 /// 解析失败不能静默：退回 `{}` 后客户端会以为模型「要空参数」，与真实情况
-/// （参数截断 / 非法 JSON）完全分不清。至少把工具名与原始参数记到日志里，
-/// 便于从「工具没执行」追到「参数解析失败」。
+/// （参数截断 / 非法 JSON）完全分不清。这里同时写运行日志（落盘 + 脱敏）并
+/// 记录到当前收集器，由路由层补进轨迹明细与响应头；协议体仍保持 `{}` 不破坏兼容。
 fn parse_tool_arguments(input: &str, tool_name: &str) -> Value {
     match serde_json::from_str(input) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!(
-                "[qwitch][gateway] 工具 {tool_name} 的参数不是合法 JSON（{e}），按空对象下发；原始参数：{}",
-                input.chars().take(200).collect::<String>()
+            let raw_preview: String = input.chars().take(200).collect();
+            crate::runtime_log::warn(
+                "gateway",
+                &format!("ERR_GATEWAY_TOOL_ARGS_INVALID|{tool_name}: {e}; raw={raw_preview}"),
             );
+            record_tool_arg_parse_failure(ToolArgParseFailure {
+                tool_name: tool_name.to_string(),
+            });
             json!({})
         }
     }
@@ -2816,6 +2855,20 @@ mod tests {
             json!({ "type": "function", "function": { "name": "bash" } })
         )));
         assert!(!tool_calls_disabled(&None));
+    }
+
+    #[test]
+    fn parse_tool_arguments_failure_is_collected_for_trace() {
+        let (value, failures) =
+            collect_tool_arg_parse_failures(|| parse_tool_arguments("{not-json", "bash"));
+        assert_eq!(value, json!({}));
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].tool_name, "bash");
+
+        let (value, failures) =
+            collect_tool_arg_parse_failures(|| parse_tool_arguments("{\"ok\":1}", "bash"));
+        assert_eq!(value, json!({"ok": 1}));
+        assert!(failures.is_empty());
     }
 
     #[test]

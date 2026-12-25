@@ -41,6 +41,7 @@ export const routingMessages = {
   "routing.outcome.httpError": "上游错误(非限流)",
   "routing.outcome.incompatible": "能力不兼容跳过",
   "routing.outcome.activeSkip": "活跃避让跳过",
+  "routing.outcome.followUp": "空回合追问",
   "routing.affinityHitLabel": "亲和缓存",
   "routing.channelsReady": "通道就绪",
   "routing.poolCount": "· {count} 号池",

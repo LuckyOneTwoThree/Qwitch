@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 659 个错误码。
+共 661 个错误码。
 
 ## account
 
@@ -365,6 +365,7 @@
 | `gateway_credential_expired` | 凭据失效：HTTP {detail} | Credential expired: HTTP {detail} |
 | `gateway_desktop_active_skip` | 桌面端正在运行且开启了「跳过桌面端活跃账号」护栏，已自动避让以免与官方客户端互踢 | The desktop client is running with the 'skip active desktop account' guard on; Qwitch stepped aside to avoid kicking it out |
 | `gateway_downstream_disconnected` | 下游连接中断：{detail} | Downstream connection interrupted: {detail} |
+| `gateway_empty_turn_follow_up` | 空回合自动追问一次（{detail}） | Empty turn; automatically followed up once ({detail}) |
 | `gateway_explicit_fallback_429` | 显式降级 {detail}：旧模型最后可用账号触发 429 | Explicit fallback {detail}: the last available account for the original model hit 429 |
 | `gateway_explicit_fallback_ok` | 显式降级模型「{detail}」返回成功 | Explicit fallback model {detail} succeeded |
 | `gateway_failover_429` | 首选号并发限流 HTTP 429，已置入冷却（{detail}）并触发首字节前 Failover | Primary account hit HTTP 429; cooling it down ({detail}) and failing over before first byte |
@@ -404,6 +405,7 @@
 | `gateway_strict_model_429` | 「{detail}」最后一个可用账号触发 429，且未配置显式降级模型，严格锁模拒绝换模型 | The last available account for {detail} hit 429; strict model lock refuses to switch without an explicit fallback |
 | `gateway_strict_no_candidate` | 严格锁模「{detail}」：所属账号当前均处于冷却、禁用或未启用 API Key 兜底（网关已拒绝私自换模型） | Strict model lock on {detail}: all accounts are cooling down, disabled, or lack an API Key fallback (the gateway refused to switch models on its own) |
 | `gateway_takeover_ok` | 已由 {detail} 接管，并严格锁定模型 | Taken over by {detail} with the model locked |
+| `gateway_tool_args_invalid` | 工具参数不是合法 JSON，已按空对象下发：{detail} | Tool arguments were not valid JSON; sent as an empty object: {detail} |
 | `gateway_tools_unsupported` | 当前请求包含 tools 工具调用，出口插件「{detail}」声明不支持 tools，已自动跳过 | This request contains tool calls but egress plugin {detail} declares no tools support; skipped it |
 | `gateway_upstream_header_timeout_180` | 上游响应头超时（180s） | Upstream response headers timed out (180s). |
 | `gateway_upstream_request_failed` | 上游请求失败：{detail} | Upstream request failed: {detail} |

@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::domain::{ApiAuthScheme, CredentialEnvelope, PoolMember, WireProtocolKind};
 use crate::gateway::ir::IrRequest;
+use crate::gateway::FollowUpTracker;
 
 /// 外部插件在代理过程中刷新凭据后，把 `auth_refreshed.authPatch` 回传给网关的通道。
 ///
@@ -54,6 +55,34 @@ pub trait EgressTransport: Send + Sync {
         _auth_patch_tx: Option<&AuthPatchSender>,
     ) -> Result<(u16, String), String> {
         self.call_buffered(member, cred, ir_req, upstream_model)
+            .await
+    }
+
+    /// 流式入口 + 空回合追问记录通道。默认实现忽略追问通道。
+    async fn send_stream_with_patch_and_follow_up(
+        &self,
+        member: &PoolMember,
+        cred: &CredentialEnvelope,
+        ir_req: &IrRequest,
+        upstream_model: &str,
+        auth_patch_tx: Option<&AuthPatchSender>,
+        _follow_up: &FollowUpTracker,
+    ) -> Result<reqwest::Response, String> {
+        self.send_stream_with_patch(member, cred, ir_req, upstream_model, auth_patch_tx)
+            .await
+    }
+
+    /// 非流式入口 + 空回合追问记录通道。默认实现忽略追问通道。
+    async fn call_buffered_with_patch_and_follow_up(
+        &self,
+        member: &PoolMember,
+        cred: &CredentialEnvelope,
+        ir_req: &IrRequest,
+        upstream_model: &str,
+        auth_patch_tx: Option<&AuthPatchSender>,
+        _follow_up: &FollowUpTracker,
+    ) -> Result<(u16, String), String> {
+        self.call_buffered_with_patch(member, cred, ir_req, upstream_model, auth_patch_tx)
             .await
     }
 }

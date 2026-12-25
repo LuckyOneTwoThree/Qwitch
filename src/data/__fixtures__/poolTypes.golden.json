@@ -625,6 +625,7 @@
               "401_refreshed",
               "429_cooldown",
               "auth_expired",
+              "follow_up",
               "http_error",
               "ok",
               "skipped_active",

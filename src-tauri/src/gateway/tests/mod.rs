@@ -839,7 +839,7 @@ async fn gateway_trae_asks_again_when_first_reply_only_reasons() {
         .mount(&mock)
         .await;
 
-    let (_db, rt, port, root, model_id) =
+    let (db, rt, port, root, model_id) =
         spawn_gateway_with_custom_account("trae_cn", "Doubao-Seed-2.1-Turbo", mock.uri(), "trae")
             .await;
     let resp = reqwest::Client::new()
@@ -871,6 +871,253 @@ async fn gateway_trae_asks_again_when_first_reply_only_reasons() {
             .as_str()
             .is_some_and(|t| t.contains("Do not start the reasoning over")),
         "追问要明确告诉模型别再从头推理: {retry}"
+    );
+
+    // 追问必须在路由轨迹里体现为独立 attempt，且不能把同账号追问误记成 Failover。
+    let mut trace = None;
+    for _ in 0..40 {
+        if let Some(t) = db.list_routing_traces(1).unwrap().into_iter().next() {
+            if t.attempts.len() >= 2 {
+                trace = Some(t);
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let trace = trace.expect("追问后应落库包含两条 attempt 的路由轨迹");
+    assert_eq!(trace.status, RoutingTraceStatus::Success, "{trace:?}");
+    assert_eq!(trace.attempts.len(), 2, "{:?}", trace.attempts);
+    assert_eq!(trace.attempts[0].outcome, RoutingAttemptOutcome::Ok);
+    assert_eq!(trace.attempts[1].outcome, RoutingAttemptOutcome::FollowUp);
+    assert_eq!(
+        trace.attempts[1].account_label, trace.attempts[0].account_label,
+        "追问应记在同一账号下: {:?}",
+        trace.attempts
+    );
+    assert_eq!(trace.attempts[1].tool_id, "trae_cn");
+    assert!(
+        trace.attempts[1]
+            .detail
+            .contains("ERR_GATEWAY_EMPTY_TURN_FOLLOW_UP|ok"),
+        "{:?}",
+        trace.attempts[1]
+    );
+
+    rt.stop_server();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn trae_buffered_follow_up_records_tracker_attempt() {
+    let mock = MockServer::start().await;
+    let reasoning_only = "event: output\ndata: {\"response\":\"\",\"reasoning_content\":\"Let me look.\",\"tool_calls\":null}\n\nevent: done\ndata: {\"finish_reason\":\"stop\"}\n\n";
+    Mock::given(method("POST"))
+        .and(path("/api/agent/v3/llm_utils_chat"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(reasoning_only),
+        )
+        .up_to_n_times(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/agent/v3/llm_utils_chat"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(
+                    "event: output\ndata: {\"response\":\"根目录有 src 和 docs。\"}\n\nevent: done\ndata: {\"finish_reason\":\"stop\"}\n\n",
+                ),
+        )
+        .mount(&mock)
+        .await;
+
+    let member = PoolMember {
+        id: "m1".into(),
+        account_id: "acc-1".into(),
+        tool_id: "trae_cn".into(),
+        label: "Trae 账号".into(),
+        uid_masked: "uid-***".into(),
+        supported_models: vec!["trae_cn/deepseek-v4".into()],
+        tier: MemberTier::T1Primary,
+        channel: crate::domain::UpstreamChannel::RustNative,
+        enabled: true,
+        priority: 0,
+        quota_percent: 100,
+        quota_text: "100%".into(),
+        quota_sort_value: 100.0,
+        cooldown_until_ms: None,
+        is_active_on_client: None,
+        account_status: None,
+        code_arts_mode: None,
+        last_latency_ms: None,
+    };
+    let mut extra = HashMap::new();
+    extra.insert("base_url".into(), mock.uri());
+    let cred = CredentialEnvelope {
+        tool_id: "trae_cn".into(),
+        uid: "uid-1".into(),
+        display_name: None,
+        display_email: None,
+        payload: CredentialPayload::Token {
+            access_token: "tok-trae".into(),
+            refresh_token: None,
+            expires_at: None,
+            extra,
+        },
+    };
+    let ir = IrRequest {
+        incoming_protocol: WireProtocolKind::OpenaiChat,
+        model: "trae_cn/deepseek-v4".into(),
+        stream: true,
+        system_prompt: None,
+        messages: vec![crate::gateway::ir::IrMessage {
+            role: crate::gateway::ir::IrRole::User,
+            parts: vec![crate::gateway::ir::IrPart::Text("根目录有什么".into())],
+        }],
+        tools: Vec::new(),
+        tool_choice: None,
+        max_tokens: None,
+        temperature: None,
+        thinking: None,
+        session: Some("sess-buffered".into()),
+        raw_body: None,
+        is_compact: false,
+    };
+    let tracker = FollowUpTracker::new();
+    let client = long_running_http_client();
+    let resp = crate::gateway::trae::send_trae_stream_buffered(
+        client,
+        &member,
+        &cred,
+        &ir,
+        "deepseek-v4",
+        Some(&tracker),
+    )
+    .await
+    .expect("buffered trae response");
+    assert_eq!(resp.status().as_u16(), 200);
+    let body = resp.text().await.unwrap();
+    assert!(body.contains("根目录有 src 和 docs。"), "{body}");
+    let records = tracker.take();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert!(
+        records[0]
+            .detail
+            .contains("ERR_GATEWAY_EMPTY_TURN_FOLLOW_UP|ok"),
+        "{records:?}"
+    );
+}
+
+#[tokio::test]
+async fn invalid_tool_arguments_are_traced_and_flagged_to_client() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .set_body_string(
+                    r#"{"id":"c1","object":"chat.completion","created":1,"model":"deepseek-v4-pro","choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"bash","arguments":"{not-json"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#,
+                ),
+        )
+        .mount(&mock)
+        .await;
+    let (db, rt, port, root, model_id) =
+        spawn_gateway_with_custom_account("custom_api_key", "deepseek-v4-pro", mock.uri(), "n4")
+            .await;
+    let resp = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{port}/v1/messages"))
+        .bearer_auth("qwitch-bind-claude-desktop")
+        .json(&json!({
+            "model": model_id,
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": "run"}],
+            "tools": [{"name": "bash", "input_schema": {"type": "object", "properties": {}}}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let header = resp
+        .headers()
+        .get("x-qwitch-tool-args-invalid")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(header.as_deref(), Some("bash"));
+    let tool_use = body["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "tool_use")
+        .expect("tool_use block");
+    assert_eq!(tool_use["input"], json!({}));
+
+    let mut detail = String::new();
+    for _ in 0..40 {
+        detail = db
+            .list_routing_traces(1)
+            .unwrap()
+            .first()
+            .and_then(|t| t.attempts.last().map(|a| a.detail.clone()))
+            .unwrap_or_default();
+        if detail.contains("ERR_GATEWAY_TOOL_ARGS_INVALID") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        detail.contains("ERR_GATEWAY_TOOL_ARGS_INVALID|bash"),
+        "{detail}"
+    );
+    rt.stop_server();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn all_candidates_failed_still_records_trace_after_response() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("upstream boom"))
+        .mount(&mock)
+        .await;
+    let (db, rt, port, root, model_id) =
+        spawn_gateway_with_custom_account("custom_api_key", "deepseek-v4-pro", mock.uri(), "n2")
+            .await;
+    let resp = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+        .bearer_auth("qwitch-bind-opencode")
+        .json(&json!({
+            "model": model_id,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 502);
+    let body = resp.text().await.unwrap();
+    assert!(body.contains("all_candidates_failed"), "{body}");
+
+    let mut trace = None;
+    for _ in 0..40 {
+        if let Some(t) = db.list_routing_traces(1).unwrap().into_iter().next() {
+            trace = Some(t);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let trace = trace.expect("失败路径仍应落库路由轨迹");
+    assert_eq!(trace.status, RoutingTraceStatus::Failed, "{trace:?}");
+    assert!(
+        trace
+            .attempts
+            .iter()
+            .any(|a| a.outcome == RoutingAttemptOutcome::HttpError),
+        "{:?}",
+        trace.attempts
     );
     rt.stop_server();
     let _ = std::fs::remove_dir_all(root);
@@ -4581,10 +4828,17 @@ async fn workbuddy_retries_once_with_system_as_user_on_11128() {
         is_compact: false,
     };
 
-    let (code, body_txt) =
-        call_upstream_member(&member, &cred, &ir_req, "workbuddy/hy4flash-free", None)
-            .await
-            .unwrap();
+    let follow_up = FollowUpTracker::new();
+    let (code, body_txt) = call_upstream_member(
+        &member,
+        &cred,
+        &ir_req,
+        "workbuddy/hy4flash-free",
+        None,
+        &follow_up,
+    )
+    .await
+    .unwrap();
     assert_eq!(code, 200);
     assert!(body_txt.contains("recovered-11128"));
 
@@ -5492,7 +5746,9 @@ fn derive_conversation_fingerprint_is_stable_and_guards_short_greetings() {
         Some(fp1.as_str())
     );
 
-    // Image-only first user message is skipped in favor of first non-empty text user message.
+    // Image-only first user message is skipped for text selection, but its image
+    // still participates in the session fingerprint so sessions with different
+    // screenshots do not collide.
     let img_then_text = base_req(vec![
         IrMessage {
             role: IrRole::User,
@@ -5509,10 +5765,12 @@ fn derive_conversation_fingerprint_is_stable_and_guards_short_greetings() {
             )],
         },
     ]);
-    assert_eq!(
-        derive_conversation_fingerprint("zcode", &img_then_text).as_deref(),
-        Some(fp1.as_str())
+    let img_fp = derive_conversation_fingerprint("zcode", &img_then_text).expect("img fp");
+    assert!(
+        img_fp.starts_with("fp_") && img_fp.len() == 19,
+        "got {img_fp}"
     );
+    assert_ne!(img_fp.as_str(), fp1.as_str());
 
     // Short first user text returns None consistently across Turn 1 and Turn 2.
     let short_turn2 = base_req(vec![
@@ -5541,6 +5799,175 @@ fn derive_conversation_fingerprint_is_stable_and_guards_short_greetings() {
     assert_ne!(
         derive_conversation_fingerprint("zcode", &other_conv).as_deref(),
         Some(fp1.as_str())
+    );
+}
+
+#[test]
+fn extract_session_key_reads_codex_and_opencode_session_headers() {
+    use super::http_ingress::extract_session_key;
+
+    let mut hdrs = HashMap::new();
+    hdrs.insert("session_id".into(), "codex-sess".into());
+    assert_eq!(
+        extract_session_key(&hdrs, &json!({})).as_deref(),
+        Some("codex-sess")
+    );
+    hdrs.clear();
+    hdrs.insert("conversation_id".into(), "codex-conv".into());
+    assert_eq!(
+        extract_session_key(&hdrs, &json!({})).as_deref(),
+        Some("codex-conv")
+    );
+    hdrs.clear();
+    hdrs.insert("x-opencode-session".into(), "oc-sess".into());
+    assert_eq!(
+        extract_session_key(&hdrs, &json!({})).as_deref(),
+        Some("oc-sess")
+    );
+    hdrs.clear();
+    hdrs.insert("x-session-affinity".into(), "aff-sess".into());
+    assert_eq!(
+        extract_session_key(&hdrs, &json!({})).as_deref(),
+        Some("aff-sess")
+    );
+    hdrs.clear();
+    assert_eq!(
+        extract_session_key(&hdrs, &json!({"metadata": {"session_id": "meta-sess"}})).as_deref(),
+        Some("meta-sess")
+    );
+    assert_eq!(
+        extract_session_key(&hdrs, &json!({"metadata": {"conversationId": "meta-conv"}}))
+            .as_deref(),
+        Some("meta-conv")
+    );
+}
+
+#[test]
+fn derive_conversation_fingerprint_includes_stable_session_dimensions() {
+    use super::http_ingress::derive_conversation_fingerprint;
+    use super::ir::{IrMessage, IrPart, IrRequest, IrRole};
+
+    let req = |raw_body: Option<Value>, parts: Vec<IrPart>| IrRequest {
+        incoming_protocol: WireProtocolKind::OpenaiChat,
+        model: "trae_cn/deepseek-v4".into(),
+        stream: true,
+        system_prompt: Some("You are a coding assistant.".into()),
+        messages: vec![IrMessage {
+            role: IrRole::User,
+            parts,
+        }],
+        tools: vec![],
+        tool_choice: None,
+        max_tokens: None,
+        temperature: None,
+        thinking: None,
+        session: None,
+        raw_body,
+        is_compact: false,
+    };
+    let text = "Please refactor the router module to support fallback retries.";
+    let base = req(None, vec![IrPart::Text(text.into())]);
+    let fp_base = derive_conversation_fingerprint("zcode", &base).expect("base fp");
+
+    // 同首句、不同 user / metadata / 图片输入必须得到不同指纹。
+    let with_user = req(
+        Some(json!({"user": "user-a"})),
+        vec![IrPart::Text(text.into())],
+    );
+    let with_user_b = req(
+        Some(json!({"user": "user-b"})),
+        vec![IrPart::Text(text.into())],
+    );
+    assert_ne!(
+        derive_conversation_fingerprint("zcode", &with_user),
+        derive_conversation_fingerprint("zcode", &with_user_b)
+    );
+    let with_meta = req(
+        Some(json!({"metadata": {"session_id": "s1"}})),
+        vec![IrPart::Text(text.into())],
+    );
+    let with_meta_b = req(
+        Some(json!({"metadata": {"session_id": "s2"}})),
+        vec![IrPart::Text(text.into())],
+    );
+    assert_ne!(
+        derive_conversation_fingerprint("zcode", &with_meta),
+        derive_conversation_fingerprint("zcode", &with_meta_b)
+    );
+    let with_img = req(
+        None,
+        vec![
+            IrPart::Text(text.into()),
+            IrPart::Image {
+                media_type: "image/png".into(),
+                data_base64: Some("AAAA".into()),
+                url: None,
+            },
+        ],
+    );
+    let with_img_b = req(
+        None,
+        vec![
+            IrPart::Text(text.into()),
+            IrPart::Image {
+                media_type: "image/png".into(),
+                data_base64: Some("BBBB".into()),
+                url: None,
+            },
+        ],
+    );
+    assert_ne!(
+        derive_conversation_fingerprint("zcode", &with_img),
+        derive_conversation_fingerprint("zcode", &with_img_b)
+    );
+
+    // 同一会话多轮：messages 增长但稳定会话特征不变 → 指纹不变。
+    let mut multi = with_user.clone();
+    multi.messages.push(IrMessage {
+        role: IrRole::Assistant,
+        parts: vec![IrPart::Text("ok".into())],
+    });
+    multi.messages.push(IrMessage {
+        role: IrRole::User,
+        parts: vec![IrPart::Text("next turn".into())],
+    });
+    assert_eq!(
+        derive_conversation_fingerprint("zcode", &multi),
+        derive_conversation_fingerprint("zcode", &with_user)
+    );
+    // 稳定 metadata 键顺序不影响指纹。
+    let meta_ab = req(
+        Some(json!({"metadata": {"session_id": "s1", "thread_id": "t1"}})),
+        vec![IrPart::Text(text.into())],
+    );
+    let meta_ba = req(
+        Some(json!({"metadata": {"thread_id": "t1", "session_id": "s1"}})),
+        vec![IrPart::Text(text.into())],
+    );
+    assert_eq!(
+        derive_conversation_fingerprint("zcode", &meta_ab),
+        derive_conversation_fingerprint("zcode", &meta_ba)
+    );
+    // 逐请求变化的 metadata（request_id / timestamp）不得让同一会话指纹漂移。
+    let meta_req_1 = req(
+        Some(json!({"metadata": {"request_id": "r1", "timestamp": 100}})),
+        vec![IrPart::Text(text.into())],
+    );
+    let meta_req_2 = req(
+        Some(json!({"metadata": {"request_id": "r2", "timestamp": 200}})),
+        vec![IrPart::Text(text.into())],
+    );
+    assert_eq!(
+        derive_conversation_fingerprint("zcode", &meta_req_1),
+        derive_conversation_fingerprint("zcode", &meta_req_2)
+    );
+    assert_eq!(
+        derive_conversation_fingerprint("zcode", &meta_req_1),
+        Some(fp_base.clone())
+    );
+    assert_ne!(
+        derive_conversation_fingerprint("zcode", &with_user),
+        Some(fp_base)
     );
 }
 

@@ -111,6 +111,8 @@ export const errMessages = {
   "err.gateway_upstream_unreachable": "Upstream request never arrived or transport failed: {detail}",
   "err.gateway_auth_reuse": "Retried with the latest credential already refreshed by the concurrent single-flight on 401",
   "err.gateway_route_ok": "Real gateway route succeeded with HTTP {detail}",
+  "err.gateway_empty_turn_follow_up": "Empty turn; automatically followed up once ({detail})",
+  "err.gateway_tool_args_invalid": "Tool arguments were not valid JSON; sent as an empty object: {detail}",
   "err.gateway_stream_interrupted": "Stream interrupted: {detail}",
   "err.gateway_downstream_disconnected": "Downstream connection interrupted: {detail}",
   "err.gateway_model_disabled": "Model {detail} is disabled in this pool",

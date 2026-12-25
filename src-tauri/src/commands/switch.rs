@@ -732,17 +732,7 @@ pub(crate) async fn perform_switch_core(
         None
     };
 
-    let mut note = if liveness_confirmed {
-        None
-    } else {
-        Some("ERR_SWITCH_LIVENESS_UNCONFIRMED".to_string())
-    };
-    if let Some(af) = active_flag_note {
-        note = Some(match note {
-            Some(n) => format!("{n}；{af}"),
-            None => af,
-        });
-    }
+    let note = combine_switch_notes(liveness_confirmed, active_flag_note);
 
     let _ = db.append_action_log_keyed(
         Some(&summary.id),
@@ -882,9 +872,55 @@ impl crate::scheduler::ClientSwitcher for AppStateClientSwitcher {
     }
 }
 
+/// 切号结果附带的提示码：存活未确认与活跃态落库失败同时出现时用 `|` 串接，
+/// 让前端 `localizeBackendError` 能把第二个码当嵌套 detail 本地化。
+fn combine_switch_notes(
+    liveness_confirmed: bool,
+    active_flag_note: Option<String>,
+) -> Option<String> {
+    let mut note = if liveness_confirmed {
+        None
+    } else {
+        Some("ERR_SWITCH_LIVENESS_UNCONFIRMED".to_string())
+    };
+    if let Some(af) = active_flag_note {
+        note = Some(match note {
+            Some(n) => format!("{n}|{af}"),
+            None => af,
+        });
+    }
+    note
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn switch_notes_join_with_pipe_so_nested_code_localizes() {
+        assert_eq!(combine_switch_notes(true, None), None);
+        assert_eq!(
+            combine_switch_notes(false, None).as_deref(),
+            Some("ERR_SWITCH_LIVENESS_UNCONFIRMED")
+        );
+        assert_eq!(
+            combine_switch_notes(
+                true,
+                Some("ERR_SWITCH_ACTIVE_STATE_PERSIST_FAILED|disk full".into())
+            )
+            .as_deref(),
+            Some("ERR_SWITCH_ACTIVE_STATE_PERSIST_FAILED|disk full")
+        );
+        assert_eq!(
+            combine_switch_notes(
+                false,
+                Some("ERR_SWITCH_ACTIVE_STATE_PERSIST_FAILED|disk full".into())
+            )
+            .as_deref(),
+            Some(
+                "ERR_SWITCH_LIVENESS_UNCONFIRMED|ERR_SWITCH_ACTIVE_STATE_PERSIST_FAILED|disk full"
+            )
+        );
+    }
     #[test]
     fn switch_guard_rejects_concurrent_acquire_and_resets_on_drop() {
         let flag = Arc::new(AtomicBool::new(false));

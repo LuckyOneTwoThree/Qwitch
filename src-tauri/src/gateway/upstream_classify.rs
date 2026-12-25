@@ -449,9 +449,13 @@ pub(crate) fn first_sse_error_frame(raw: &str) -> Option<(u16, String)> {
         }) else {
             continue;
         };
+        // 自带 `code`（ERR_* 业务码）的错误帧优先取码：调用方靠它做审核/限流分类，
+        // 而 `message` 是给外部客户端看的可读文案。
         let msg = err
-            .get("message")
+            .get("code")
             .and_then(Value::as_str)
+            .filter(|code| code.starts_with("ERR_"))
+            .or_else(|| err.get("message").and_then(Value::as_str))
             .or_else(|| err.as_str())
             .unwrap_or("ERR_GATEWAY_UPSTREAM_STREAM_ERROR")
             .to_string();

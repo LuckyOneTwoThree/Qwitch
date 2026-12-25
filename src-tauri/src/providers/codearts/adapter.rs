@@ -2223,11 +2223,7 @@ impl ToolAdapter for CodeArtsAdapter {
             }
         }
 
-        let summary = if reward > 0 {
-            format!("ERR_CODEARTS_CLAIM_SUCCESS|{reward} ERR_QUOTA_UNIT_CREDITS{confirm_note}")
-        } else {
-            format!("ERR_CODEARTS_CLAIM_SUCCESS_NO_REWARD|{confirm_note}")
-        };
+        let summary = format_claim_summary(reward, &confirm_note);
         Ok(ClaimResult {
             claimed: true,
             follow_up: crate::adapter::ClaimFollowUp::None,
@@ -2296,6 +2292,16 @@ impl ToolAdapter for CodeArtsAdapter {
     }
 }
 
+/// 领取结果摘要：`confirm_note` 与前面的单位码之间必须留空格，
+/// 否则两个 ERR 码会粘成一个无法本地化的码。
+fn format_claim_summary(reward: i64, confirm_note: &str) -> String {
+    if reward > 0 {
+        format!("ERR_CODEARTS_CLAIM_SUCCESS|{reward} ERR_QUOTA_UNIT_CREDITS {confirm_note}")
+    } else {
+        format!("ERR_CODEARTS_CLAIM_SUCCESS_NO_REWARD|{confirm_note}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2305,6 +2311,22 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use std::path::Path;
+
+    #[test]
+    fn claim_summary_separates_confirm_note_from_unit_code() {
+        assert_eq!(
+            format_claim_summary(10, ""),
+            "ERR_CODEARTS_CLAIM_SUCCESS|10 ERR_QUOTA_UNIT_CREDITS "
+        );
+        assert_eq!(
+            format_claim_summary(10, "ERR_CODEARTS_CLAIM_CONFIRM_NOTE|timeout"),
+            "ERR_CODEARTS_CLAIM_SUCCESS|10 ERR_QUOTA_UNIT_CREDITS ERR_CODEARTS_CLAIM_CONFIRM_NOTE|timeout"
+        );
+        assert_eq!(
+            format_claim_summary(0, "ERR_CODEARTS_CLAIM_CONFIRM_NOTE|timeout"),
+            "ERR_CODEARTS_CLAIM_SUCCESS_NO_REWARD|ERR_CODEARTS_CLAIM_CONFIRM_NOTE|timeout"
+        );
+    }
 
     struct DummyHost {
         root: PathBuf,

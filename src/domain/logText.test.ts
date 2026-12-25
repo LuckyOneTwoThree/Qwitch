@@ -154,4 +154,22 @@ describe("formatLogMessage", () => {
     expect(tw).not.toContain("ERR_ACCOUNT_QUERY_FAILED");
   });
 
+  it("localizes an embedded ERR code in keyless claim rows", () => {
+    const log = makeLog({
+      resultStatus: "success",
+      messageSanitized:
+        "LobsterAI (lob_1***) ERR_LOBSTERAI_CLAIM_WITH_DAY|ERR_LOBSTERAI_CLAIM_SUCCESS|5ERR_LOBSTERAI_CLAIM_DAY|3/30",
+    });
+
+    setGlobalLocale("zh-CN", false);
+    expect(formatLogMessage(log, "zh-CN")).toBe(
+      "LobsterAI (lob_1***) 每日签到成功 +5 积分（第 3/30 天）"
+    );
+
+    setGlobalLocale("en", false);
+    expect(formatLogMessage(log, "en")).toBe(
+      "LobsterAI (lob_1***) Daily check-in succeeded: +5 credits (day 3/30)"
+    );
+  });
+
 });

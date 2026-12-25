@@ -195,7 +195,11 @@ pub fn map_http_status(status: reqwest::StatusCode, context: &str) -> AdapterErr
         },
         code => AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("{context}: HTTP {code}"),
+            message: if context.starts_with("ERR_") {
+                format!("{context}|HTTP {code}")
+            } else {
+                format!("{context}: HTTP {code}")
+            },
         },
     }
 }
@@ -543,6 +547,27 @@ mod http_mapping_integration_tests {
                 crate::adapter::AdapterError::Unified { code, .. } => {
                     assert_eq!(code, *expected, "HTTP {status} 应映射为 {expected:?}");
                 }
+            }
+        }
+    }
+
+    /// 上下文是 ERR 码时，非 401/403/429 的状态码必须用 `|` 接细节，
+    /// 否则 `ERR_<CTX>: HTTP 500` 无法被前端词典本地化。
+    #[test]
+    fn http_status_with_err_context_keeps_code_separated() {
+        let err = map_http_status(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            "ERR_WORKBUDDY_CTX_DAILY_CHECKIN",
+        );
+        match err {
+            crate::adapter::AdapterError::Unified { message, .. } => {
+                assert_eq!(message, "ERR_WORKBUDDY_CTX_DAILY_CHECKIN|HTTP 500");
+            }
+        }
+        let err = map_http_status(reqwest::StatusCode::INTERNAL_SERVER_ERROR, "demo ctx");
+        match err {
+            crate::adapter::AdapterError::Unified { message, .. } => {
+                assert_eq!(message, "demo ctx: HTTP 500");
             }
         }
     }

@@ -1688,6 +1688,26 @@ pub fn tool_supports_reasoning(tool_id: &str) -> bool {
     crate::plugins::registry::global_egress_profile(tool_id).is_some_and(|p| p.provides.thinking)
 }
 
+/// 池名可能是 ERR 码（默认方案 / Agent 方案由前端按语种本地化）。
+/// 后端把池名写进 `/v1/models`、客户端配置与 429 文案时不能暴露裸码：
+/// 带 detail 的取 detail（如 Agent 显示名），默认方案回落 `Default`。
+pub fn display_pool_name(name: &str) -> String {
+    if !name.starts_with("ERR_") {
+        return name.to_string();
+    }
+    let (code, detail) = match name.split_once('|') {
+        Some((c, d)) => (c, d.trim()),
+        None => (name, ""),
+    };
+    if !detail.is_empty() {
+        return detail.to_string();
+    }
+    match code {
+        "ERR_POOL_DEFAULT_PLAN_NAME" => "Default".to_string(),
+        _ => name.to_string(),
+    }
+}
+
 pub fn compute_agent_exposed_models(
     agent_id: TargetAgentId,
     mounted_pool_ids: &[String],
@@ -1879,12 +1899,16 @@ fn compute_ingress_exposed_models_with(
                 };
                 let base_name = format!("{} · {}", display_name_of(tid), human_label);
                 if collision {
-                    format!("{base_name} · {}", item.pool.name)
+                    format!("{base_name} · {}", display_pool_name(&item.pool.name))
                 } else {
                     base_name
                 }
             } else if collision {
-                format!("{} · {}", item.policy.model_id, item.pool.name)
+                format!(
+                    "{} · {}",
+                    item.policy.model_id,
+                    display_pool_name(&item.pool.name)
+                )
             } else {
                 item.policy.model_id.clone()
             };
@@ -1933,7 +1957,7 @@ fn compute_ingress_exposed_models_with(
             AgentExposedModel {
                 key,
                 pool_id: item.pool.id.clone(),
-                pool_name: item.pool.name.clone(),
+                pool_name: display_pool_name(&item.pool.name),
                 model_id: item.policy.model_id.clone(),
                 display_name,
                 wire_model_id,
@@ -1953,6 +1977,27 @@ fn compute_ingress_exposed_models_with(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn display_pool_name_resolves_err_coded_plan_names() {
+        assert_eq!(super::display_pool_name("主力池"), "主力池");
+        assert_eq!(
+            super::display_pool_name("ERR_POOL_DEFAULT_PLAN_NAME"),
+            "Default"
+        );
+        assert_eq!(
+            super::display_pool_name("ERR_POOL_AGENT_PLAN_NAME|Claude Code"),
+            "Claude Code"
+        );
+        assert_eq!(
+            super::display_pool_name("ERR_POOL_AGENT_PLAN_NAME_MULTI|Codex"),
+            "Codex"
+        );
+        assert_eq!(
+            super::display_pool_name("ERR_POOL_NEEDS_ACTIVE_MEMBER"),
+            "ERR_POOL_NEEDS_ACTIVE_MEMBER"
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -2215,6 +2260,54 @@ mod tests {
         assert_eq!(exposed[1].wire_model_id, "qoder_cn/deepseek-v4-pro");
         assert_eq!(exposed[1].display_name, "Qoder CN · DeepSeek-V4-Pro");
         assert_eq!(exposed[1].account_count, 1);
+    }
+
+    #[test]
+    fn exposed_model_collision_suffix_never_exposes_raw_err_pool_name() {
+        let pools = vec![
+            golden_pool(
+                "pool-1",
+                "coding",
+                "ERR_POOL_AGENT_PLAN_NAME|Claude Code",
+                &["workbuddy/deepseek-v4-pro"],
+            ),
+            golden_pool(
+                "pool-2",
+                "backup",
+                "ERR_POOL_DEFAULT_PLAN_NAME",
+                &["workbuddy/deepseek-v4-pro"],
+            ),
+        ];
+        let exposed = compute_agent_exposed_models(
+            TargetAgentId::Opencode,
+            &["pool-1".to_string(), "pool-2".to_string()],
+            None,
+            &pools,
+            1000,
+        );
+        assert_eq!(exposed.len(), 2);
+        for m in &exposed {
+            assert!(
+                !m.display_name.contains("ERR_"),
+                "展示名不能带裸 ERR 码: {}",
+                m.display_name
+            );
+            assert!(
+                !m.pool_name.contains("ERR_"),
+                "池名不能带裸 ERR 码: {}",
+                m.pool_name
+            );
+        }
+        assert_eq!(
+            exposed[0].display_name,
+            "WorkBuddy · DeepSeek-V4-Pro · Claude Code"
+        );
+        assert_eq!(exposed[0].pool_name, "Claude Code");
+        assert_eq!(
+            exposed[1].display_name,
+            "WorkBuddy · DeepSeek-V4-Pro · Default"
+        );
+        assert_eq!(exposed[1].pool_name, "Default");
     }
 
     #[test]

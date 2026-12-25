@@ -53,11 +53,13 @@ const MODERATION_NOTICE_MAX_CHARS: usize = 200;
 /// 和「正常开头碰巧相同」分开；旧值 5s 会让每个以这三个字开头的正常请求白等 5 秒。
 const MODERATION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2500);
 
-/// 审核拦截的统一错误文案。
-///
-/// 必须以 [`DOUBAO_MODERATION_MARKER`] 开头：网关会把它截成 80 字符写进
-/// `RoutingAttempt.detail`，最后「全部候选都被审核拦下」的判定靠 detail 里的这个前缀。
+/// 审核拦截的内部错误码：网关靠它（或 [`DOUBAO_MODERATION_MARKER`]）识别「同号重试」，
+/// 并作为 `error_code` 下发给外部客户端。
 pub(crate) const DOUBAO_MODERATION_ERROR: &str = "ERR_DOUBAOWORK_MODERATION_BLOCKED";
+
+/// 审核拦截下发给外部客户端的可读文案：ERR 码只放进错误帧的 `code` 字段，
+/// 不写进 `message`，避免 Claude Code / Codex 等把裸码直接展示给用户。
+pub(crate) const DOUBAO_MODERATION_MESSAGE: &str = "Doubao content moderation blocked this request. Shorten or rewrite the prompt and try again, or switch models.";
 
 #[derive(Debug, Clone)]
 pub(crate) struct DoubaoModelSpec {
@@ -1749,13 +1751,24 @@ impl SseEmitter {
     }
 
     async fn fail(&self, msg: &str) {
+        self.fail_with_code(msg, None).await;
+    }
+
+    async fn fail_with_code(&self, msg: &str, code: Option<&str>) {
         // 中断只发 error，不补 `data: [DONE]`：`[DONE]` 是「本轮正常结束」的信号，
         // 跟在 error 后面会让部分客户端把截断内容当成完整回合落历史。
         // 这是 0.9.14 统一的中断语义（OpenAI Chat 同协议透传已按此实现）。
-        let frame = json!({
-            "error": { "message": msg, "type": "doubaowork_error" }
-        });
+        let mut error = json!({ "message": msg, "type": "doubaowork_error" });
+        if let Some(code) = code {
+            error["code"] = json!(code);
+        }
+        let frame = json!({ "error": error });
         self.raw(&format!("data: {frame}\n\n")).await;
+    }
+
+    async fn fail_moderation(&self) {
+        self.fail_with_code(DOUBAO_MODERATION_MESSAGE, Some(DOUBAO_MODERATION_ERROR))
+            .await;
     }
 }
 
@@ -1986,7 +1999,7 @@ async fn apply_stream_event(
         .await
         .is_err()
     {
-        emitter.fail(DOUBAO_MODERATION_ERROR).await;
+        emitter.fail_moderation().await;
         return EventOutcome::Moderation;
     }
     if let Some((status, msg)) = state.error.clone() {
@@ -2050,7 +2063,7 @@ async fn finish_doubao_stream(
     // 返回 false 表示本轮被审核拦截（已发错误帧），调用方不要再补结束帧。
     match guard.finish() {
         Err(()) => {
-            emitter.fail(DOUBAO_MODERATION_ERROR).await;
+            emitter.fail_moderation().await;
             return false;
         }
         Ok(Some(pending)) => {
@@ -2096,7 +2109,7 @@ async fn finish_doubao_stream(
         if !tool_calls_sent && !content_sent && !text.trim().is_empty() {
             // 收尾时同样做一次审核兜底：整段正文可能正好是话术。
             if is_doubao_moderation_notice(&text) {
-                emitter.fail(DOUBAO_MODERATION_ERROR).await;
+                emitter.fail_moderation().await;
                 return false;
             }
             flags.emitted = true;
@@ -2348,7 +2361,7 @@ async fn relay_doubao_stream_from_peeked(
     .await
     .is_err()
     {
-        emitter.fail(DOUBAO_MODERATION_ERROR).await;
+        emitter.fail_moderation().await;
         if let Some((client, session, cookie)) = cleanup {
             if let Some(cid) = state.conversation_id.clone() {
                 spawn_cleanup_conversation(client, session, cookie, cid);
@@ -2663,6 +2676,37 @@ mod tests {
         assert!(text.contains("上游流中断"), "{text}");
         assert!(text.contains("\"error\""), "{text}");
         assert!(!text.contains("[DONE]"), "中断不得补 [DONE]: {text}");
+    }
+
+    /// 审核拦截错误帧：`message` 必须是可读文案，ERR 码只放在 `code` 字段，
+    /// 否则外部客户端（Claude Code / Codex）会把裸码直接展示给用户。
+    #[tokio::test]
+    async fn sse_fail_moderation_emits_readable_message_and_code() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let em = SseEmitter::new(tx, "doubao-pro");
+        em.fail_moderation().await;
+        drop(em);
+
+        let mut out = Vec::new();
+        while let Some(Ok(chunk)) = rx.recv().await {
+            out.extend_from_slice(&chunk);
+        }
+        let text = String::from_utf8_lossy(&out);
+        let data = text.trim().strip_prefix("data: ").expect("SSE data frame");
+        let v: Value = serde_json::from_str(data).expect("valid json frame");
+        assert_eq!(
+            v["error"]["message"].as_str(),
+            Some(DOUBAO_MODERATION_MESSAGE)
+        );
+        assert!(
+            !v["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("ERR_"),
+            "message 不能是裸 ERR 码: {text}"
+        );
+        assert_eq!(v["error"]["code"].as_str(), Some(DOUBAO_MODERATION_ERROR));
+        assert!(!text.contains("[DONE]"), "被拦的一轮不能补正常收尾: {text}");
     }
 
     /// 正常收尾仍然要有 [DONE]，别把上面的修复扩大化。

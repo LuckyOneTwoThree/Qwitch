@@ -186,7 +186,9 @@ function testRegions(masked) {
         end = j + 1;
         break;
       }
-      if (c === ";") {
+      // `,` 结束的是结构体字段（如 `#[cfg(test)] api_base_override: Option<String>,`）：
+      // 不在这里收尾会一路扫到下一个 `{`（后面的 impl 块），把整段产品代码误判成测试代码。
+      if (c === ";" || c === ",") {
         end = i + 1;
         break;
       }

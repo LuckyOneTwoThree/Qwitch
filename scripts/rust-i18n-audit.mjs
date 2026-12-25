@@ -168,11 +168,22 @@ function testRegions(masked) {
       m = re.exec(masked);
       continue;
     }
-    let i = m.index + m[0].length;
+    const itemStart = m.index + m[0].length;
+    let i = itemStart;
     let end = masked.length;
+    let paren = 0;
+    let bracket = 0;
+    let angle = 0;
     while (i < masked.length) {
       const c = masked[i];
-      if (c === "{") {
+      if (c === "(") paren += 1;
+      else if (c === ")") paren = Math.max(0, paren - 1);
+      else if (c === "[") bracket += 1;
+      else if (c === "]") bracket = Math.max(0, bracket - 1);
+      else if (c === "<") angle += 1;
+      else if (c === ">") {
+        if (masked[i - 1] !== "-") angle = Math.max(0, angle - 1);
+      } else if (c === "{") {
         let depth = 0;
         let j = i;
         while (j < masked.length) {
@@ -185,10 +196,23 @@ function testRegions(masked) {
         }
         end = j + 1;
         break;
-      }
-      if (c === ";") {
+      } else if (c === ";") {
         end = i + 1;
         break;
+      } else if (c === "," && paren === 0 && bracket === 0 && angle === 0) {
+        // `,` 只结束结构体字段（如 `#[cfg(test)] api_base_override: Option<String>,`）：
+        // 不在这里收尾会一路扫到下一个 `{`（后面的 impl 块），把整段产品代码误判成测试代码。
+        // 函数/impl 等项声明里的逗号（参数表、泛型、where 子句）不能当结束符，
+        // 否则多参数 `#[cfg(test)] fn` 的函数体会失去测试豁免。
+        const head = masked.slice(itemStart, i).trimStart();
+        const isItem =
+          /^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+|async\s+|default\s+|extern\s+"[^"]*"\s+)*(?:fn|impl|mod|struct|enum|trait|const|static|use|type|union|macro_rules!)\b/.test(
+            head
+          );
+        if (!isItem) {
+          end = i + 1;
+          break;
+        }
       }
       i += 1;
     }

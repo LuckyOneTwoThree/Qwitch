@@ -674,7 +674,7 @@ impl TraeAdapter {
             .as_object()
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "storage.json 根节点不是 JSON 对象".into(),
+                message: "ERR_TRAE_STORAGE_ROOT_NOT_OBJECT".into(),
             })?;
 
         let mut auth_entries = Map::new();
@@ -690,7 +690,7 @@ impl TraeAdapter {
         if auth_entries.is_empty() || !has_login_entry {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::ClientNotFound,
-                message: "Trae 客户端当前未登录（未找到有效账号凭证，请先在客户端登录）".into(),
+                message: "ERR_TRAE_CLIENT_NOT_LOGGED_IN".into(),
             });
         }
 
@@ -837,12 +837,12 @@ impl TraeAdapter {
         let mut conn =
             rusqlite::Connection::open(vscdb_path).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("打开 Trae state.vscdb 失败: {e}"),
+                message: format!("ERR_TRAE_VSCDB_OPEN_FAILED|{e}"),
             })?;
         let _ = conn.busy_timeout(Duration::from_millis(5000));
         let tx = conn.transaction().map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("开启 Trae state.vscdb 事务失败: {e}"),
+            message: format!("ERR_TRAE_VSCDB_TX_BEGIN_FAILED|{e}"),
         })?;
         tx.execute(
             "DELETE FROM ItemTable WHERE key LIKE 'iCubeAuthInfo://%' \
@@ -852,7 +852,7 @@ impl TraeAdapter {
         )
         .map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("清理 Trae state.vscdb 旧登录态失败: {e}"),
+            message: format!("ERR_TRAE_VSCDB_CLEAR_OLD_AUTH_FAILED|{e}"),
         })?;
         for (k, v) in entries {
             if k.starts_with(DEVICE_CRED_PREFIX) {
@@ -870,12 +870,12 @@ impl TraeAdapter {
             tx.execute(sql, rusqlite::params![k, val_str])
                 .map_err(|e| AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: format!("写入 Trae state.vscdb 登录态失败: {e}"),
+                    message: format!("ERR_TRAE_VSCDB_WRITE_AUTH_FAILED|{e}"),
                 })?;
         }
         tx.commit().map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("提交 Trae state.vscdb 事务失败: {e}"),
+            message: format!("ERR_TRAE_VSCDB_TX_COMMIT_FAILED|{e}"),
         })?;
         Ok(())
     }
@@ -903,7 +903,7 @@ impl TraeAdapter {
         let auth_val = HeaderValue::from_str(&format!("Cloud-IDE-JWT {token}")).map_err(|_| {
             AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "Trae Token 包含非法字符".into(),
+                message: "ERR_TRAE_TOKEN_INVALID_CHARS".into(),
             }
         })?;
         headers.insert(AUTHORIZATION, auth_val);
@@ -972,7 +972,7 @@ impl TraeAdapter {
                     .get("message")
                     .or_else(|| body.get("msg"))
                     .and_then(|v| v.as_str())
-                    .unwrap_or("查询签到状态失败");
+                    .unwrap_or("ERR_TRAE_CHECKIN_STATUS_QUERY_FAILED");
                 let lower = msg.to_lowercase();
                 if code == 401
                     || lower.contains("unauthorized")
@@ -981,7 +981,7 @@ impl TraeAdapter {
                 {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::AuthExpired,
-                        message: format!("Trae CN 登录态已失效 ({code}): {msg}"),
+                        message: format!("ERR_TRAE_CN_AUTH_EXPIRED|{code}: {msg}"),
                     });
                 }
                 return Ok((ClaimStatus::Unknown, None));
@@ -1036,21 +1036,24 @@ impl TraeAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("查询 Trae CN 签到状态失败: {}", e.without_url()),
+                message: format!(
+                    "ERR_TRAE_CN_CHECKIN_STATUS_REQUEST_FAILED|{}",
+                    e.without_url()
+                ),
             })?;
 
         let status = resp.status();
         if !status.is_success() {
-            return Err(map_http_status(status, "查询 Trae CN 签到状态"));
+            return Err(map_http_status(status, "ERR_TRAE_CN_CTX_CHECKIN_STATUS"));
         }
 
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("解析 Trae CN 签到状态失败: {e}"),
+            message: format!("ERR_TRAE_CN_CHECKIN_STATUS_PARSE_FAILED|{e}"),
         })?;
         if let Some(code) = body.get("code").and_then(|v| v.as_i64()) {
             if let Some(err) =
-                crate::adapter::common::map_business_code(code, "查询 Trae CN 签到状态")
+                crate::adapter::common::map_business_code(code, "ERR_TRAE_CN_CTX_CHECKIN_STATUS")
             {
                 return Err(err);
             }
@@ -1081,17 +1084,17 @@ impl TraeAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("查询 Trae 额度失败: {}", e.without_url()),
+                message: format!("ERR_TRAE_QUOTA_REQUEST_FAILED|{}", e.without_url()),
             })?;
 
         let status = resp.status();
         if !status.is_success() {
-            return Err(map_http_status(status, "查询 Trae 额度"));
+            return Err(map_http_status(status, "ERR_TRAE_CTX_QUOTA"));
         }
 
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("解析 Trae 额度响应失败: {e}"),
+            message: format!("ERR_TRAE_QUOTA_PARSE_FAILED|{e}"),
         })?;
 
         Self::parse_entitlement_quota_body(&body)
@@ -1100,13 +1103,14 @@ impl TraeAdapter {
     fn parse_entitlement_quota_body(body: &Value) -> Result<QuotaSnapshot, AdapterError> {
         if let Some(code) = body.get("code").and_then(|v| v.as_i64()) {
             if code != 0 {
-                if let Some(err) = crate::adapter::common::map_business_code(code, "查询 Trae 额度")
+                if let Some(err) =
+                    crate::adapter::common::map_business_code(code, "ERR_TRAE_CTX_QUOTA")
                 {
                     return Err(err);
                 }
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::NetworkError,
-                    message: format!("Trae 额度接口返回异常业务码 {code}"),
+                    message: format!("ERR_TRAE_QUOTA_BUSINESS_CODE|{code}"),
                 });
             }
         }
@@ -1247,7 +1251,7 @@ impl TraeAdapter {
         if !has_usage_data && total <= 0.0 {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: "Trae 额度响应中未包含有效用量数据".into(),
+                message: "ERR_TRAE_QUOTA_NO_USAGE_DATA".into(),
             });
         }
 
@@ -1257,7 +1261,7 @@ impl TraeAdapter {
             claim_status: ClaimStatus::Unsupported,
             buckets: vec![QuotaBucket {
                 key: "trae_credits".into(),
-                label: "可用额度".into(),
+                label: "ERR_QUOTA_BUCKET_AVAILABLE_CREDITS".into(),
                 used,
                 total,
                 remaining,
@@ -1299,8 +1303,7 @@ impl TraeAdapter {
             .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "Token 缺少有效期（exp），无法写入 Trae 登录态；请重新授权或粘贴完整 JWT"
-                    .into(),
+                message: "ERR_TRAE_TOKEN_MISSING_EXP".into(),
             })?;
 
         let mut account = Map::new();
@@ -1622,7 +1625,7 @@ impl TraeAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("刷新 Trae 登录态失败: {}", e.without_url()),
+                message: format!("ERR_TRAE_REFRESH_FAILED|{}", e.without_url()),
             })?;
 
         let status = resp.status();
@@ -1634,7 +1637,7 @@ impl TraeAdapter {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::AuthExpired,
                 message: format!(
-                    "Trae 刷新令牌已失效，请重新登录 ({})",
+                    "ERR_TRAE_REFRESH_TOKEN_EXPIRED|{}",
                     err_text.chars().take(120).collect::<String>()
                 ),
             });
@@ -1673,19 +1676,19 @@ impl TraeAdapter {
             return Err(AdapterError::Unified {
                 code: classified,
                 message: format!(
-                    "刷新 Trae 登录态失败 (HTTP {}): {}",
+                    "ERR_TRAE_REFRESH_HTTP_FAILED|{}: {}",
                     status.as_u16(),
                     err_msg.chars().take(120).collect::<String>()
                 ),
             });
         }
         if !status.is_success() {
-            return Err(map_http_status(status, "刷新 Trae 登录态"));
+            return Err(map_http_status(status, "ERR_TRAE_CTX_REFRESH"));
         }
 
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("解析 Trae 刷新响应失败: {e}"),
+            message: format!("ERR_TRAE_REFRESH_PARSE_FAILED|{e}"),
         })?;
         if let Some(err_obj) = body
             .pointer("/ResponseMetadata/Error")
@@ -1705,9 +1708,9 @@ impl TraeAdapter {
                 .unwrap_or("ExchangeToken failed");
             let unified = Self::classify_exchange_token_error(&err_code, msg);
             let message = if matches!(unified, UnifiedErrorCode::AuthExpired) {
-                format!("Trae 刷新令牌已失效: {msg}")
+                format!("ERR_TRAE_REFRESH_TOKEN_INVALID|{msg}")
             } else {
-                format!("刷新 Trae 登录态失败: {}", msg)
+                format!("ERR_TRAE_REFRESH_FAILED|{}", msg)
             };
             return Err(AdapterError::Unified {
                 code: unified,
@@ -1727,7 +1730,7 @@ impl TraeAdapter {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "Trae 刷新响应缺少 Token".into(),
+                message: "ERR_TRAE_REFRESH_MISSING_TOKEN".into(),
             })?
             .to_string();
         let new_refresh = res
@@ -1840,7 +1843,7 @@ impl TraeAdapter {
         let mut url = reqwest::Url::parse("https://www.trae.cn/authorization").map_err(|e| {
             AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("构造 Trae 授权地址失败: {e}"),
+                message: format!("ERR_TRAE_AUTH_URL_BUILD_FAILED|{e}"),
             }
         })?;
         url.query_pairs_mut()
@@ -1891,7 +1894,7 @@ impl TraeAdapter {
             let desc = query_param("error_description").unwrap_or(err);
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::AuthExpired,
-                message: format!("Trae 授权失败: {desc}"),
+                message: format!("ERR_TRAE_AUTH_FAILED|{desc}"),
             });
         }
 
@@ -1979,7 +1982,7 @@ impl TraeAdapter {
                     .await
                     .map_err(|e| AdapterError::Unified {
                         code: UnifiedErrorCode::NetworkError,
-                        message: format!("交换 Trae 授权令牌失败: {}", e.without_url()),
+                        message: format!("ERR_TRAE_EXCHANGE_TOKEN_FAILED|{}", e.without_url()),
                     })?;
 
                 let status = resp.status();
@@ -1988,18 +1991,18 @@ impl TraeAdapter {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::AuthExpired,
                         message: format!(
-                            "Trae 授权换取令牌失败 ({})",
+                            "ERR_TRAE_EXCHANGE_TOKEN_REJECTED|{}",
                             err_text.chars().take(120).collect::<String>()
                         ),
                     });
                 }
                 if !status.is_success() {
-                    return Err(map_http_status(status, "交换 Trae 授权令牌"));
+                    return Err(map_http_status(status, "ERR_TRAE_CTX_EXCHANGE_TOKEN"));
                 }
 
                 let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
                     code: UnifiedErrorCode::NetworkError,
-                    message: format!("解析 Trae 授权响应失败: {e}"),
+                    message: format!("ERR_TRAE_EXCHANGE_PARSE_FAILED|{e}"),
                 })?;
                 if let Some(err_obj) = body
                     .pointer("/ResponseMetadata/Error")
@@ -2019,7 +2022,7 @@ impl TraeAdapter {
                         .unwrap_or("ExchangeToken failed");
                     return Err(AdapterError::Unified {
                         code: Self::classify_exchange_token_error(&err_code, msg),
-                        message: format!("Trae 授权换取令牌失败: {msg}"),
+                        message: format!("ERR_TRAE_EXCHANGE_TOKEN_ERROR|{msg}"),
                     });
                 }
 
@@ -2077,7 +2080,7 @@ impl TraeAdapter {
         if token.is_empty() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "Trae 授权回调缺少有效 Token，请重试".into(),
+                message: "ERR_TRAE_AUTH_CALLBACK_MISSING_TOKEN".into(),
             });
         }
 
@@ -2182,18 +2185,18 @@ impl ToolAdapter for TraeAdapter {
         if !storage_path.is_file() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::ClientNotFound,
-                message: format!("未找到 Trae 会话文件: {}", storage_path.display()),
+                message: format!("ERR_TRAE_SESSION_FILE_NOT_FOUND|{}", storage_path.display()),
             });
         }
 
         let raw = std::fs::read(&storage_path).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("读取 Trae storage.json 失败: {e}"),
+            message: format!("ERR_TRAE_STORAGE_READ_FAILED|{e}"),
         })?;
         let storage_val: Value =
             serde_json::from_slice(&raw).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!("解析 Trae storage.json 失败: {e}"),
+                message: format!("ERR_TRAE_STORAGE_PARSE_FAILED|{e}"),
             })?;
 
         let auth_entries = Self::parse_auth_entries_from_storage(&storage_val)?;
@@ -2276,14 +2279,14 @@ impl ToolAdapter for TraeAdapter {
         if trimmed.is_empty() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "输入 Token 不能为空".into(),
+                message: "ERR_TRAE_TOKEN_EMPTY".into(),
             });
         }
 
         if trimmed.starts_with('{') {
             let val: Value = serde_json::from_str(trimmed).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!("JSON 格式无效: {e}"),
+                message: format!("ERR_TRAE_JSON_INVALID|{e}"),
             })?;
 
             if let Some(obj) = val.as_object() {
@@ -2335,7 +2338,7 @@ impl ToolAdapter for TraeAdapter {
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: "JSON 中缺少 token 字段".into(),
+                    message: "ERR_TRAE_JSON_MISSING_TOKEN".into(),
                 })?;
 
             let claims = Self::extract_jwt_claims(token);
@@ -2410,7 +2413,7 @@ impl ToolAdapter for TraeAdapter {
         if clean_token.is_empty() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "输入 Token 不能为空".into(),
+                message: "ERR_TRAE_TOKEN_EMPTY".into(),
             });
         }
 
@@ -2469,7 +2472,7 @@ impl ToolAdapter for TraeAdapter {
                     if exp <= Utc::now().timestamp() {
                         return Err(AdapterError::Unified {
                             code: UnifiedErrorCode::AuthExpired,
-                            message: "Trae Token 已过期，请重新登录或导入".into(),
+                            message: "ERR_TRAE_TOKEN_EXPIRED".into(),
                         });
                     }
                 }
@@ -2504,9 +2507,9 @@ impl ToolAdapter for TraeAdapter {
         Err(AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
             message: if is_encrypted_local {
-                "本地加密会话未能提取在线 Token，请点击「在线授权」以开启查额与签到".into()
+                "ERR_TRAE_LOCAL_SESSION_NO_ONLINE_TOKEN".into()
             } else {
-                "缺少可用于查额的在线 Token，请点击「在线授权」以开启查额与签到".into()
+                "ERR_TRAE_MISSING_ONLINE_TOKEN".into()
             },
         })
     }
@@ -2519,14 +2522,14 @@ impl ToolAdapter for TraeAdapter {
         if !self.is_cn {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::UnsupportedCapability,
-                message: "Trae 国际版不支持每日签到领取".into(),
+                message: "ERR_TRAE_INTL_CLAIM_UNSUPPORTED".into(),
             });
         }
 
         let (token_opt, _) = self.extract_token_from_cred(cred);
         let token = token_opt.ok_or_else(|| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: "缺少可用于签到的 Trae Token".into(),
+            message: "ERR_TRAE_MISSING_CLAIM_TOKEN".into(),
         })?;
         // 账号自带设备身份（多设备方案）；无则回退本机整机设备
         let device = self.device_from_cred(cred);
@@ -2540,7 +2543,7 @@ impl ToolAdapter for TraeAdapter {
             return Ok(ClaimResult {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
-                reward_summary: "今日已签过".into(),
+                reward_summary: "ERR_CLAIM_ALREADY_CLAIMED".into(),
                 reward: None,
                 updated_quota: match precheck {
                     Some(q) => Some(q.clone()),
@@ -2552,7 +2555,7 @@ impl ToolAdapter for TraeAdapter {
             return Ok(ClaimResult {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
-                reward_summary: "当前账号暂不支持每日签到".into(),
+                reward_summary: "ERR_CLAIM_NOT_SUPPORTED".into(),
                 reward: None,
                 updated_quota: None,
             });
@@ -2560,7 +2563,7 @@ impl ToolAdapter for TraeAdapter {
         if current_status != ClaimStatus::Available {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: "Trae CN 签到状态未知，为避免重复请求已中止领取".into(),
+                message: "ERR_TRAE_CN_CLAIM_STATUS_UNKNOWN".into(),
             });
         }
 
@@ -2573,9 +2576,7 @@ impl ToolAdapter for TraeAdapter {
         if !headers.contains_key("x-device-id") {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::ClientNotFound,
-                message:
-                    "未检测到本机 Trae CN 设备标识，无法签到；请先在本机登录一次 Trae CN 客户端后重试"
-                        .into(),
+                message: "ERR_TRAE_CN_DEVICE_ID_MISSING".into(),
             });
         }
         let resp = self
@@ -2587,7 +2588,7 @@ impl ToolAdapter for TraeAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("Trae CN 每日签到失败: {}", e.without_url()),
+                message: format!("ERR_TRAE_CN_CLAIM_REQUEST_FAILED|{}", e.without_url()),
             })?;
 
         let status = resp.status();
@@ -2609,23 +2610,23 @@ impl ToolAdapter for TraeAdapter {
                     return Ok(ClaimResult {
                         claimed: false,
                         follow_up: crate::adapter::ClaimFollowUp::None,
-                        reward_summary: "今日已签过".into(),
+                        reward_summary: "ERR_CLAIM_ALREADY_CLAIMED".into(),
                         reward: None,
                         updated_quota: Some(refreshed),
                     });
                 }
             }
-            return Err(map_http_status(status, "Trae CN 每日签到"));
+            return Err(map_http_status(status, "ERR_TRAE_CN_CTX_CLAIM"));
         }
 
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("解析 Trae CN 签到响应失败: {e}"),
+            message: format!("ERR_TRAE_CN_CLAIM_PARSE_FAILED|{e}"),
         })?;
         let Some(code) = body.get("code").and_then(|v| v.as_i64()) else {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: "Trae CN 签到响应缺少状态码，请刷新核实".into(),
+                message: "ERR_TRAE_CN_CLAIM_MISSING_STATUS_CODE".into(),
             });
         };
         if code != 0 {
@@ -2633,17 +2634,19 @@ impl ToolAdapter for TraeAdapter {
             if code == CLAIM_CODE_DEVICE_ALREADY_CHECKED_IN {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::DeviceDailyLimitReached,
-                    message: "本机今日已使用 Trae CN 签到额度；当前账号未领取积分".into(),
+                    message: "ERR_TRAE_CN_DEVICE_DAILY_LIMIT".into(),
                 });
             }
-            if let Some(err) = crate::adapter::common::map_business_code(code, "Trae CN 签到") {
+            if let Some(err) =
+                crate::adapter::common::map_business_code(code, "ERR_TRAE_CN_CTX_CLAIM")
+            {
                 return Err(err);
             }
             let msg = body
                 .get("message")
                 .or_else(|| body.get("msg"))
                 .and_then(|v| v.as_str())
-                .unwrap_or("签到未成功");
+                .unwrap_or("ERR_TRAE_CN_CLAIM_FAILED");
             if crate::adapter::common::is_idempotent_claimed_phrase(msg) {
                 let mut refreshed = match self.inspect_quota(cred).await {
                     Ok(q) => q,
@@ -2658,14 +2661,14 @@ impl ToolAdapter for TraeAdapter {
                 return Ok(ClaimResult {
                     claimed: false,
                     follow_up: crate::adapter::ClaimFollowUp::None,
-                    reward_summary: "今日已签过".into(),
+                    reward_summary: "ERR_CLAIM_ALREADY_CLAIMED".into(),
                     reward: None,
                     updated_quota: Some(refreshed),
                 });
             }
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("Trae CN 签到返回异常 ({code}): {msg}"),
+                message: format!("ERR_TRAE_CN_CLAIM_ERROR|{code}: {msg}"),
             });
         }
 
@@ -2677,8 +2680,8 @@ impl ToolAdapter for TraeAdapter {
         let refreshed =
             Self::merge_post_claim_quota(self.inspect_quota(cred).await.ok(), precheck, true);
         let reward_summary = match gained_opt {
-            Some(g) => format!("成功领取 {g} Credits"),
-            None => "每日签到已完成".to_string(),
+            Some(g) => format!("ERR_TRAE_CN_CLAIM_SUCCESS|{g}"),
+            None => "ERR_CLAIM_COMPLETED".to_string(),
         };
 
         Ok(ClaimResult {
@@ -2719,16 +2722,16 @@ impl ToolAdapter for TraeAdapter {
                     .get(SNAPSHOT_AUTH_KEY)
                     .ok_or_else(|| AdapterError::Unified {
                         code: UnifiedErrorCode::InvalidCredential,
-                        message: "快照中缺少 Trae 认证条目".into(),
+                        message: "ERR_TRAE_SNAPSHOT_MISSING_AUTH_ENTRY".into(),
                     })?;
                 let bytes = BASE64.decode(b64).map_err(|e| AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: format!("快照解码失败: {e}"),
+                    message: format!("ERR_TRAE_SNAPSHOT_DECODE_FAILED|{e}"),
                 })?;
                 let mut entries: Map<String, Value> =
                     serde_json::from_slice(&bytes).map_err(|e| AdapterError::Unified {
                         code: UnifiedErrorCode::InvalidCredential,
-                        message: format!("快照反序列化失败: {e}"),
+                        message: format!("ERR_TRAE_SNAPSHOT_DESERIALIZE_FAILED|{e}"),
                     })?;
                 // 切号必须使用刷新后的权威 token：`refresh_credential_inner` 只更新
                 // decrypted_token.txt / decrypted_refresh_token.txt，并不回写旧的
@@ -2832,7 +2835,7 @@ impl ToolAdapter for TraeAdapter {
             CredentialPayload::Cookies { .. } => {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::UnsupportedCapability,
-                    message: "Trae 不支持 Cookie 会话切换".into(),
+                    message: "ERR_TRAE_COOKIE_SWITCH_UNSUPPORTED".into(),
                 });
             }
         };
@@ -2845,28 +2848,26 @@ impl ToolAdapter for TraeAdapter {
                 })?;
         std::fs::create_dir_all(&config_dir).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("创建 Trae 配置目录失败: {e}"),
+            message: format!("ERR_TRAE_CONFIG_DIR_CREATE_FAILED|{e}"),
         })?;
 
         let storage_path = config_dir.join(STORAGE_JSON);
         let mut root_obj = if storage_path.is_file() {
             let existing = std::fs::read(&storage_path).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("读取现有 Trae storage.json 失败，已中止切号以保护原配置: {e}"),
+                message: format!("ERR_TRAE_EXISTING_STORAGE_READ_FAILED|{e}"),
             })?;
             let parsed =
                 serde_json::from_slice::<Value>(&existing).map_err(|e| AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: format!(
-                        "解析现有 Trae storage.json 失败，已中止切号以保护原配置: {e}"
-                    ),
+                    message: format!("ERR_TRAE_EXISTING_STORAGE_PARSE_FAILED|{e}"),
                 })?;
             parsed
                 .as_object()
                 .cloned()
                 .ok_or_else(|| AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: "现有 Trae storage.json 根节点不是 JSON 对象，已中止切号".into(),
+                    message: "ERR_TRAE_EXISTING_STORAGE_ROOT_NOT_OBJECT".into(),
                 })?
         } else {
             Map::new()

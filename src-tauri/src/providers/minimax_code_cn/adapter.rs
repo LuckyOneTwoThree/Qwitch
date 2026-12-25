@@ -549,7 +549,7 @@ impl MiniMaxAdapter {
                     }));
                 }
             }
-            return Err(map_http_status(status, "MiniMax claim"));
+            return Err(map_http_status(status, "ERR_MINIMAX_CTX_CLAIM_SIGNIN"));
         }
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
@@ -708,7 +708,7 @@ impl MiniMaxAdapter {
         }
 
         if !http_status.is_success() {
-            return Err(map_http_status(http_status, "MiniMax device authorization"));
+            return Err(map_http_status(http_status, "ERR_MINIMAX_CTX_DEVICE_AUTH"));
         }
 
         let access_token = body
@@ -772,7 +772,7 @@ impl MiniMaxAdapter {
             })?;
         let status = resp.status();
         if !status.is_success() {
-            return Err(map_http_status(status, "MiniMax account info"));
+            return Err(map_http_status(status, "ERR_MINIMAX_CTX_ACCOUNT_INFO"));
         }
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
@@ -1320,7 +1320,7 @@ impl MiniMaxAdapter {
                     message: "ERR_MINIMAX_REFRESH_TOKEN_INVALID".into(),
                 });
             }
-            return Err(map_http_status(status, "MiniMax sign-in refresh"));
+            return Err(map_http_status(status, "ERR_MINIMAX_CTX_SIGNIN_REFRESH"));
         }
 
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {

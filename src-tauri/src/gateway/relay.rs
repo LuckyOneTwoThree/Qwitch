@@ -477,7 +477,7 @@ pub(super) async fn relay_openai_chat_to_anthropic(
         write_sse_frame(
             stream,
             Some("error"),
-            &json!({"type":"error","error":{"type":"api_error","message":format!("Upstream stream interrupted; this reply is incomplete: {err}")}}).to_string(),
+            &json!({"type":"error","error":{"type":"api_error","message":format!("Upstream stream interrupted; this reply is incomplete: {}", interrupt_client_message(&err))}}).to_string(),
         )
         .await?;
         return Ok(StreamOutcome::aborted(st.usage, err).with_timing(st.timing));
@@ -756,7 +756,7 @@ pub(super) async fn relay_anthropic_to_openai_chat(
         write_sse_frame(
             stream,
             None,
-            &json!({"error":{"message":format!("Upstream stream interrupted; this reply is incomplete: {err}"),"type":"api_error"}}).to_string(),
+            &json!({"error":{"message":format!("Upstream stream interrupted; this reply is incomplete: {}", interrupt_client_message(&err)),"type":"api_error"}}).to_string(),
         )
         .await?;
         // 中断只发 error，不补 `[DONE]`（0.9.14 契约）：[DONE] 是「本轮正常结束」的
@@ -1392,7 +1392,7 @@ pub(super) async fn relay_openai_chat_to_responses(
         write_sse_frame(
             stream,
             Some("response.failed"),
-            &json!({"type":"response.failed","response":{"id":format!("resp_{}",st.resp_id),"object":"response","status":"failed","model":model,"error":{"code":"upstream_stream_interrupted","message":format!("Upstream stream interrupted; this reply is incomplete: {err}")}}}).to_string(),
+            &json!({"type":"response.failed","response":{"id":format!("resp_{}",st.resp_id),"object":"response","status":"failed","model":model,"error":{"code":"upstream_stream_interrupted","message":format!("Upstream stream interrupted; this reply is incomplete: {}", interrupt_client_message(&err))}}}).to_string(),
         )
         .await?;
         return Ok(StreamOutcome::aborted(st.usage, err).with_timing(st.timing));
@@ -1488,7 +1488,7 @@ pub(super) async fn relay_anthropic_to_responses(
         write_sse_frame(
             stream,
             Some("response.failed"),
-            &json!({"type":"response.failed","response":{"id":format!("resp_{}",st.resp_id),"object":"response","status":"failed","model":model,"error":{"code":"upstream_stream_interrupted","message":format!("Upstream stream interrupted; this reply is incomplete: {err}")}}}).to_string(),
+            &json!({"type":"response.failed","response":{"id":format!("resp_{}",st.resp_id),"object":"response","status":"failed","model":model,"error":{"code":"upstream_stream_interrupted","message":format!("Upstream stream interrupted; this reply is incomplete: {}", interrupt_client_message(&err))}}}).to_string(),
         )
         .await?;
         return Ok(StreamOutcome::aborted(st.usage, err).with_timing(st.timing));
@@ -1599,5 +1599,28 @@ impl StreamOutcome {
     pub(super) fn with_timing(mut self, timing: StreamTiming) -> Self {
         self.timing = timing;
         self
+    }
+}
+
+/// 中断帧给外部客户端的文案：暂停码转可读英文，其余原样保留。
+/// 错误原因（`StreamOutcome.interrupted`）仍保留 ERR 码，供轨迹与失败统计识别。
+fn interrupt_client_message(err: &str) -> String {
+    if err == "ERR_GATEWAY_AGENT_PAUSED" {
+        "This agent was paused manually in Qwitch; the reply was interrupted. Resume it in Qwitch and retry.".to_string()
+    } else {
+        err.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::interrupt_client_message;
+
+    #[test]
+    fn paused_interrupt_message_is_readable_for_clients() {
+        let msg = interrupt_client_message("ERR_GATEWAY_AGENT_PAUSED");
+        assert!(!msg.contains("ERR_"), "客户端中断文案不能是裸码: {msg}");
+        assert!(msg.contains("paused"), "{msg}");
+        assert_eq!(interrupt_client_message("upstream reset"), "upstream reset");
     }
 }

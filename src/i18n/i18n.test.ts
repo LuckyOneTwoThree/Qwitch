@@ -376,6 +376,42 @@ describe("i18n dictionaries & engine", () => {
       expect(enMsg).not.toMatch(/[\u4e00-\u9fff]/);
     });
 
+    it("splits adjacent nested codes so day/streak suffixes survive", () => {
+      setGlobalLocale("zh-CN", false);
+      expect(
+        localizeBackendError(
+          "ERR_LOBSTERAI_CLAIM_WITH_DAY|ERR_LOBSTERAI_CLAIM_SUCCESS|5ERR_LOBSTERAI_CLAIM_DAY|3/30"
+        )
+      ).toBe("每日签到成功 +5 积分（第 3/30 天）");
+      expect(
+        localizeBackendError(
+          "ERR_LOBSTERAI_CLAIM_WITH_STREAK|ERR_LOBSTERAI_CLAIM_SUCCESS|5ERR_LOBSTERAI_CLAIM_STREAK|3"
+        )
+      ).toBe("每日签到成功 +5 积分（已连续 3 天）");
+      expect(
+        localizeBackendError("ERR_LOBSTERAI_CLAIM_COMPLETED_WITH_DAY|3/30")
+      ).toBe("每日签到已完成（第 3/30 天）");
+      expect(
+        localizeBackendError("ERR_LOBSTERAI_CLAIM_COMPLETED_WITH_STREAK|3")
+      ).toBe("每日签到已完成（已连续 3 天）");
+
+      setGlobalLocale("en", false);
+      expect(
+        localizeBackendError(
+          "ERR_LOBSTERAI_CLAIM_WITH_DAY|ERR_LOBSTERAI_CLAIM_SUCCESS|5ERR_LOBSTERAI_CLAIM_DAY|3/30"
+        )
+      ).toBe("Daily check-in succeeded: +5 credits (day 3/30)");
+    });
+
+    it("localizes codearts claim summary with confirm note", () => {
+      setGlobalLocale("zh-CN", false);
+      expect(
+        localizeBackendError(
+          "ERR_CODEARTS_CLAIM_SUCCESS|10 ERR_QUOTA_UNIT_CREDITS ERR_CODEARTS_CLAIM_CONFIRM_NOTE|timeout"
+        )
+      ).toBe("码道每日签到成功，领取 10 积分 （确认阶段异常，可稍后重试：timeout）");
+    });
+
     it("has an err.* entry in all three dictionaries", () => {
       for (const [locale, dict] of [
         ["zh-CN", zhCN],

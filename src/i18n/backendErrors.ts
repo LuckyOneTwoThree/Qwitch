@@ -21,12 +21,38 @@ const CODE_PREFIX = "ERR_";
 const UNIFIED_PREFIX = "ERR_UNIFIED_";
 const DETAIL_TOKEN = "{detail}";
 
-const NESTED_CODE = /ERR_[A-Z][A-Z0-9_]*(?:\|[^|]*)?/g;
+// 嵌套码的 detail 在下一个 `ERR_` 码前结束：组合消息可能把多个码首尾相接
+// （如 `ERR_LOBSTERAI_CLAIM_WITH_DAY|ERR_LOBSTERAI_CLAIM_SUCCESS|5ERR_LOBSTERAI_CLAIM_DAY|3/30`），
+// 否则整段会被当成一个码，后面的语义码全部丢失。
+const NESTED_CODE = /ERR_[A-Z][A-Z0-9_]*(?:\|(?:(?!ERR_[A-Z])[^|])+)?/g;
 
 /** 组合消息里可能再嵌一个 `ERR_*`（如切号失败原因），递归渲染到第 3 层为止。 */
 function resolveNestedDetail(detail: string, depth: number, locale: ResolvedLocale): string {
   if (!detail || depth >= 3) return detail;
   return detail.replace(NESTED_CODE, (token) => localizeBackendError(token, depth + 1, locale));
+}
+
+const EMBEDDED_CODE_START = /ERR_[A-Z][A-Z0-9_]*/;
+
+/**
+ * 本地化「前缀 + ERR 码」的组合串（如日志行的 `账号 (uid) ERR_...`）：
+ * 整串本身是已登记错误码时按常规渲染；否则从第一个 `ERR_` 码起交给
+ * `localizeBackendError`（它会把 `|` 之后的嵌套码一并本地化），保留前缀原文。
+ * 未命中任何码时原样返回。
+ */
+export function localizeEmbeddedBackendError(
+  raw: string,
+  locale?: ResolvedLocale
+): string {
+  if (!raw) return raw;
+  const direct = localizeBackendError(raw, 0, locale);
+  if (direct !== raw) return direct;
+  const match = EMBEDDED_CODE_START.exec(raw);
+  if (!match) return raw;
+  const tail = raw.slice(match.index);
+  const localized = localizeBackendError(tail, 0, locale);
+  if (localized === tail) return raw;
+  return `${raw.slice(0, match.index)}${localized}`;
 }
 
 export function localizeBackendError(

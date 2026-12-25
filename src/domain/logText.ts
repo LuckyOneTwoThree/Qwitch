@@ -1,5 +1,5 @@
 import { t, type MessageKey, type ResolvedLocale } from "../i18n";
-import { localizeBackendError } from "../i18n/backendErrors";
+import { localizeBackendError, localizeEmbeddedBackendError } from "../i18n/backendErrors";
 import { unifiedErrorLabel } from "../i18n/unifiedErrors";
 import type { ActionLogItem } from "../types/qwitch";
 
@@ -30,15 +30,15 @@ export function formatLogMessage(log: ActionLogItem, locale: ResolvedLocale): st
   }
 
   const key = log.messageKey;
-  if (!key) return localizeBackendError(log.messageSanitized, 0, locale);
+  if (!key) return localizeEmbeddedBackendError(log.messageSanitized, locale);
 
   const vars = parseParams(log.messageParams);
   if (vars && !resolveSlugs(vars, locale)) {
-    return localizeBackendError(log.messageSanitized, 0, locale);
+    return localizeEmbeddedBackendError(log.messageSanitized, locale);
   }
   const rendered = t(key as MessageKey, vars, locale);
   // t() 对未登记的键会回显键名，用它当「未命中」哨兵
-  return rendered === key ? localizeBackendError(log.messageSanitized, 0, locale) : rendered;
+  return rendered === key ? localizeEmbeddedBackendError(log.messageSanitized, locale) : rendered;
 }
 
 /**

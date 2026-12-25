@@ -731,28 +731,12 @@ pub(super) async fn handle_http_connection(
                 detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
             }],
         };
-        let body = if path == "/v1/messages" {
-            json!({
-                "type": "error",
-                "error": {
-                    "type": "permission_error",
-                    "message": "ERR_GATEWAY_AGENT_PAUSED"
-                }
-            })
-        } else {
-            json!({
-                "error": {
-                    "message": "ERR_GATEWAY_AGENT_PAUSED",
-                    "type": "agent_paused_by_user",
-                    "code": "agent_paused_by_user"
-                }
-            })
-        };
+        let body = agent_paused_body(&path);
         let resp = write_http_response(
             stream_from_reader(reader),
             "403 Forbidden",
             "application/json",
-            body.to_string().as_bytes(),
+            body.as_bytes(),
             &[],
         )
         .await;
@@ -1291,28 +1275,12 @@ pub(super) async fn handle_http_connection(
                 // 冷却宽限期可能长达十余秒：醒来后再确认 Agent 未被用户手动暂停，
                 // 否则会在暂停期间继续把请求打给上游。
                 if runtime.is_agent_paused(&caller_agent_id) {
-                    let body = if path == "/v1/messages" {
-                        json!({
-                            "type": "error",
-                            "error": {
-                                "type": "permission_error",
-                                "message": "ERR_GATEWAY_AGENT_PAUSED"
-                            }
-                        })
-                    } else {
-                        json!({
-                            "error": {
-                                "message": "ERR_GATEWAY_AGENT_PAUSED",
-                                "type": "agent_paused_by_user",
-                                "code": "agent_paused_by_user"
-                            }
-                        })
-                    };
+                    let body = agent_paused_body(&path);
                     return write_http_response(
                         stream,
                         "403 Forbidden",
                         "application/json",
-                        body.to_string().as_bytes(),
+                        body.as_bytes(),
                         &[],
                     )
                     .await;
@@ -1429,10 +1397,7 @@ pub(super) async fn handle_http_connection(
         let resp = if let Some(secs) = cooldown_retry_after_secs {
             // 429 + Retry-After 是「可重试」语义：Claude Code / Codex / opencode 等
             // 客户端会按退避重试，而 503 往往被当成致命错误直接终止会话。
-            let friendly = format!(
-                "All accounts in pool {} are cooling down (about {secs}s until recovery). Retry shortly; if this persists, check pool quota and rate limits.",
-                pool.name
-            );
+            let friendly = cooldown_friendly_message(&pool.name, secs);
             let err = json!({
                 "error": {
                     "message": friendly,
@@ -2844,28 +2809,12 @@ pub(super) async fn handle_http_connection(
                 simulated: false,
                 attempts,
             };
-            let body = if path == "/v1/messages" {
-                json!({
-                    "type": "error",
-                    "error": {
-                        "type": "permission_error",
-                        "message": "ERR_GATEWAY_AGENT_PAUSED"
-                    }
-                })
-            } else {
-                json!({
-                    "error": {
-                        "message": "ERR_GATEWAY_AGENT_PAUSED",
-                        "type": "agent_paused_by_user",
-                        "code": "agent_paused_by_user"
-                    }
-                })
-            };
+            let body = agent_paused_body(&path);
             let resp = write_http_response(
                 stream,
                 "403 Forbidden",
                 "application/json",
-                body.to_string().as_bytes(),
+                body.as_bytes(),
                 &[],
             )
             .await;
@@ -2969,18 +2918,7 @@ pub(super) async fn handle_http_connection(
             // 审核拦截，不是账号坏了、也不是网关挂了。给客户端一个可区分的 error_type，
             // 免得用户以为要去重新登录，也免得把审核话术当成正常回复显示。
             if moderation_blocked {
-                let payload = serde_json::json!({
-                    "error": {
-                        "message": crate::gateway::doubao::DOUBAO_MODERATION_ERROR,
-                        "type": "content_filter",
-                    },
-                    "message": crate::gateway::doubao::DOUBAO_MODERATION_ERROR,
-                    "error_type": "content_filter",
-                    "detail": first_detail,
-                    "hint": "All candidate accounts were blocked by Doubao content moderation (each was retried). Shorten or rewrite the prompt and retry, or switch models.",
-                    "hint_code": "ERR_GATEWAY_MODERATION_HINT",
-                })
-                .to_string();
+                let payload = moderation_blocked_payload(&first_detail);
                 write_http_response(
                     stream,
                     "502 Bad Gateway",
@@ -3306,6 +3244,60 @@ fn format_rate_limit_trace_detail(is_session_cap: bool, cool_sec: u64, body_txt:
     }
 }
 
+/// Agent 被手动暂停时给外部客户端的可读文案（ERR 码只放 `error_code`/`code` 字段）。
+const AGENT_PAUSED_MESSAGE: &str = "This agent was paused manually in Qwitch. Resume it in Qwitch and retry; it also resumes automatically after an app restart.";
+
+/// 构造 403「Agent 已暂停」响应体：按入站协议返回标准错误体，`message` 用可读文案，
+/// ERR 码放 `error_code`，避免 Claude Code / Codex / opencode 把裸码直接展示给用户。
+fn agent_paused_body(path: &str) -> String {
+    if path == "/v1/messages" {
+        json!({
+            "type": "error",
+            "error": {
+                "type": "permission_error",
+                "message": AGENT_PAUSED_MESSAGE,
+                "code": "ERR_GATEWAY_AGENT_PAUSED",
+            }
+        })
+    } else {
+        json!({
+            "error": {
+                "message": AGENT_PAUSED_MESSAGE,
+                "type": "agent_paused_by_user",
+                "code": "agent_paused_by_user",
+                "error_code": "ERR_GATEWAY_AGENT_PAUSED",
+            }
+        })
+    }
+    .to_string()
+}
+
+/// 冷却中的 429 文案：池名可能是 ERR 码，先转成可读名再拼进给外部客户端的句子。
+fn cooldown_friendly_message(pool_name: &str, secs: u64) -> String {
+    format!(
+        "All accounts in pool {} are cooling down (about {secs}s until recovery). Retry shortly; if this persists, check pool quota and rate limits.",
+        crate::domain::display_pool_name(pool_name)
+    )
+}
+
+/// 豆包内容审核拦截的 502 响应体：`message` 给外部客户端可读英文文案，
+/// ERR 码只放在 `error_code`，避免 Claude Code / Codex 等把裸码直接展示给用户。
+fn moderation_blocked_payload(first_detail: &str) -> String {
+    serde_json::json!({
+        "error": {
+            "message": crate::gateway::doubao::DOUBAO_MODERATION_MESSAGE,
+            "type": "content_filter",
+        },
+        "message": crate::gateway::doubao::DOUBAO_MODERATION_MESSAGE,
+        "error_type": "content_filter",
+        "error_code": crate::gateway::doubao::DOUBAO_MODERATION_ERROR,
+        "detail": first_detail,
+        "hint": "All candidate accounts were blocked by Doubao content moderation (each was retried). Shorten or rewrite the prompt and retry, or switch models.",
+        "hint_code": "ERR_GATEWAY_MODERATION_HINT",
+    })
+    .to_string()
+}
+
 /// 仅当刷新明确返回终态鉴权错误时才应标记账号为 `Expired`；
 /// 网络抖动/超时/5xx 等瞬时错误不得误杀账号状态。
 fn is_terminal_refresh_error(err: &crate::adapter::AdapterError) -> bool {
@@ -3321,9 +3313,83 @@ fn is_terminal_refresh_error(err: &crate::adapter::AdapterError) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_rate_limit_trace_detail, is_terminal_refresh_error};
+    use super::{
+        agent_paused_body, cooldown_friendly_message, format_rate_limit_trace_detail,
+        is_terminal_refresh_error, moderation_blocked_payload,
+    };
     use crate::adapter::AdapterError;
     use crate::domain::UnifiedErrorCode;
+
+    #[test]
+    fn agent_paused_body_keeps_err_code_out_of_message() {
+        let anthropic: serde_json::Value =
+            serde_json::from_str(&agent_paused_body("/v1/messages")).expect("valid json");
+        let msg = anthropic["error"]["message"].as_str().expect("message");
+        assert!(!msg.starts_with("ERR_"), "message 不能是裸 ERR 码: {msg}");
+        assert_eq!(
+            anthropic["error"]["type"].as_str(),
+            Some("permission_error")
+        );
+        assert_eq!(
+            anthropic["error"]["code"].as_str(),
+            Some("ERR_GATEWAY_AGENT_PAUSED")
+        );
+
+        let openai: serde_json::Value =
+            serde_json::from_str(&agent_paused_body("/v1/chat/completions")).expect("valid json");
+        let msg = openai["error"]["message"].as_str().expect("message");
+        assert!(!msg.starts_with("ERR_"), "message 不能是裸 ERR 码: {msg}");
+        assert_eq!(
+            openai["error"]["type"].as_str(),
+            Some("agent_paused_by_user")
+        );
+        assert_eq!(
+            openai["error"]["code"].as_str(),
+            Some("agent_paused_by_user")
+        );
+        assert_eq!(
+            openai["error"]["error_code"].as_str(),
+            Some("ERR_GATEWAY_AGENT_PAUSED")
+        );
+    }
+
+    #[test]
+    fn cooldown_message_never_exposes_raw_err_pool_name() {
+        let msg = cooldown_friendly_message("ERR_POOL_DEFAULT_PLAN_NAME", 30);
+        assert!(!msg.contains("ERR_"), "429 文案不能带裸 ERR 码: {msg}");
+        assert!(msg.contains("pool Default "), "{msg}");
+
+        let msg = cooldown_friendly_message("ERR_POOL_AGENT_PLAN_NAME|Claude Code", 30);
+        assert!(!msg.contains("ERR_"), "{msg}");
+        assert!(msg.contains("pool Claude Code "), "{msg}");
+
+        let msg = cooldown_friendly_message("主力池", 30);
+        assert!(msg.contains("pool 主力池 "), "{msg}");
+    }
+
+    #[test]
+    fn moderation_blocked_payload_keeps_err_code_out_of_message() {
+        let payload = moderation_blocked_payload("ERR_GATEWAY_HTTP_ERROR|502 / blocked");
+        let v: serde_json::Value = serde_json::from_str(&payload).expect("valid json");
+        let message = v["message"].as_str().expect("message");
+        assert!(
+            !message.starts_with("ERR_"),
+            "外部客户端看到的 message 不能是裸 ERR 码: {message}"
+        );
+        assert_eq!(
+            v["error"]["message"].as_str(),
+            Some(crate::gateway::doubao::DOUBAO_MODERATION_MESSAGE)
+        );
+        assert_eq!(
+            v["error_code"].as_str(),
+            Some(crate::gateway::doubao::DOUBAO_MODERATION_ERROR)
+        );
+        assert_eq!(v["error_type"].as_str(), Some("content_filter"));
+        assert_eq!(
+            v["detail"].as_str(),
+            Some("ERR_GATEWAY_HTTP_ERROR|502 / blocked")
+        );
+    }
 
     #[test]
     fn rate_limit_trace_detail_appends_redacted_snippet_and_skips_empty_body() {

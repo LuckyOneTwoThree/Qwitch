@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 1240 个错误码。
+共 1309 个错误码。
 
 ## account
 
@@ -721,9 +721,13 @@
 | `lobsterai_auth_url_build_failed` | 构造 LobsterAI 授权链接失败: {detail} | Failed to build LobsterAI authorization URL: {detail} |
 | `lobsterai_auth_url_params_build_failed` | 构造 LobsterAI 授权链接参数失败: {detail} | Failed to build LobsterAI authorization URL parameters: {detail} |
 | `lobsterai_business_code` | 业务码 {detail} | Business code {detail} |
+| `lobsterai_claim_completed_with_day` | 每日签到已完成（第 {detail} 天） | Daily check-in completed (day {detail}) |
+| `lobsterai_claim_completed_with_streak` | 每日签到已完成（已连续 {detail} 天） | Daily check-in completed (streak: {detail} days) |
+| `lobsterai_claim_day` | （第 {detail} 天） |  (day {detail}) |
 | `lobsterai_claim_missing_business_code` | 领取 LobsterAI 每日签到响应缺少业务状态码 | LobsterAI daily check-in claim response is missing business status code |
 | `lobsterai_claim_no_campaign` | 当前账号暂无可用的每日签到活动 | No daily check-in campaign is currently available for this account |
 | `lobsterai_claim_period_done` | 本期签到天数已全部领完或活动未开启 | All check-in days for this period have been claimed, or the campaign is not active |
+| `lobsterai_claim_streak` | （已连续 {detail} 天） |  (streak: {detail} days) |
 | `lobsterai_claim_success` | 每日签到成功 +{detail} 积分 | Daily check-in succeeded: +{detail} credits |
 | `lobsterai_claim_with_day` | {detail} | {detail} |
 | `lobsterai_claim_with_streak` | {detail} | {detail} |
@@ -825,7 +829,9 @@
 | `minimax_context_failed` | MiniMax 操作失败：{detail} | MiniMax operation failed: {detail} |
 | `minimax_ctx_account_info` | 获取 MiniMax 账号信息 | Fetch MiniMax account info |
 | `minimax_ctx_claim_signin` | 领取 MiniMax 签到积分 | Claim MiniMax check-in credits |
+| `minimax_ctx_device_auth` | MiniMax 设备授权 | MiniMax device authorization |
 | `minimax_ctx_quota_query` | 查询 MiniMax 积分 | Query MiniMax credits |
+| `minimax_ctx_signin_refresh` | 刷新 MiniMax 签到状态 | Refresh MiniMax check-in status |
 | `minimax_ctx_signin_status` | 查询 MiniMax 签到状态 | Query MiniMax check-in status |
 | `minimax_device_auth_denied` | 用户在 MiniMax 授权页拒绝了本次登录 | The user denied this sign-in on the MiniMax authorization page. |
 | `minimax_device_auth_expired` | MiniMax 设备授权已过期，请重新发起登录 | The MiniMax device authorization expired. Start sign-in again. |
@@ -1421,7 +1427,70 @@
 
 | Key | zh-CN | en |
 |---|---|---|
+| `trae_auth_callback_missing_token` | Trae 授权回调缺少有效 Token，请重试 | The Trae authorization callback is missing a valid token; try again |
+| `trae_auth_failed` | Trae 授权失败: {detail} | Trae authorization failed: {detail} |
+| `trae_auth_url_build_failed` | 构造 Trae 授权地址失败: {detail} | Failed to build the Trae authorization URL: {detail} |
+| `trae_checkin_status_query_failed` | 查询签到状态失败 | Failed to query check-in status |
+| `trae_client_not_logged_in` | Trae 客户端当前未登录（未找到有效账号凭证，请先在客户端登录） | The Trae client is not signed in (no valid account credential found; sign in to the client first) |
+| `trae_cn_auth_expired` | Trae CN 登录态已失效 ({detail}) | Trae CN sign-in state expired ({detail}) |
+| `trae_cn_checkin_status_parse_failed` | 解析 Trae CN 签到状态失败: {detail} | Failed to parse Trae CN check-in status: {detail} |
+| `trae_cn_checkin_status_request_failed` | 查询 Trae CN 签到状态失败: {detail} | Failed to query Trae CN check-in status: {detail} |
+| `trae_cn_claim_error` | Trae CN 签到返回异常 ({detail}) | Trae CN check-in returned an error ({detail}) |
+| `trae_cn_claim_failed` | 签到未成功 | Check-in did not succeed |
+| `trae_cn_claim_missing_status_code` | Trae CN 签到响应缺少状态码，请刷新核实 | The Trae CN check-in response is missing a status code; refresh to verify |
+| `trae_cn_claim_parse_failed` | 解析 Trae CN 签到响应失败: {detail} | Failed to parse the Trae CN check-in response: {detail} |
+| `trae_cn_claim_request_failed` | Trae CN 每日签到失败: {detail} | Trae CN daily check-in failed: {detail} |
+| `trae_cn_claim_status_unknown` | Trae CN 签到状态未知，为避免重复请求已中止领取 | Trae CN check-in status is unknown; the claim was aborted to avoid duplicate requests |
+| `trae_cn_claim_success` | 成功领取 {detail} Credits | Claimed {detail} credits |
+| `trae_cn_ctx_checkin_status` | 查询 Trae CN 签到状态 | Query Trae CN check-in status |
+| `trae_cn_ctx_claim` | Trae CN 每日签到 | Trae CN daily check-in |
+| `trae_cn_device_daily_limit` | 本机今日已使用 Trae CN 签到额度；当前账号未领取积分 | This machine has already used today's Trae CN check-in allowance; the current account did not receive credits |
+| `trae_cn_device_id_missing` | 未检测到本机 Trae CN 设备标识，无法签到；请先在本机登录一次 Trae CN 客户端后重试 | No local Trae CN device ID was detected, so check-in is unavailable; sign in to the Trae CN client on this machine once and try again |
+| `trae_config_dir_create_failed` | 创建 Trae 配置目录失败: {detail} | Failed to create the Trae config directory: {detail} |
+| `trae_cookie_switch_unsupported` | Trae 不支持 Cookie 会话切换 | Trae does not support switching accounts with a cookie session |
+| `trae_ctx_exchange_token` | 交换 Trae 授权令牌 | Exchange Trae authorization token |
+| `trae_ctx_quota` | 查询 Trae 额度 | Query Trae quota |
+| `trae_ctx_refresh` | 刷新 Trae 登录态 | Refresh Trae sign-in state |
+| `trae_exchange_parse_failed` | 解析 Trae 授权响应失败: {detail} | Failed to parse the Trae authorization response: {detail} |
+| `trae_exchange_token_error` | Trae 授权换取令牌失败: {detail} | Trae authorization token exchange failed: {detail} |
+| `trae_exchange_token_failed` | 交换 Trae 授权令牌失败: {detail} | Failed to exchange the Trae authorization token: {detail} |
+| `trae_exchange_token_rejected` | Trae 授权换取令牌失败 ({detail}) | Trae authorization token exchange failed ({detail}) |
+| `trae_existing_storage_parse_failed` | 解析现有 Trae storage.json 失败，已中止切号以保护原配置: {detail} | Failed to parse the existing Trae storage.json; account switching was aborted to protect the original config: {detail} |
+| `trae_existing_storage_read_failed` | 读取现有 Trae storage.json 失败，已中止切号以保护原配置: {detail} | Failed to read the existing Trae storage.json; account switching was aborted to protect the original config: {detail} |
+| `trae_existing_storage_root_not_object` | 现有 Trae storage.json 根节点不是 JSON 对象，已中止切号 | The existing Trae storage.json root is not a JSON object; account switching was aborted |
+| `trae_intl_claim_unsupported` | Trae 国际版不支持每日签到领取 | Trae International does not support daily check-in claims |
+| `trae_json_invalid` | JSON 格式无效: {detail} | Invalid JSON: {detail} |
+| `trae_json_missing_token` | JSON 中缺少 token 字段 | The JSON is missing the token field |
+| `trae_local_session_no_online_token` | 本地加密会话未能提取在线 Token，请点击「在线授权」以开启查额与签到 | Could not extract an online token from the local encrypted session; click \"Online authorization\" to enable quota checks and check-in |
+| `trae_missing_claim_token` | 缺少可用于签到的 Trae Token | No Trae token is available for check-in |
+| `trae_missing_online_token` | 缺少可用于查额的在线 Token，请点击「在线授权」以开启查额与签到 | No online token is available for quota checks; click \"Online authorization\" to enable quota checks and check-in |
+| `trae_quota_business_code` | Trae 额度接口返回异常业务码 {detail} | The Trae quota endpoint returned an unexpected business code {detail} |
+| `trae_quota_no_usage_data` | Trae 额度响应中未包含有效用量数据 | The Trae quota response contains no valid usage data |
+| `trae_quota_parse_failed` | 解析 Trae 额度响应失败: {detail} | Failed to parse the Trae quota response: {detail} |
+| `trae_quota_request_failed` | 查询 Trae 额度失败: {detail} | Failed to query Trae quota: {detail} |
+| `trae_refresh_failed` | 刷新 Trae 登录态失败: {detail} | Failed to refresh the Trae sign-in state: {detail} |
+| `trae_refresh_http_failed` | 刷新 Trae 登录态失败 (HTTP {detail}) | Failed to refresh the Trae sign-in state (HTTP {detail}) |
+| `trae_refresh_missing_token` | Trae 刷新响应缺少 Token | The Trae refresh response is missing the token |
+| `trae_refresh_parse_failed` | 解析 Trae 刷新响应失败: {detail} | Failed to parse the Trae refresh response: {detail} |
+| `trae_refresh_token_expired` | Trae 刷新令牌已失效，请重新登录 ({detail}) | The Trae refresh token is no longer valid; sign in again ({detail}) |
+| `trae_refresh_token_invalid` | Trae 刷新令牌已失效: {detail} | The Trae refresh token is no longer valid: {detail} |
 | `trae_returned_error` | Trae 返回错误 | Trae returned an error |
+| `trae_session_file_not_found` | 未找到 Trae 会话文件: {detail} | Trae session file not found: {detail} |
+| `trae_snapshot_decode_failed` | 快照解码失败: {detail} | Failed to decode the snapshot: {detail} |
+| `trae_snapshot_deserialize_failed` | 快照反序列化失败: {detail} | Failed to deserialize the snapshot: {detail} |
+| `trae_snapshot_missing_auth_entry` | 快照中缺少 Trae 认证条目 | The snapshot is missing the Trae auth entry |
+| `trae_storage_parse_failed` | 解析 Trae storage.json 失败: {detail} | Failed to parse Trae storage.json: {detail} |
+| `trae_storage_read_failed` | 读取 Trae storage.json 失败: {detail} | Failed to read Trae storage.json: {detail} |
+| `trae_storage_root_not_object` | storage.json 根节点不是 JSON 对象 | The storage.json root is not a JSON object |
+| `trae_token_empty` | 输入 Token 不能为空 | The token cannot be empty |
+| `trae_token_expired` | Trae Token 已过期，请重新登录或导入 | The Trae token has expired; sign in again or import it again |
+| `trae_token_invalid_chars` | Trae Token 包含非法字符 | The Trae token contains invalid characters |
+| `trae_token_missing_exp` | Token 缺少有效期（exp），无法写入 Trae 登录态；请重新授权或粘贴完整 JWT | The token has no expiry (exp), so the Trae sign-in state cannot be written; authorize again or paste the full JWT |
+| `trae_vscdb_clear_old_auth_failed` | 清理 Trae state.vscdb 旧登录态失败: {detail} | Failed to clear the old Trae state.vscdb sign-in state: {detail} |
+| `trae_vscdb_open_failed` | 打开 Trae state.vscdb 失败: {detail} | Failed to open Trae state.vscdb: {detail} |
+| `trae_vscdb_tx_begin_failed` | 开启 Trae state.vscdb 事务失败: {detail} | Failed to begin the Trae state.vscdb transaction: {detail} |
+| `trae_vscdb_tx_commit_failed` | 提交 Trae state.vscdb 事务失败: {detail} | Failed to commit the Trae state.vscdb transaction: {detail} |
+| `trae_vscdb_write_auth_failed` | 写入 Trae state.vscdb 登录态失败: {detail} | Failed to write the Trae state.vscdb sign-in state: {detail} |
 
 ## trust
 

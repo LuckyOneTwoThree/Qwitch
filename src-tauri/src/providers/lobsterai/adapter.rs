@@ -906,9 +906,19 @@ impl LobsterAiAdapter {
             // 服务端把「每日签到」活动配成 36500 天（等价永久），直接展示会出现
             // 「第 1/36500 天」这种一眼就是错的读数。超过一年就不再报总天数。
             (Some(d), Some(t)) if t > 0 && t <= 366 => {
-                format!("ERR_LOBSTERAI_CLAIM_WITH_DAY|{base} / {d} / {t}")
+                if credits.is_some() {
+                    format!("ERR_LOBSTERAI_CLAIM_WITH_DAY|{base}ERR_LOBSTERAI_CLAIM_DAY|{d}/{t}")
+                } else {
+                    format!("ERR_LOBSTERAI_CLAIM_COMPLETED_WITH_DAY|{d}/{t}")
+                }
             }
-            (Some(d), _) if d > 0 => format!("ERR_LOBSTERAI_CLAIM_WITH_STREAK|{base} / {d}"),
+            (Some(d), _) if d > 0 => {
+                if credits.is_some() {
+                    format!("ERR_LOBSTERAI_CLAIM_WITH_STREAK|{base}ERR_LOBSTERAI_CLAIM_STREAK|{d}")
+                } else {
+                    format!("ERR_LOBSTERAI_CLAIM_COMPLETED_WITH_STREAK|{d}")
+                }
+            }
             _ => base,
         }
     }
@@ -1816,6 +1826,57 @@ mod tests {
     use std::sync::Arc;
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// 天数/连续天数必须各自成码：旧格式 `SUCCESS|5 / 3 / 30` 会被前端当成
+    /// 一个嵌套码整体渲染，丢掉「第 3/30 天」/「已连续 3 天」的语义。
+    #[test]
+    fn claim_reward_summary_keeps_day_and_streak_as_separate_codes() {
+        let with_day = serde_json::json!({
+            "result": { "creditsGranted": 5 },
+            "context": { "state": { "claimedDays": 3, "totalDays": 30 } }
+        });
+        assert_eq!(
+            LobsterAiAdapter::format_claim_reward_summary(&with_day),
+            "ERR_LOBSTERAI_CLAIM_WITH_DAY|ERR_LOBSTERAI_CLAIM_SUCCESS|5ERR_LOBSTERAI_CLAIM_DAY|3/30"
+        );
+
+        let with_streak = serde_json::json!({
+            "result": { "creditsGranted": 5 },
+            "context": { "state": { "claimedDays": 3, "totalDays": 36500 } }
+        });
+        assert_eq!(
+            LobsterAiAdapter::format_claim_reward_summary(&with_streak),
+            "ERR_LOBSTERAI_CLAIM_WITH_STREAK|ERR_LOBSTERAI_CLAIM_SUCCESS|5ERR_LOBSTERAI_CLAIM_STREAK|3"
+        );
+
+        let base_only = serde_json::json!({ "result": { "creditsGranted": 5 } });
+        assert_eq!(
+            LobsterAiAdapter::format_claim_reward_summary(&base_only),
+            "ERR_LOBSTERAI_CLAIM_SUCCESS|5"
+        );
+
+        // 无奖励（creditsGranted 缺失/为 0）时不能把 ERR_CLAIM_COMPLETED 与天数码
+        // 首尾相接（会粘成一个未知码），改用带天数的完成码。
+        let no_reward_day = serde_json::json!({
+            "context": { "state": { "claimedDays": 3, "totalDays": 30 } }
+        });
+        assert_eq!(
+            LobsterAiAdapter::format_claim_reward_summary(&no_reward_day),
+            "ERR_LOBSTERAI_CLAIM_COMPLETED_WITH_DAY|3/30"
+        );
+        let no_reward_streak = serde_json::json!({
+            "context": { "state": { "claimedDays": 3, "totalDays": 36500 } }
+        });
+        assert_eq!(
+            LobsterAiAdapter::format_claim_reward_summary(&no_reward_streak),
+            "ERR_LOBSTERAI_CLAIM_COMPLETED_WITH_STREAK|3"
+        );
+        let no_reward_only = serde_json::json!({ "context": { "state": {} } });
+        assert_eq!(
+            LobsterAiAdapter::format_claim_reward_summary(&no_reward_only),
+            "ERR_CLAIM_COMPLETED"
+        );
+    }
 
     struct DummyHost {
         root: PathBuf,

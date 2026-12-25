@@ -3,7 +3,7 @@
     {
       "hasTotal": true,
       "key": "trae_credits",
-      "label": "可用额度",
+      "label": "ERR_QUOTA_BUCKET_AVAILABLE_CREDITS",
       "remaining": 880.0,
       "resetAt": "2026-01-01T00:00:00+00:00",
       "total": 1000.0,

@@ -1,6 +1,6 @@
 # Qwitch 核心契约与数据模型（精简参考）
 
-> **状态**：参考（以代码为准，最后核对 2026-12-12）
+> **状态**：参考（以代码为准，最后核对 2026-12-24）
 >
 > 本文只保留需要人读的语义与取舍：账号状态机、防风控与切号流转、以及这些设计为什么长成这样。数据结构、表结构、命令清单与插件协议一律以代码为准，索引见文末。
 
@@ -58,8 +58,7 @@
 
 ## 4. 不推翻的两条产品原则
 
-1. **模型显式直出，网关绝不私自换模型**：客户端选中的模型是首要语义。上游拒绝时只允许两种结果——换到「同样具备该模型」的账号，或按方案里显式配置的降级模型处理；静默降到别的模型视为缺陷。
-2. **禁止跨工具比较「剩余百分比」**：各家额度量纲不同（次数 / 积分 / 每日刷新 / 余额），跨工具比百分比等于比苹果和橘子。跨工具只走梯队与编排顺位，只有同工具多账号之间才按额度水位竞争。
+两条产品原则（模型显式直出、禁止跨工具比较剩余百分比）的唯一权威表述见 [POOL_GATEWAY_DESIGN.md](POOL_GATEWAY_DESIGN.md) §1.3，本文不再重复。
 
 ---
 
@@ -67,7 +66,7 @@
 
 | 想知道什么 | 看哪里 |
 | --- | --- |
-| 领域模型与枚举 | `src-tauri/src/domain/`（`mod.rs`、`pools.rs`、`api_providers.rs`、`agent_id.rs`） |
+| 领域模型与枚举 | `src-tauri/src/domain/`（`mod.rs`、`pools.rs`、`api_providers.rs`、`agent_id.rs`、`model_meta.rs`） |
 | 表结构、索引与迁移 | `src-tauri/src/storage/mod.rs`；schema 版本常量与升级前快照策略见同文件的 `SCHEMA_VERSION` / `guard_schema_version_and_snapshot` |
 | IPC 命令清单 | `src-tauri/src/lib.rs` 的 `generate_handler!`（与 `src-tauri/build.rs` 的 `APP_COMMANDS`、`src-tauri/capabilities/*.json` 对齐，`src-tauri/tests/command_acl.rs` 守护） |
 | 适配器契约与平台抽象 | `src-tauri/src/adapter/mod.rs`、`src-tauri/src/platform/` |

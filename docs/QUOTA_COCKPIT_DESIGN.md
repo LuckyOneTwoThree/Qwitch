@@ -1,7 +1,7 @@
 # Qwitch 额度常驻感知与网关驾驶舱：需求与技术设计
 
 > **文档状态**：现行（M1 与 M2 已实现，2026-12-21）
-> **基线代码版本**：`v0.13.0`（`SCHEMA_VERSION` 见 `src-tauri/src/storage/mod.rs`，`tauri v2`）
+> **基线代码版本**：`v0.14.0`（最后核对 2026-12-24；`SCHEMA_VERSION` 见 `src-tauri/src/storage/mod.rs`，`tauri v2`）
 > **关联文档**：`docs/POOL_GATEWAY_DESIGN.md`、`docs/ARCHITECTURE.md`、`docs/UI_SYSTEM.md`、`docs/I18N_GUIDE.md`
 
 ---
@@ -85,12 +85,12 @@
 
 ## 4. 后端共享底座设计（`gateway_cockpit`）
 
-M1 与 M2 共享 Rust 侧单一真相源模块，推荐落位：`src-tauri/src/gateway/cockpit.rs`（挂载在 `GatewayRuntime` 之上，对外由 `src-tauri/src/commands/cockpit.rs` 暴露 IPC）。
+M1 与 M2 共享 Rust 侧单一真相源模块，实现位于 `src-tauri/src/gateway/cockpit.rs`（挂载在 `GatewayRuntime` 之上，对外由 `src-tauri/src/commands/cockpit.rs` 暴露 IPC）。
 
 ### 4.1 核心数据模型补齐
-当前 `src-tauri/src/domain/pools.rs` 中的 `PoolMember` 仅含 `quota_percent`、`quota_text`、`quota_sort_value`、`cooldown_until_ms`，缺少计算瓶颈与周期去重所需的字段；`QuotaSnapshot` / `QuotaBucket`（`src-tauri/src/domain/mod.rs`）已具备 `fetched_at`、`reset_at`、`has_total`。
+`src-tauri/src/domain/pools.rs` 中的 `PoolMember` 额度相关字段为 `quota_percent`、`quota_text`、`quota_sort_value`、`cooldown_until_ms`（其余成员字段见该文件）；`QuotaSnapshot` / `QuotaBucket`（`src-tauri/src/domain/mod.rs`）已具备 `fetched_at`、`reset_at`、`has_total`。
 
-在 `cockpit` 投影计算时，直接联合读取 `AccountPool`、`AccountSummary.latest_quota` 与 `GatewayRuntime` 运行态，生成单一结构 `CockpitSnapshot`（通过 `cockpit://snapshot` 事件按 `200ms` 节流推送；**仅在胶囊窗口存在或主窗口可见时广播**，避免无消费者空转）：
+`cockpit` 投影计算直接联合读取 `AccountPool`、`AccountSummary.latest_quota` 与 `GatewayRuntime` 运行态，生成单一结构 `CockpitSnapshot`（通过 `cockpit://snapshot` 事件按 `200ms` 节流推送；**仅在胶囊窗口存在或主窗口可见时广播**，避免无消费者空转）：
 
 - `health_level`: `"ok" | "warn" | "critical" | "error" | "idle"`
 - `bottleneck`: `Option<BottleneckSummary>`
@@ -149,6 +149,7 @@ M1 与 M2 共享 Rust 侧单一真相源模块，推荐落位：`src-tauri/src/g
   - `quota_recovery_alert_enabled: bool`（默认 `true`，随低额度通知总开关联动）
   - `capsule_enabled: bool`（默认 `false`）
   - `capsule_exclude_from_capture: bool`（默认 `false`，录屏/会议共享自动防窥）
+  - `capsule_pinned: bool`（默认 `false`，抽屉固定置顶）
   - `capsule_position: Option<CapsuleWindowPos>`（`x: i32, y: i32, edge_docked: Option<String>, monitor_name: Option<String>`）
 - **去重状态持久化**：
   - 新增独立轻量表 `quota_alert_dedup(dedup_key TEXT PRIMARY KEY, kind TEXT NOT NULL, triggered_at TEXT NOT NULL)` 及索引，递增 `src-tauri/src/storage/mod.rs` 的 `SCHEMA_VERSION` 触发升级前自动快照与降级保护，并在启动及每日维护任务中按时间裁剪过期记录（默认保留 30 天）。
@@ -172,7 +173,7 @@ M1 与 M2 共享 Rust 侧单一真相源模块，推荐落位：`src-tauri/src/g
 ### 5.2 Tauri v2 跨平台实现硬点（基于当前 `Cargo.toml`）
 1. **双窗口按需创建，入口彻底隔离，默认关闭零内存开销**
    - **不要**将 `capsule` / `capsule-drawer` 写死在 `src-tauri/tauri.conf.json` 的 `app.windows` 中；改为在 Rust 侧通过 `WebviewWindowBuilder` 按需创建（URL 区分 `role=handle` 与 `role=drawer`），关闭时同时 `.destroy()` 释放 WebView 进程。
-   - **入口隔离**：在 `src/App.tsx` 最外层先判断 `?view=capsule`，绕过 `QwitchProvider` 与 `PoolPrototypeProvider`，只挂轻量 `I18nProvider` 并订阅 `cockpit://snapshot` / `cockpit://alert`，配合最小权限 `capabilities/capsule.json`（启停网关走只返回布尔值的 `capsule_toggle_gateway`）。
+   - **入口隔离**：在 `src/App.tsx` 最外层先判断 `?view=capsule`，绕过 `QwitchProvider` 与 `PoolPrototypeProvider`，通过 `setGlobalLocale` / `useI18n` 加载语言与主题设置，并订阅 `qwitch://settings-updated`、`qwitch://plugins-updated` 与胶囊自身事件（`cockpit://snapshot` / `cockpit://alert`），配合最小权限 `capabilities/capsule.json`（启停网关走只返回布尔值的 `capsule_toggle_gateway`）。
 2. **把手无焦点、抽屉非激活面板 + 零闪烁动效**
    - 把手窗始终保持 `set_focusable(false)` 不抢焦点；**macOS** 抽屉窗升级为非激活 `NSPanel`（避开 KVO 子类保护 `object_setClass`），点击不激活主桌面窗口，展开态由 CoreGraphics 全局事件计数器监听外部点击并带代次防重入；**Windows / Linux** 展开态切为可聚焦，接收 `WindowEvent::Focused(false)` 与 `Esc` 收起。
    - **macOS**：`build_drawer_window` 追加 `&nativeAnim=1`，由 `NSAnimationContext` + `NSWindow.animator()` 驱动窗口级双向滑入/淡出（展开与收起期间零 React 重渲染、零 WebKit 失焦降频）；关闭完成后同步复位 `frame` 与 `alphaValue`。
@@ -198,7 +199,7 @@ M1 与 M2 共享 Rust 侧单一真相源模块，推荐落位：`src-tauri/src/g
 
 ### 7.1 必须遵守的仓库红线
 - **IPC 多处 ACL 同步**：新增 `cockpit_*` 命令须同步登记在 `src-tauri/src/lib.rs`（`generate_handler!`）、`src-tauri/build.rs`（`APP_COMMANDS`）、`src-tauri/capabilities/default.json`、`src-tauri/capabilities/tray.json`（由 `src-tauri/tests/command_acl.rs` 强校验；M2 额外同步最小权限 `capabilities/capsule.json`），以及前端 `src/components/cockpit/cockpitApi.ts`（确保浏览器 DEV 预览可用）。
-- **Schema 与备份安全**：新增 `quota_alert_dedup` 表时递增 `src-tauri/src/storage/mod.rs` 的 `SCHEMA_VERSION`；在 `src-tauri/src/storage/backup.rs` 的 `sanitize_settings_for_export` 中清空本机瞬态 `capsule_position` 并重置 `capsule_enabled = false`（运行期 Override、熔断态、坐标等不进加密迁移包）。
+- **Schema 与备份安全**：新增 `quota_alert_dedup` 表时递增 `src-tauri/src/storage/mod.rs` 的 `SCHEMA_VERSION`；在 `src-tauri/src/storage/backup.rs` 的 `sanitize_settings_for_export` 中清空本机瞬态 `capsule_position` 并重置 `capsule_enabled = false`、`capsule_pinned = false`（运行期 Override、熔断态、坐标等不进加密迁移包）。
 - **i18n 与错误码**：新增前端文案按 `docs/I18N_GUIDE.md` 同步 `zh-CN` / `zh-TW` / `en` 三语；原生通知/托盘文案放 `src-tauri/src/i18n.rs`；新增错误码遵循 `ERR_*` 协议并运行 `npm run docs:i18n` 重新生成 `docs/ERROR_CODES.md`。
 - **质量门禁**：每个里程碑交付前必须通过 `npm run verify:all`（含 lint、三语审计、UI 性能审计、文档审计、单测、构建、`cargo fmt --check`、`clippy -D warnings` 与 `cargo test`）。
 
@@ -212,7 +213,7 @@ M1 与 M2 共享 Rust 侧单一真相源模块，推荐落位：`src-tauri/src/g
 5. 补齐 Rust 与前端单测（瓶颈计算、多桶/无总量兜底、同模型锁、Override 优先与回切清亲和、暂停返回 `403` 及在途流中止留痕、失败计数衰减、周期去重）。
 
 **M2：悬浮胶囊驾驶舱**
-1. 先行完成 macOS `NSPanel` 全屏覆盖（含 `acceptsFirstMouse`）与 Windows `WS_EX_NOACTIVATE` 拖拽/DPI 最小 PoC 验证。
+1. 先行完成 macOS `NSPanel` 全屏覆盖（含 `acceptsFirstMouse`）与 Windows 下 `Focused(false)` / `Esc` 收起的最小 PoC 验证（未采用 `WS_EX_NOACTIVATE`）。
 2. 实现按需窗口生命周期管理器（`WebviewWindowBuilder` 启停、折叠无激活/展开可激活切换、多屏回正、防抖坐标持久化、托盘菜单显隐开关）及最小权限 `capabilities/capsule.json`。
 3. 实现绕过主外壳的独立前端入口 `?view=capsule`（`CapsuleWindow.tsx`）：折叠胶囊态、贴边收起态、展开驾驶舱态（多计划切换、实时活动与一键熔断、瓶颈与同模型快捷切换/回切、迷你条与可领积分跳转）、会议共享一键隐藏。
 4. 完成三语补齐、Windows WebView2 性能审计（`npm run audit:ui`）及跨平台真机冒烟验证。

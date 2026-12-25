@@ -24,6 +24,6 @@
 
 - **主视觉规范（Mirror-Shift Q）**：采用「双瓣错位互锁」纯平几何图腾——冷瓷白浅色底座（`#FFFFFF → #EDF1F5`）、左上深炭黑 180° 主弧（`#1E242E → #0F1319`）与右下 45° 错位互锁的翡翠绿尖角半体（`#10B981 → #059669`），在单一极简轮廓中统一表达 **Q**、**Switch（错位切换）** 与 **双端网关互锁**。
 - **多端同源资产**：
-  - `docs/assets/qwitch-icon.svg` / `qwitch-icon.png`：macOS HIG 安全区版（`864×864 / 1024×1024`），用于 Dock、README 及全平台打包源；
+  - `docs/assets/qwitch-icon.svg` / `qwitch-icon.png`：macOS HIG 安全区版（矢量安全区 `864×864`，导出 `1024×1024`），用于 Dock、README 及全平台打包源；
   - `public/icons/qwitch.svg` 与 `src/components/ToolBrandIcon.tsx`（`QwitchLogo`）：满幅矢量版，用于浏览器 Favicon、侧栏与托盘顶部；
-  - `docs/assets/qwitch-tray-template.svg` / `src-tauri/icons/tray-template.png`：与主标同源的 `16×16–24×24` 单色自适应菜单栏模板图标。
+  - `docs/assets/qwitch-tray-template.svg` / `src-tauri/icons/tray-template.png`：与主标同源的单色自适应菜单栏模板图标（矢量 `24×24`、栅格 `32×32`，菜单栏按系统缩放显示）。

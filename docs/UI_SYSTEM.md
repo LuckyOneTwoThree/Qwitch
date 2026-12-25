@@ -97,7 +97,7 @@ Qwitch 的图腾是「双瓣错位互锁」——深炭黑主弧 + 翡翠绿 45�
 2. **单次交互总时长 ≤ 420ms**，且与 `--duration-*` 刻度对齐。
 3. **`prefers-reduced-motion` 下退化为瞬时切换**，但保留状态色变化。
 4. **CSS `transition` 只写明确属性**，禁止 `transition-all`。
-5. **入场动画结束要交还自然状态**。GSAP 的 `clearProps: "transform,opacity"` 是必要的：
+5. **入场动画结束要交还自然状态**。GSAP 的 `clearProps` 是必要的：`useStaggerEntrance` 清 `"transform,opacity"`，`useViewScene` 只清 `"opacity"`；
    它让 hover 位移（由 `.surface-interactive` 这类类提供）重新生效。
    反过来，CSS `animation` 若用 `fill-mode: both` 会把 `translateY(0)` 永久留在元素上——
    一个非 none 的 transform 会让整棵子树变成 `position: fixed` 元素的包含块，
@@ -169,7 +169,7 @@ Qwitch 的图腾是「双瓣错位互锁」——深炭黑主弧 + 翡翠绿 45�
 
 ```bash
 npm run audit:ui     # 扫描 src/ 报告上述四类反模式
-npm run verify       # lint + 性能审计 + 单元测试
+npm run verify       # 包含 audit:ui（以及 lint / i18n / 文档审计 / 错误码文档 / 单测 / 构建）
 ```
 
 `scripts/ui-perf-audit.mjs` 里有一张 **ALLOW 例外表**——每一项都写明了理由。

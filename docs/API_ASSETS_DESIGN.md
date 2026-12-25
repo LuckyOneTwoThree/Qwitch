@@ -1,6 +1,6 @@
 # Qwitch API 资产架构设计与迭代基线
 
-> **文档状态**：设计基线（一期：多厂商 API 资产 + 同厂商多 Key 池 + Agent 接入联动）  
+> **文档状态**：参考（一期已落地，最后核对 2026-12-24）  
 > **适用范围**：厂商预设清单以 `src/types/apiProvider.ts` 的 `API_PROVIDER_PRESETS` 为准，模型推荐目录以 `src-tauri/src/domain/model_meta.rs`（`resources/model_presets.json`）为准  
 > **关联文档**：[架构与基线设计](ARCHITECTURE.md) · [双端插件架构设计](PLUGIN_ARCHITECTURE_DESIGN.md) · [号池网关架构设计](POOL_GATEWAY_DESIGN.md)
 
@@ -24,7 +24,7 @@
 
 ### 2.1 厂商 ID 规范（`api_<slug>`）
 - 厂商 ID 统一采用 `api_<slug>`（例如 `api_deepseek`、`api_openrouter`、`api_zhipu_coding`、`api_custom`）。
-- 仅包含 `[a-z0-9_]`，总长度 ≤ 48，**不使用冒号**，完全满足 [PLUGIN_ARCHITECTURE_DESIGN.md](PLUGIN_ARCHITECTURE_DESIGN.md#L111) 的插件 ID 正则 `^[a-z0-9][a-z0-9_-]{0,62}$` 以及网关 `scoped_model_id`（`api_deepseek/deepseek-chat`）与 TOML/JSON 键名约定。
+- 仅包含 `[a-z0-9_]`，总长度 ≤ 48，**不使用冒号**，完全满足 [PLUGIN_ARCHITECTURE_DESIGN.md](PLUGIN_ARCHITECTURE_DESIGN.md#41-统一-pluginmanifest-schema) 的插件 ID 正则 `^[a-z0-9][a-z0-9_-]{0,63}$` 以及网关 `scoped_model_id`（`api_deepseek/deepseek-chat`）与 TOML/JSON 键名约定。
 
 ### 2.2 厂商实体（`api_providers` 表）
 一个厂商一行。字段分四组，具体列名、默认值与迁移以 `src-tauri/src/storage/mod.rs` 为准：

@@ -96,11 +96,11 @@ Desktop switching is transactional: stop client → encrypt & back up current se
 
 - **Routing plans (shared schemes)**: Pools are organized as **routing plans**—each plan bundles member tiers (primary / backup / fallback), model policies (enabled models, default and fallback models), and scheduling strategy (session affinity, cooldown, auto-refresh on 401, skip-active-account, and more). A plan can be shared by multiple Agents: each Agent binds to a plan, and rebinding or unbinding only affects that Agent—never the plan itself or other Agents.
 - **3-protocol translation**: OpenAI Chat, OpenAI Responses, and Anthropic Messages—with streaming, vision, and tool calls.
-- **11 built-in subscription tools**: All talk to upstreams via native Rust protocols with no third-party bridge (with strict compliance boundaries on Claude Pro/Max).
+- **Built-in subscription tools** (list defined by `ALL` in `src-tauri/src/providers/mod.rs`): All talk to upstreams via native Rust protocols with no third-party bridge (with strict compliance boundaries on Claude Pro/Max).
 - **Account pools**: Select accounts within the same tool by priority, remaining quota, or round-robin; session affinity keeps ongoing conversations on the same account to preserve upstream Prompt Cache.
 - **Failover**: 429 triggers cooldown & account switch; 401 runs single-flight credential refresh and persists back to the encrypted vault; 502/503 surfaces upstream error summaries; optional API Key fallback.
 - **Long-stream stability & enterprise TLS**: Streaming upstreams disable total request timeouts, use TCP keepalive plus 180s response-header/idle timeouts, and emit 15s downstream SSE keepalive frames (Anthropic `event: ping` / OpenAI `: keep-alive`). Underlying disconnect error chains are expanded and redacted automatically, and custom corporate CA certificates are supported via `SSL_CERT_FILE` / `CURL_CA_BUNDLE`.
-- **Anti-kick protection**: "Skip active desktop account" is on by default and activates only when the desktop client process is actually running (exempt for LobsterAI and Qoder CN).
+- **Anti-kick protection**: "Skip active desktop account" is on by default and activates only when the desktop client process is actually running; whether a tool is exempt is driven by the plugin manifest's `concurrent_with_desktop_client` (currently `true` for LobsterAI, Qoder CN, Doubao Work, CodeArts, Codex Subscription, GitHub Copilot, and Claude Subscription; see each `providers/*/manifest.rs`).
 - Text-encoded tool calls (DeepSeek DSML) are parsed back into structured `tool_calls`, and streaming `usage` is backfilled into routing logs and usage metrics.
 
 <p align="center">
@@ -176,7 +176,7 @@ Built-in connectivity probes—direct pass, injected 429, injected 401 refresh, 
 Export and import full-asset encrypted `.qwitch-backup` archives from **Settings → General** (or Step 1 of Onboarding / empty workspace):
 
 - **Strong encryption**: `.qwitch-backup` v1 uses **PBKDF2-HMAC-SHA256 (600,000 iterations) + AES-256-GCM (Header JSON as AAD) + Deflate compression**, with Deflate bomb limits (64 MiB standard / 1 GiB large snapshot).
-- **12 data classes**: Subscription accounts, API providers, account pools & members, model policies, discovered model catalogs, Agent bindings, sanitized settings, built-in plugin states/orders, latest quota snapshots, and 90-day daily gateway usage aggregates.
+- **Full asset coverage (see `BackupPayload` in `src-tauri/src/storage/backup.rs`)**: Subscription accounts, API providers, account pools & members, model policies, discovered model catalogs, Agent bindings, sanitized settings, built-in plugin states/orders, latest quota snapshots, external plugin hints, 90-day daily gateway usage aggregates, and API model reference pricing.
 - **Two modes**:
   - **Migration**: Strips OS/machine-bound session blobs while keeping portable tokens, flagging accounts that require sign-in or local rebind (`needs_reauth` / `cold_switch_needs_rebind`).
   - **Disaster Recovery**: Preserves full same-machine state (optionally including large desktop snapshots).
@@ -236,7 +236,7 @@ Batch operations run strictly serially with randomized jitter: 401 marks expired
 
 ### Subscription Accounts & API Assets
 
-Upstreams come in two flavors: **11 built-in subscription tools** (4 international + 7 China-edition), plus standalone **API Assets**—**43 provider presets** (international direct / aggregators / custom local endpoints / coding plans / China direct), supporting any OpenAI / Anthropic / Responses-compatible endpoint and multi-key pools per provider. The API Assets view uses a master-detail layout with search, categories, batch key import, and per-key connectivity probing.
+Upstreams come in two flavors: **built-in subscription tools** (list defined by `ALL` in `src-tauri/src/providers/mod.rs`), plus standalone **API Assets**—**built-in provider presets** (list defined by `API_PROVIDER_PRESETS` in `src/types/apiProvider.ts`; international direct / aggregators / custom local endpoints / coding plans / China direct), supporting any OpenAI / Anthropic / Responses-compatible endpoint and multi-key pools per provider. The API Assets view uses a master-detail layout with search, categories, batch key import, and per-key connectivity probing.
 
 | Tool | Quotas & Check-in | Import Methods | Account Switch | Account Pool |
 | --- | --- | --- | --- | --- |
@@ -251,11 +251,11 @@ Upstreams come in two flavors: **11 built-in subscription tools** (4 internation
 | **LobsterAI (有道龙虾)** | Point balance; daily check-in | Embedded OAuth / Local read / Token | Supported | Supported |
 | **Doubao Work (豆包工作)** | Multi-bucket quotas & packs; daily check-in (manual guided client check-in) | Embedded web login (Cookie) / Local read / Cookie or cURL | Supported (requires local profile snapshot) | Supported |
 | **CodeArts (码道)** | Point balance; one-click daily check-in | Local read / Standalone OAuth / Token | Supported (macOS only, requires local session snapshot) | Supported (local read-only / standalone OAuth) |
-| **API Assets (Multi-provider)** | Connectivity & latency probe (no fake progress bars) | 43 presets (incl. OpenAI, Anthropic, Gemini, Z.ai, MiniMax Global, Moonshot Global, DeepInfra, SambaNova, Hugging Face, OpenRouter, Ollama, plus China direct & coding plans) + batch multi-key import | — | Supported (first-class, priority/round-robin) |
+| **API Assets (Multi-provider)** | Connectivity & latency probe (no fake progress bars) | Built-in presets (list defined by `API_PROVIDER_PRESETS` in `src/types/apiProvider.ts`; incl. OpenAI, Anthropic, Gemini, Z.ai, MiniMax Global, Moonshot Global, DeepInfra, SambaNova, Hugging Face, OpenRouter, Ollama, plus China direct & coding plans) + batch multi-key import | — | Supported (first-class, priority/round-robin) |
 
 Notes:
 
-- All 11 built-in subscription tools talk to upstreams via **native Rust protocols**; both tools and Agent integrations run through unified plugin manifests toggleable in the Plugin Center.
+- All built-in subscription tools (list defined by `ALL` in `src-tauri/src/providers/mod.rs`) talk to upstreams via **native Rust protocols**; both tools and Agent integrations run through unified plugin manifests toggleable in the Plugin Center.
 - **Claude Pro / Max (Compliance Mode)**: To respect Anthropic Consumer Terms of Service and prevent account bans, `claude_sub` is intentionally restricted to 5h/7d quota monitoring and safe local Claude Code account switching—cross-tool OAuth proxying is disabled by default.
 - **Doubao Work**: Native HTTP/SSE upstream with streaming/non-streaming support and temporary conversation cleanup. Desktop switching requires associating the local profile first (saving a full profile snapshot); writing cookies alone is not enough.
 - **CodeArts**: Huawei Cloud signed upstream supporting `USER_LOGIN` daily check-in. Local read-only credentials participate in pool scheduling without consuming single-use `refreshToken`s; macOS supports two-way switching and captures rotated tokens automatically.
@@ -401,12 +401,12 @@ npm run lint         # ESLint (--max-warnings=0)
 npm test             # Frontend unit, i18n & component tests
 npm run audit:i18n   # Trilingual dictionary & error-code consistency audit
 npm run audit:ui     # UI system & design token audit
-npm run verify       # Run build + lint + test + audit:ui + audit:i18n
+npm run verify       # Run lint + audit:i18n + audit:ui + audit:docs + docs:i18n:check + test + build
 cd src-tauri && cargo test   # Backend unit & ACL integration tests
 cargo fmt --check && cargo clippy --all-targets -- -D warnings
 ```
 
-CI runs `npm audit`, ESLint, `audit:i18n` / `audit:ui`, frontend build & tests, Rust `fmt` / `clippy` / full test suite, and Tauri `--no-bundle` smoke builds on both macOS and Windows; Linux additionally runs `shellcheck` and `cargo audit`.
+CI has three jobs: on Linux, the frontend gates (`npm audit`, ESLint, `audit:i18n` / `audit:ui`, `audit:docs`, `docs:i18n:check`, frontend tests and build); on macOS and Windows, `bash -n`, Rust `fmt` / `clippy` / full test suite, and Tauri `--no-bundle` smoke builds; and a Linux `audit` job running `shellcheck` and `cargo audit`.
 
 Releases are triggered by `v*` tags: CI validates version alignment across all manifests and `CHANGELOG.md`, then builds macOS (Apple Silicon / Intel) and Windows x64 installers with `SHA256SUMS`.
 
@@ -417,8 +417,8 @@ Releases are triggered by `v*` tags: CI validates version alignment across all m
 | --- | --- |
 | Desktop shell | Tauri v2 (`tray-icon`, macOS private API, `single-instance`) |
 | Frontend | React 18, TypeScript strict, Tailwind CSS 4, Vite 6, Vitest |
-| Backend | Rust 1.88+, tokio, rusqlite, reqwest (rustls), keyring, aes-gcm, pbkdf2, flate2 |
-| Quality gates | cargo fmt / clippy `-D warnings` / test, cargo audit, tsc, ESLint, Vitest, wiremock, npm audit, `audit:i18n` / `audit:ui` |
+| Backend | Rust 1.88+, tokio, rusqlite, reqwest (rustls), keyring, aes-gcm, ring, flate2 |
+| Quality gates | cargo fmt / clippy `-D warnings` / test, cargo audit, tsc, ESLint, Vitest, wiremock, npm audit, `audit:i18n` / `audit:ui` / `audit:docs`, `docs:i18n:check` |
 
 ```
 Qwitch/
@@ -432,25 +432,25 @@ Qwitch/
 │  └─ data/                  # Browser dev mock
 ├─ src-tauri/                # Rust backend
 │  └─ src/
-│     ├─ commands/           # Tauri IPC commands (accounts / api_providers / plugins / pools / backup / usage / oauth / settings ...)
-│     ├─ providers/          # 11 built-in subscription providers (manifest / adapter / egress / discoverer / paths)
+│     ├─ commands/           # Tauri IPC commands (accounts / api_providers / plugins / pools / backup / usage / oauth / settings / cockpit / logs / profile / switch ...)
+│     ├─ providers/          # Built-in subscription providers (list defined by providers/mod.rs::ALL; manifest / adapter / egress / discoverer / paths)
 │     ├─ gateway/            # Local multi-protocol gateway (ir.rs 3-protocol IR / scheduler.rs / textcalls.rs / keepalive)
 │     ├─ plugins/            # Plugin architecture V2: manifest / registry / compat engine / installer / subprocess & daemon host
 │     ├─ agent_wiring/       # Facade for built-in Agent wiring (implemented in plugins/ingress): discovery, transactional writes, backup/restore & drift checks
 │     ├─ adapter/            # Shared adapter traits + external JSON-RPC protocol
-│     ├─ scheduler/          # Serial anti-rate-limit scheduler & credential keepalive
+│     ├─ scheduler/          # Serial anti-rate-limit scheduler (AntiRiskScheduler)
 │     ├─ platform/           # Keychain / process / paths / autostart / custom CA
 │     ├─ storage/            # SQLite / crypto / pools / model discovery / backup / usage / plugin state / migrations
-│     ├─ domain/             # Domain models, 43 API provider presets & settings
+│     ├─ domain/             # Domain models & settings (API provider presets live in src/types/apiProvider.ts)
 │     ├─ update.rs           # GitHub Releases update checker & verifier
 │     └─ i18n.rs             # Trilingual native tray menu, OS dialogs & structured error codes
 ├─ qwitch-plugins/           # Official declarative / external plugins (ingress/zed, ingress/qoder, egress/codex-sub)
 ├─ scripts/                  # Troubleshooting, migration, i18n/UI/docs audit & generation scripts
 ├─ docs/                     # Design docs, ERROR_CODES.md, I18N_GUIDE.md, UI_SYSTEM.md, assets/, and archive/
-└─ .github/workflows/        # Dual-platform CI gates + Release pipeline
+└─ .github/workflows/        # Three-job CI gates (Linux frontend / macOS+Windows Rust & build / Linux audit) + Release pipeline
 ```
 
-Every backend IPC command is declared in `lib.rs` (`generate_handler!`) and explicitly allowlisted in `build.rs` and `capabilities/*.json`; `main` and `tray` permissions are kept 1:1 aligned and guarded by `tests/command_acl.rs`.
+Every backend IPC command is declared in `lib.rs` (`generate_handler!`) and explicitly allowlisted in `build.rs` and `capabilities/*.json`; `main` and `tray` permissions are kept 1:1 aligned, with a minimal-privilege `capsule.json` (only the commands the capsule window needs, excluding high-risk commands), and guarded by `tests/command_acl.rs`.
 
 </details>
 
@@ -463,6 +463,7 @@ Every backend IPC command is declared in `lib.rs` (`generate_handler!`) and expl
 | [Error Codes](docs/ERROR_CODES.md) | Trilingual reference for every backend `ERR_*` code (generated by `npm run docs:i18n`) |
 | [i18n Guide](docs/I18N_GUIDE.md) | Trilingual dictionary layout, pluralization/interpolation rules, and CI gates |
 | [UI Design System](docs/UI_SYSTEM.md) | Color tokens, typography, spacing, and component rules |
+| [Brand Identity](docs/BRAND_IDENTITY.md) | Brand colors, icon shapes, and export rules |
 | [Plugin Architecture](docs/PLUGIN_ARCHITECTURE_DESIGN.md) | Dual-end plugin model, manifest contract, trust & install flow, compatibility engine |
 | [API Assets Design](docs/API_ASSETS_DESIGN.md) | Multi-provider API assets, preset catalog, and multi-key pooling |
 | [Architecture & Baseline](docs/ARCHITECTURE.md) | Scope, module boundaries, rate-limit policy, non-goals, and evolution |

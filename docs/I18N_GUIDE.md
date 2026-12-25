@@ -24,7 +24,7 @@ Qwitch 支持 `zh-CN`、`zh-TW`、`en` 三种语言。所有用户可见文案�
 ```bash
 npm run audit:i18n   # Rust ERR_* 覆盖 + 三语词典质量 + JSX 硬编码中文 + `*_META` 表内嵌中文 + Rust 硬编码中文
 npm run docs:i18n    # 生成 docs/ERROR_CODES.md
-npm run verify       # lint + i18n + UI 审计 + 单测 + 构建
+npm run verify       # lint + audit:i18n + audit:ui + audit:docs + docs:i18n:check + 单测 + 构建
 ```
 
 ## 2. 新增文案

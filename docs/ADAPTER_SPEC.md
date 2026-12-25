@@ -1,8 +1,8 @@
 # Qwitch 内置适配器存储路径与接口参考规范
 
-> 本文档归档首批接入工具（**Trae / Trae CN**、**WorkBuddy / WorkBuddy AI**、**Qoder / Qoder CN**）在 macOS 与 Windows 上的本地会话存储路径、凭据加密格式、服务端接口及冷切换要点。
+> 本文档覆盖内置适配器（**Trae / Trae CN**、**WorkBuddy / WorkBuddy AI**、**Qoder / Qoder CN** 等，完整清单以 `providers/mod.rs::ALL` 为准）在 macOS 与 Windows 上的本地会话存储路径、凭据加密格式、服务端接口及冷切换要点。
 >
-> **实现状态（2026-12-12 对齐 `providers/mod.rs`）**：内置厂商清单与顺序一律以 `src-tauri/src/providers/mod.rs` 的 `ALL` 为准（含 `trae_cn`、`workbuddy`、`qoder_cn`、`minimax_code_cn`、`lobsterai`、`doubaowork`、`codearts` 等国内出口，以及 `codex_sub`、`github_copilot`、`claude_sub` 等海外订阅出口）。每个厂商对应一个自包含目录 `src-tauri/src/providers/<tool_id>/`（`adapter.rs` 采集与切号、`discoverer.rs` 模型发现、`egress.rs` 出口能力、`manifest.rs` 插件清单、`paths.rs` 本机路径）。`providers/mod.rs::ALL` 是注册顺序的唯一真相，同时决定展示顺序与插件 manifest 汇总顺序。Trae/Qoder 国际版条目为格式参考归档，尚未注册实现；`trae` / `qoder` 等历史 ID 被保留为别名，禁止外部插件冒名。
+> **实现状态（2026-12-24 对齐 `providers/mod.rs`）**：内置厂商清单与顺序一律以 `src-tauri/src/providers/mod.rs` 的 `ALL` 为准（含 `trae_cn`、`workbuddy`、`qoder_cn`、`minimax_code_cn`、`lobsterai`、`doubaowork`、`codearts` 等国内出口，以及 `codex_sub`、`github_copilot`、`claude_sub` 等海外订阅出口）。每个厂商对应一个自包含目录 `src-tauri/src/providers/<tool_id>/`（`adapter.rs` 采集与切号、`discoverer.rs` 模型发现、`egress.rs` 出口能力、`manifest.rs` 插件清单、`paths.rs` 本机路径）。`providers/mod.rs::ALL` 是注册顺序的唯一真相，同时决定展示顺序与插件 manifest 汇总顺序。Trae/Qoder 国际版条目为格式参考归档，尚未注册实现；`trae` / `qoder` 等历史 ID 被保留为别名，禁止外部插件冒名。
 
 ---
 
@@ -118,7 +118,7 @@
 * 不再按试用天数或设备标记做任何预判/阻断；
 * `claim_daily` 命中 `710010702` 时只如实回报「服务端未接受本次签到」，
   不写当日拒绝标记，不把账号锁一整天；
-* 前端提供「手动两级领取」：先纯 HTTP，失败再引导打开客户端签到。
+* 前端一律手动引导打开客户端签到并轮询回刷；`claim_daily` 的纯 HTTP 实现保留，但当前 UI 不发起写请求。
 
 ### 错误码语义
 
@@ -157,12 +157,12 @@
 
 `landing/checkin` 对「网页登录导入的第二个账号」曾恒定返回 `710010702`
 （同一 Cookie 在桌面端在登账号上则正常），说明写接口对会话来源敏感。
-但这不是「必须冷切」的证明：Qwitch 现在的做法是先用该账号自己的凭据快照
-走纯 HTTP（`claim_daily` 在账号非桌面在登时使用快照 Cookie），服务端不接受
-再由前端引导「打开客户端手动签到」。
+当前 UI 对豆包一律手动：卡片 / 详情抽屉点击签到后引导打开客户端（必要时切过去）
+手动完成并轮询回刷，后台不发任何写请求；`claim_daily` 的纯 HTTP 实现仍保留在
+适配器中，但当前 UI 不调用。
 
-* 账号是本机桌面在登时，优先用客户端 Cookies 库的实时会话；
-* 否则用凭据快照里的 Cookie，绝不把桌面端别的账号的会话混用；
+* 账号是本机桌面在登时，客户端 Cookies 库的实时会话仍用于查额等只读操作；
+* 否则使用凭据快照里的 Cookie，绝不把桌面端别的账号的会话混用；
 * 不再因为「非桌面在登」直接禁用领取按钮。
 
 ### 切号：只接受整份 profile 快照（不做 Cookie 直写）
@@ -340,6 +340,6 @@ Cookies、分区属性、sdk_storage）。要新增账号，必须在该账号�
 外部插件（子进程 NDJSON JSON-RPC）的协议细节、manifest 字段与兼容判定**不在本文重复**，唯一权威源是 [插件化与入口/出口自动适配架构设计](PLUGIN_ARCHITECTURE_DESIGN.md)。
 
 - manifest 的 schema 版本以 `src-tauri/src/plugins/mod.rs` 的 `MANIFEST_SCHEMA_VERSION` 为准；
-- RPC 方法集、帧格式与超时以 `src-tauri/src/plugins/subprocess.rs` 为准（账号域方法由 `src-tauri/src/adapter/external.rs` 调用）；
+- v2 子进程插件的 RPC 方法集、帧格式与超时以 `src-tauri/src/plugins/subprocess.rs` 为准（账号域方法为 `account.*`）；旧 v1 外部适配器桥 `src-tauri/src/adapter/external.rs` 仍沿用 `import_local` / `parse_manual_token` / `inspect_quota` / `claim_daily` / `apply_session` / `refresh_credential` 等方法；
 - 内置厂商的 `EgressProfile` 实例见 `src-tauri/src/providers/<tool_id>/manifest.rs`。
 

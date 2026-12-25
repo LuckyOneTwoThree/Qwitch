@@ -53,7 +53,7 @@ npm run tauri dev
 
 提交代码前请务必留意以下三条约束（CI 会强制拦截违规改动）：
 
-1. **增删 Tauri Command 需同步四处**：`src-tauri/src/lib.rs` 注册、`src-tauri/build.rs` 白名单、`src-tauri/capabilities/default.json` 与 `src-tauri/capabilities/tray.json` 授权（由 `src-tauri/tests/command_acl.rs` 校验；不要手改构建生成的权限目录）。
+1. **增删 Tauri Command 需同步四处**：`src-tauri/src/lib.rs` 注册、`src-tauri/build.rs` 白名单、`src-tauri/capabilities/default.json` 与 `src-tauri/capabilities/tray.json` 授权（另有最小权限 `src-tauri/capabilities/capsule.json`；由 `src-tauri/tests/command_acl.rs` 校验；不要手改构建生成的权限目录）。
 2. **改动插件、SSE 转换或 Agent 挂载后需跑 Golden 回归**：执行 `cd src-tauri && cargo test`。如属有意变更，请按 `AGENTS.md` 说明更新基线并人工核对 diff。
 3. **文案、视觉与文档规范**：
    - 可见文案必须走 `t()` 并同步补齐 `zh-CN`、`zh-TW`、`en` 三语词典（不要在 TSX 或 `*_META` 中硬编码中文）。
@@ -83,7 +83,7 @@ npm run verify:rust
 npm run verify:audit
 ```
 
-> CI 会在 Linux 上执行前端门禁，并在 macOS 与 Windows 上执行 Rust 门禁与 Tauri 无打包构建冒烟。
+> CI 会在 Linux 上执行前端门禁与 `audit` job（shellcheck + cargo audit），并在 macOS 与 Windows 上执行 Rust 门禁与 Tauri 无打包构建冒烟。
 
 ## 6. 分支、提交与 PR 规范
 

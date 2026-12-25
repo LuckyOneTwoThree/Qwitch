@@ -33,6 +33,7 @@ import { formatRelativeSyncTime, isSnapshotStale } from "../domain/time";
 import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { formatDateTime, formatNumber, useI18n } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
+import { localizedQuotaUnit } from "../domain/quotaText";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { DoubaoManualClaimModal } from "./DoubaoManualClaimModal";
 import { OverflowMenu } from "./ui/OverflowMenu";
@@ -657,7 +658,8 @@ export const AccountCard = React.memo(function AccountCard({
                           <span className="shrink-0 whitespace-nowrap font-medium tabular-nums text-zinc-900 dark:text-zinc-100">
                             {isQoderClaimBucket ? (
                               <>
-                                {formatQuotaNumber(primaryBucket.remaining)} {primaryBucket.unit}
+                                {formatQuotaNumber(primaryBucket.remaining)}{" "}
+                                {localizedQuotaUnit(primaryBucket.unit, t)}
                               </>
                             ) : isPercentBucket ? (
                               // 百分比桶的 total 恒为 100，再把「剩余 / 总量」原样打出来
@@ -672,12 +674,13 @@ export const AccountCard = React.memo(function AccountCard({
                               // 只有剩余值：不拼「/ 总量」，也不给百分比，避免假读数
                               <>
                                 {formatQuotaNumber(primaryBucket.remaining)}{" "}
-                                {primaryBucket.unit}
+                                {localizedQuotaUnit(primaryBucket.unit, t)}
                               </>
                             ) : (
                               <>
                                 {formatQuotaNumber(primaryBucket.remaining)} /{" "}
-                                {formatQuotaNumber(primaryBucket.total)} {primaryBucket.unit}
+                                {formatQuotaNumber(primaryBucket.total)}{" "}
+                                {localizedQuotaUnit(primaryBucket.unit, t)}
                                 <span className={`ml-1 font-semibold ${pctTextClass}`}>
                                   · {pct}%
                                 </span>
@@ -725,7 +728,8 @@ export const AccountCard = React.memo(function AccountCard({
                       {localizeBackendError(bucket.label)}
                     </span>
                     <span className="shrink-0 whitespace-nowrap font-medium tabular-nums text-zinc-800 dark:text-zinc-200">
-                      {formatQuotaNumber(bucket.remaining)} {bucket.unit}
+                      {formatQuotaNumber(bucket.remaining)}{" "}
+                      {localizedQuotaUnit(bucket.unit, t)}
                     </span>
                   </div>
                 ))}

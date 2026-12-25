@@ -204,7 +204,7 @@ export function ApiAssetsView({
         [acc.id]: {
           ok: res.ok,
           latencyMs: res.latencyMs,
-          error: res.error,
+          error: res.error ? localizeBackendError(res.error) : res.error,
           credentialRejected: res.credentialRejected,
         },
       }));
@@ -221,7 +221,7 @@ export function ApiAssetsView({
         showToast(
           t("api.toastTestAnomaly", {
             name: acc.label,
-            error: res.error || t("api.toastConnectionFailed"),
+            error: localizeBackendError(res.error ?? "") || t("api.toastConnectionFailed"),
           }),
           "warning"
         );
@@ -268,7 +268,7 @@ export function ApiAssetsView({
           showToast(
             t("api.toastTestAnomaly", {
               name: provider.name,
-              error: res.error || t("api.toastConnectionFailed"),
+              error: localizeBackendError(res.error ?? "") || t("api.toastConnectionFailed"),
             }),
             "warning"
           );
@@ -298,7 +298,7 @@ export function ApiAssetsView({
             [acc.id]: {
               ok: res.ok,
               latencyMs: res.latencyMs,
-              error: res.error,
+              error: res.error ? localizeBackendError(res.error) : res.error,
               credentialRejected: res.credentialRejected,
             },
           }));

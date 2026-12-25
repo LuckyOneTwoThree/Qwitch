@@ -52,6 +52,7 @@ import { useSlidingIndicator } from "../components/ui/useSlidingIndicator";
 import { useClientStatusPolling } from "./dashboard/useClientStatusPolling";
 import { formatNumber, useI18n } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
+import { localizedQuotaUnit } from "../domain/quotaText";
 import { accountDisplayLabel } from "../domain/accountLabel";
 import type { ToolId } from "../types/qwitch";
 import type { AgentBinding, TrayNavigateTarget } from "../types/pool";
@@ -1220,14 +1221,15 @@ export function TrayPopover({
                                     {isQoderClaimBucket || firstBucket.hasTotal === false ? (
                                       <>
                                         {formatCompactQuota(firstBucket.remaining)}{" "}
-                                        {firstBucket.unit}
+                                        {localizedQuotaUnit(firstBucket.unit, t)}
                                       </>
                                     ) : firstBucket.unit === "%" ? (
                                       <>{formatCompactQuota(firstBucket.remaining)}%</>
                                     ) : (
                                       <>
                                         {formatCompactQuota(firstBucket.remaining)} /{" "}
-                                        {formatCompactQuota(firstBucket.total)} {firstBucket.unit}
+                                        {formatCompactQuota(firstBucket.total)}{" "}
+                                        {localizedQuotaUnit(firstBucket.unit, t)}
                                       </>
                                     )}
                                   </span>

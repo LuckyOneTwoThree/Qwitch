@@ -576,7 +576,7 @@ export function RoutingTraceView({
       ).toLowerCase();
       return (
         localizeBackendError(t.poolName).toLowerCase().includes(q) ||
-        t.finalAccountLabel.toLowerCase().includes(q) ||
+        localizeRoutingText(t.finalAccountLabel).toLowerCase().includes(q) ||
         t.finalModel.toLowerCase().includes(q) ||
         t.requestedModel.toLowerCase().includes(q) ||
         toolName.includes(q)

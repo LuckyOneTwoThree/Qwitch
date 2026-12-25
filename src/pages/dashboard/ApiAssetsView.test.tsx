@@ -1,19 +1,23 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiProviderRecord } from "../../types/apiProvider";
+import type { AccountSummary } from "../../types/qwitch";
 
 const mockCtx = vi.hoisted(() => ({
   apiProviders: [] as ApiProviderRecord[],
+  accounts: [] as AccountSummary[],
+  testApiProvider: vi.fn(),
+  showToast: vi.fn(),
 }));
 
 vi.mock("../../context/QwitchContext", () => ({
   useQwitch: () => ({
     apiProviders: mockCtx.apiProviders,
-    accounts: [],
+    accounts: mockCtx.accounts,
     toggleApiProvider: vi.fn(),
     deleteApiProvider: vi.fn(),
-    testApiProvider: vi.fn(),
+    testApiProvider: mockCtx.testApiProvider,
     addApiProviderKey: vi.fn(),
     updateApiProviderKey: vi.fn(),
     saveApiProviderModels: vi.fn(),
@@ -21,8 +25,8 @@ vi.mock("../../context/QwitchContext", () => ({
     deleteAccount: vi.fn(),
     saveApiProvider: vi.fn(),
   }),
-  useFeedback: () => ({ showToast: vi.fn() }),
-  useToastActions: () => ({ showToast: vi.fn() }),
+  useFeedback: () => ({ showToast: mockCtx.showToast }),
+  useToastActions: () => ({ showToast: mockCtx.showToast }),
 }));
 
 import { ApiAssetsView } from "./ApiAssetsView";
@@ -44,6 +48,9 @@ function renderView(over: {
 
 beforeEach(() => {
   mockCtx.apiProviders = [];
+  mockCtx.accounts = [];
+  mockCtx.testApiProvider.mockReset();
+  mockCtx.showToast.mockReset();
   Element.prototype.scrollIntoView = vi.fn();
 });
 
@@ -156,5 +163,82 @@ describe("ApiAssetsView 主从双栏目录", () => {
     const searchInput = screen.getByLabelText("搜索 API 厂商");
     fireEvent.change(searchInput, { target: { value: "DeepSeek" } });
     expect(screen.getByRole("heading", { name: "DeepSeek" })).toBeTruthy();
+  });
+});
+
+describe("ApiAssetsView 测试结果本地化", () => {
+  const now = new Date().toISOString();
+  const provider: ApiProviderRecord = {
+    id: "api_deepseek",
+    name: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    extraHeaders: {},
+    manualModels: [{ id: "deepseek-chat" }],
+    allowLanHttp: false,
+    accentColor: "#4d6bfe",
+    enabled: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  it("无 Key 探测失败 toast 本地化后端 ERR 码", async () => {
+    mockCtx.apiProviders = [provider];
+    mockCtx.testApiProvider.mockResolvedValue({
+      ok: false,
+      latencyMs: 0,
+      discoveredModels: [],
+      modelCount: 0,
+      error: "ERR_API_PROVIDER_KEY_REQUIRED_FOR_NEW_URL",
+    });
+    render(
+      <ApiAssetsView
+        selectedProviderId={provider.id}
+        onSelectProvider={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "测速与探测" }));
+
+    await waitFor(() => expect(mockCtx.showToast).toHaveBeenCalled());
+    const [message] = mockCtx.showToast.mock.calls[0];
+    expect(message).toContain("已修改 Base URL 且未填写 Key");
+    expect(message).not.toContain("ERR_");
+  });
+
+  it("单 Key 测试失败的行内 title 本地化后端 ERR 码", async () => {
+    mockCtx.apiProviders = [provider];
+    mockCtx.accounts = [
+      {
+        id: "acc-key-1",
+        toolId: provider.id,
+        label: "Key 1",
+        uidMasked: "k1",
+        status: "active",
+        isActiveOnClient: false,
+        updatedAt: now,
+      },
+    ];
+    mockCtx.testApiProvider.mockResolvedValue({
+      ok: false,
+      latencyMs: 0,
+      discoveredModels: [],
+      modelCount: 0,
+      error: "ERR_API_PROVIDER_KEY_REQUIRED_FOR_NEW_URL",
+    });
+    render(
+      <ApiAssetsView
+        selectedProviderId={provider.id}
+        onSelectProvider={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "测通" }));
+
+    await waitFor(() => {
+      expect(screen.getByTitle(/已修改 Base URL 且未填写 Key/)).toBeTruthy();
+    });
+    expect(document.body.textContent).not.toContain("ERR_");
   });
 });

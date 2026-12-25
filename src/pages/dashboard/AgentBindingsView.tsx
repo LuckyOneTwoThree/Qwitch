@@ -642,7 +642,12 @@ Custom Model ID: ${effectiveCustomWire}`;
             </button>
           </Tooltip>
           <OverflowMenu
-            label={t("agents.ui.moreActionsAria")}
+            label={t("agents.ui.moreActionsAria", {
+              name:
+                workspaceMode === "agents"
+                  ? t("agents.workspace.agentsTab")
+                  : t("agents.workspace.plansTab"),
+            })}
             items={[
               {
                 label: t("agents.ui.clearAllAgents"),
@@ -1182,7 +1187,9 @@ Custom Model ID: ${effectiveCustomWire}`;
                 <div
                   className="grid grid-cols-1 gap-2.5 @lg:grid-cols-2 @4xl:grid-cols-3"
                   role="radiogroup"
-                  aria-label={t("agents.plan.selectAria")}
+                  aria-label={t("agents.plan.selectAria", {
+                    agent: getAgentDisplayName(activeBinding.agentId, activeBinding.name),
+                  })}
                 >
                   {pools.map((plan) => {
                     const isSelected = activeAgentPool?.id === plan.id;
@@ -1245,7 +1252,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                           <p className="mt-1 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
                             {otherBoundAgents.length > 0
                               ? t("agents.plan.sharedWith", {
-                                  agents: otherBoundAgents
+                                  names: otherBoundAgents
                                     .map((b) => getAgentDisplayName(b.agentId, b.name))
                                     .join("、"),
                                 })

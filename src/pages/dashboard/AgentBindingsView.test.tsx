@@ -205,6 +205,17 @@ describe("AgentBindingsView (Dual-Workspace: Agent 接入 | 调度方案)", () =
     expect(document.body.textContent).not.toContain("ERR_");
   });
 
+  it("渲染方案共享提示与 aria-label 时替换全部占位符", () => {
+    renderView();
+    fireEvent.click(screen.getByTestId("agent-rail-item-opencode"));
+
+    expect(screen.getAllByText(/共用 · 修改模型或调度将同步生效/).length).toBeGreaterThan(0);
+    expect(screen.getByRole("radiogroup", { name: "为 OpenCode 选择调度方案" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Agent 接入 更多操作" })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/\{(names|name|agent)\}/);
+    expect(screen.queryByLabelText(/\{(names|name|agent)\}/)).toBeNull();
+  });
+
   it("本地化方案描述中的后端 ERR 码", async () => {
     render(
       <PoolPrototypeProvider>

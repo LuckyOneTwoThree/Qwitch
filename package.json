@@ -13,7 +13,7 @@
     "audit:ui": "node scripts/ui-perf-audit.mjs",
     "audit:docs": "node scripts/docs-link-audit.mjs && node scripts/docs-number-audit.mjs",
     "audit:fixtures": "node scripts/protocol-fixture-audit.mjs",
-    "audit:i18n": "node scripts/i18n-error-code-guard.mjs && node scripts/i18n-dictionary-audit.mjs && node scripts/i18n-hardcoded-audit.mjs && node scripts/rust-i18n-audit.mjs",
+    "audit:i18n": "node scripts/i18n-error-code-guard.mjs && node scripts/i18n-dictionary-audit.mjs && node scripts/i18n-placeholder-audit.mjs && node scripts/i18n-hardcoded-audit.mjs && node scripts/rust-i18n-audit.mjs",
     "docs:i18n": "node scripts/i18n-error-docs.mjs",
     "verify": "npm run lint && npm run audit:i18n && npm run audit:ui && npm run audit:docs && npm run audit:fixtures && npm run docs:i18n:check && npm run test && npm run build",
     "verify:rust": "cd src-tauri && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --all-targets",

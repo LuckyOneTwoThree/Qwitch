@@ -9,7 +9,7 @@ pub fn manifest() -> PluginManifest {
     egress_manifest(
         "workbuddy_ai",
         "WorkBuddy AI",
-        "腾讯 WorkBuddy 国际版桌面协作助手",
+        "Tencent WorkBuddy international desktop assistant",
         "/icons/workbuddy-ai.svg",
         "#14b8a6",
         EgressProfile {

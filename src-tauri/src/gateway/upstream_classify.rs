@@ -100,7 +100,9 @@ pub(super) fn is_risk_challenge_message(body: &str) -> bool {
 /// 且**概率性**触发——同一账号原样重发通常就过。因此这类失败既不冷却账号、
 /// 也不标记过期，只当作可重试的上游错误：先同号重试一次，再交给号池换号。
 pub(super) fn is_doubao_moderation_block(code: u16, body: &str) -> bool {
-    code == 502 && body.contains(crate::gateway::doubao::DOUBAO_MODERATION_MARKER)
+    code == 502
+        && (body.contains(crate::gateway::doubao::DOUBAO_MODERATION_ERROR)
+            || body.contains(crate::gateway::doubao::DOUBAO_MODERATION_MARKER))
 }
 
 /// 账号级不可用（封禁 / 停用）的默认冷却时长。

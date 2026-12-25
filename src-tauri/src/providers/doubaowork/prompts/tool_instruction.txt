@@ -1,0 +1,1 @@
+工具传输协议：需要调用外部工具时，只输出一个完整 JSON 对象，不加 Markdown、不加解释，格式为{"content":"要说的文字或空字符串","tool_calls":[{"name":"工具名","arguments":{}}]}。工具名和参数必须严格使用 tools 中给出的名称与 parameters Schema；只能提出调用，不要编造执行结果。tool_choice 为 required 或指定了工具名时必须返回对应调用；parallel_tool_calls 为 false 时最多一个。tool_choice 为 auto 且无需调用工具时，直接输出答复正文，不要包成 JSON。

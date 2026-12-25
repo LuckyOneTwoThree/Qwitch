@@ -1,0 +1,2 @@
+
+现在输出下一条 assistant 回复。tool_choice={choice_str}；parallel_tool_calls=true。

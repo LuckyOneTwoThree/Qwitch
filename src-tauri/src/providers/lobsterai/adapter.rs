@@ -125,20 +125,25 @@ impl LobsterAiAdapter {
         if clean.is_empty() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "LobsterAI 授权回调缺少 authCode".into(),
+                message: "ERR_OAUTH_AUTHCODE_MISSING".into(),
             });
         }
         let body = Self::keyfrom_body(serde_json::json!({ "authCode": clean }));
         let resp = self
-            .post_json("/api/auth/exchange", None, &body, "交换 LobsterAI 登录令牌")
+            .post_json(
+                "/api/auth/exchange",
+                None,
+                &body,
+                "ERR_LOBSTERAI_CTX_EXCHANGE_TOKEN",
+            )
             .await?;
-        let data = Self::check_api_envelope(&resp, "交换 LobsterAI 登录令牌")?;
+        let data = Self::check_api_envelope(&resp, "ERR_LOBSTERAI_CTX_EXCHANGE_TOKEN")?;
         let access_token = data
             .get("accessToken")
             .and_then(non_empty_str)
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "LobsterAI 授权响应缺少 accessToken".into(),
+                message: "ERR_LOBSTERAI_OAUTH_MISSING_ACCESS_TOKEN".into(),
             })?;
         let refresh_token = data.get("refreshToken").and_then(non_empty_str);
         let user_from_exchange = data.get("user").filter(|v| v.is_object()).cloned();
@@ -175,7 +180,7 @@ impl LobsterAiAdapter {
         )
         .map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("打开 LobsterAI 数据库失败: {e}"),
+            message: format!("ERR_LOBSTERAI_DB_OPEN_FAILED|{e}"),
         })?;
         let _ = conn.busy_timeout(Duration::from_millis(2000));
         conn.query_row("SELECT value FROM kv WHERE key = ?1", [key], |row| {
@@ -184,7 +189,7 @@ impl LobsterAiAdapter {
         .optional()
         .map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("读取 LobsterAI 配置项 {key} 失败: {e}"),
+            message: format!("ERR_LOBSTERAI_KV_READ_FAILED|{key} / {e}"),
         })
     }
 
@@ -234,7 +239,7 @@ impl LobsterAiAdapter {
                 if at.is_empty() {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::InvalidCredential,
-                        message: "该账号缺少有效的 LobsterAI accessToken，请重新登录或导入".into(),
+                        message: "ERR_LOBSTERAI_MISSING_ACCESS_TOKEN".into(),
                     });
                 }
                 Ok(LobsterTokens {
@@ -257,7 +262,7 @@ impl LobsterAiAdapter {
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| AdapterError::Unified {
                         code: UnifiedErrorCode::InvalidCredential,
-                        message: "该账号快照缺少 LobsterAI 访问令牌，请重新登录或导入".into(),
+                        message: "ERR_LOBSTERAI_SNAPSHOT_MISSING_TOKEN".into(),
                     })?;
                 let rt = files
                     .get(SNAPSHOT_REFRESH_FILE)
@@ -274,8 +279,7 @@ impl LobsterAiAdapter {
             }
             CredentialPayload::Cookies { .. } => Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "LobsterAI 不使用 Cookie 凭据，请通过本机导入、内置授权或粘贴 Token 添加"
-                    .into(),
+                message: "ERR_LOBSTERAI_COOKIE_UNSUPPORTED".into(),
             }),
         }
     }
@@ -307,12 +311,12 @@ impl LobsterAiAdapter {
             }
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("{context}：响应缺少业务状态码 code"),
+                message: format!("ERR_LOBSTERAI_MISSING_BUSINESS_CODE|{context}"),
             });
         }
         body.get("data").ok_or_else(|| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("{context}：响应缺少 data 字段"),
+            message: format!("ERR_LOBSTERAI_MISSING_DATA|{context}"),
         })
     }
 
@@ -320,7 +324,7 @@ impl LobsterAiAdapter {
         if matches!(code, 401 | 40100 | 40101 | 51102) {
             return AdapterError::Unified {
                 code: UnifiedErrorCode::AuthExpired,
-                message: format!("{context}：登录态已过期（业务码 {code}）"),
+                message: format!("ERR_LOBSTERAI_AUTH_EXPIRED_CODE|{context} / {code}"),
             };
         }
         if let Some(err) = map_business_code(code, context) {
@@ -331,10 +335,10 @@ impl LobsterAiAdapter {
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("未知业务错误");
+            .unwrap_or("ERR_ADAPTER_UNKNOWN_BUSINESS_ERROR");
         AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("{context}：业务码 {code}（{msg}）"),
+            message: format!("ERR_LOBSTERAI_BUSINESS_CODE|{context} / {code} / {msg}"),
         }
     }
 
@@ -362,7 +366,7 @@ impl LobsterAiAdapter {
         if clean_access.is_empty() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "LobsterAI accessToken 不能为空".into(),
+                message: "ERR_LOBSTERAI_ACCESS_TOKEN_EMPTY".into(),
             });
         }
         let clean_refresh = refresh_token
@@ -460,7 +464,10 @@ impl LobsterAiAdapter {
 
         let resp = req.send().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("{context}失败: {}", e.without_url()),
+            message: format!(
+                "ERR_LOBSTERAI_CONTEXT_FAILED|{context} / {}",
+                e.without_url()
+            ),
         })?;
         let status = resp.status();
         if !status.is_success() {
@@ -470,7 +477,10 @@ impl LobsterAiAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("解析{context}响应失败: {}", e.without_url()),
+                message: format!(
+                    "ERR_LOBSTERAI_PARSE_CONTEXT_FAILED|{context} / {}",
+                    e.without_url()
+                ),
             })
     }
 
@@ -509,9 +519,9 @@ impl LobsterAiAdapter {
 
     async fn fetch_user_profile(&self, token: &str) -> Result<Value, AdapterError> {
         let raw = self
-            .authed_get("/api/user/profile", token, "查询 LobsterAI 用户信息")
+            .authed_get("/api/user/profile", token, "ERR_LOBSTERAI_CTX_USER_PROFILE")
             .await?;
-        let data = Self::check_api_envelope(&raw, "查询 LobsterAI 用户信息")?;
+        let data = Self::check_api_envelope(&raw, "ERR_LOBSTERAI_CTX_USER_PROFILE")?;
         Ok(data.clone())
     }
 
@@ -521,15 +531,20 @@ impl LobsterAiAdapter {
     ) -> Result<(String, Option<String>), AdapterError> {
         let body = Self::keyfrom_body(serde_json::json!({ "refreshToken": refresh_token }));
         let resp = self
-            .post_json("/api/auth/refresh", None, &body, "刷新 LobsterAI 令牌")
+            .post_json(
+                "/api/auth/refresh",
+                None,
+                &body,
+                "ERR_LOBSTERAI_CTX_REFRESH_TOKEN",
+            )
             .await?;
-        let data = Self::check_api_envelope(&resp, "刷新 LobsterAI 令牌")?;
+        let data = Self::check_api_envelope(&resp, "ERR_LOBSTERAI_CTX_REFRESH_TOKEN")?;
         let next_access = data
             .get("accessToken")
             .and_then(non_empty_str)
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: "刷新 LobsterAI 令牌响应缺少 accessToken".into(),
+                message: "ERR_LOBSTERAI_REFRESH_MISSING_ACCESS_TOKEN".into(),
             })?;
         let next_refresh = data.get("refreshToken").and_then(non_empty_str);
         Ok((next_access, next_refresh))
@@ -537,9 +552,9 @@ impl LobsterAiAdapter {
 
     async fn fetch_quota_data(&self, token: &str) -> Result<Value, AdapterError> {
         let raw = self
-            .authed_get("/api/user/quota", token, "查询 LobsterAI 额度")
+            .authed_get("/api/user/quota", token, "ERR_LOBSTERAI_CTX_QUOTA")
             .await?;
-        Ok(Self::check_api_envelope(&raw, "查询 LobsterAI 额度")?.clone())
+        Ok(Self::check_api_envelope(&raw, "ERR_LOBSTERAI_CTX_QUOTA")?.clone())
     }
 
     /// 拉取 `profile-summary`：跨池总积分 `totalCreditsRemaining` + `creditItems` 明细。
@@ -548,10 +563,10 @@ impl LobsterAiAdapter {
             .authed_get(
                 "/api/user/profile-summary",
                 token,
-                "查询 LobsterAI 积分明细",
+                "ERR_LOBSTERAI_CTX_CREDIT_DETAILS",
             )
             .await?;
-        Ok(Self::check_api_envelope(&raw, "查询 LobsterAI 积分明细")?.clone())
+        Ok(Self::check_api_envelope(&raw, "ERR_LOBSTERAI_CTX_CREDIT_DETAILS")?.clone())
     }
 
     async fn fetch_daily_checkin_slot(
@@ -570,16 +585,16 @@ impl LobsterAiAdapter {
         )
         .map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("构造活动槽位查询参数失败: {e}"),
+            message: format!("ERR_LOBSTERAI_ACTIVITY_SLOT_QUERY_BUILD_FAILED|{e}"),
         })?;
         let path_q = match query_url.query() {
             Some(q) => format!("{}?{q}", query_url.path()),
             None => query_url.path().to_string(),
         };
         let raw = self
-            .authed_get(&path_q, token, "查询 LobsterAI 签到活动")
+            .authed_get(&path_q, token, "ERR_LOBSTERAI_CTX_CHECKIN_ACTIVITY")
             .await?;
-        let data = Self::check_api_envelope(&raw, "查询 LobsterAI 签到活动")?;
+        let data = Self::check_api_envelope(&raw, "ERR_LOBSTERAI_CTX_CHECKIN_ACTIVITY")?;
         if data.get("slotState").and_then(|v| v.as_str()) != Some("available") {
             return Ok(None);
         }
@@ -595,7 +610,7 @@ impl LobsterAiAdapter {
         if !is_valid_path_segment(&code) {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: "LobsterAI 返回了非法的活动标识，已中止请求".into(),
+                message: "ERR_LOBSTERAI_INVALID_ACTIVITY_CODE".into(),
             });
         }
         let Some(revision) = activity
@@ -618,9 +633,9 @@ impl LobsterAiAdapter {
             "/api/client-activities/{activity_code}/context?configRevision={config_revision}"
         );
         let raw = self
-            .authed_get(&path, token, "查询 LobsterAI 签到上下文")
+            .authed_get(&path, token, "ERR_LOBSTERAI_CTX_CHECKIN_CONTEXT")
             .await?;
-        Ok(Self::check_api_envelope(&raw, "查询 LobsterAI 签到上下文")?.clone())
+        Ok(Self::check_api_envelope(&raw, "ERR_LOBSTERAI_CTX_CHECKIN_CONTEXT")?.clone())
     }
 
     async fn probe_daily_checkin_status(&self, token: &str) -> Result<ClaimStatus, AdapterError> {
@@ -671,16 +686,16 @@ impl LobsterAiAdapter {
         let mut total = 0.0;
         let mut used = 0.0;
         let mut explicit_remaining: Option<f64> = None;
-        let mut plan_name = String::from("免费版");
+        let mut plan_name = String::from("ERR_PLAN_FREE");
 
         let sub_status = raw_quota
             .get("subscriptionStatus")
             .and_then(|v| v.as_str())
             .map(str::to_ascii_lowercase);
         let default_status_plan = match sub_status.as_deref() {
-            Some("enterprise") => "团队版",
-            Some("active") => "订阅版",
-            _ => "免费版",
+            Some("enterprise") => "ERR_PLAN_TEAM",
+            Some("active") => "ERR_PLAN_SUBSCRIPTION",
+            _ => "ERR_PLAN_FREE",
         };
 
         if let Some(limit) = opt_amount_field(raw_quota.get("limit")) {
@@ -689,7 +704,7 @@ impl LobsterAiAdapter {
             plan_name = raw_quota
                 .get("planName")
                 .and_then(non_empty_str)
-                .unwrap_or_else(|| "团队版".to_string());
+                .unwrap_or_else(|| "ERR_PLAN_TEAM".to_string());
         } else if let Some(free_total) =
             opt_amount_field(raw_quota.get("freeCreditsTotal")).filter(|&v| v > 0.0)
         {
@@ -701,21 +716,21 @@ impl LobsterAiAdapter {
             plan_name = raw_quota
                 .get("planName")
                 .and_then(non_empty_str)
-                .unwrap_or_else(|| "免费版".to_string());
+                .unwrap_or_else(|| "ERR_PLAN_FREE".to_string());
         } else if let Some(monthly_limit) = opt_amount_field(raw_quota.get("monthlyCreditsLimit")) {
             total = monthly_limit;
             used = amount_field(raw_quota.get("monthlyCreditsUsed"));
             plan_name = raw_quota
                 .get("planName")
                 .and_then(non_empty_str)
-                .unwrap_or_else(|| "订阅版".to_string());
+                .unwrap_or_else(|| "ERR_PLAN_SUBSCRIPTION".to_string());
         } else if let Some(daily_limit) = opt_amount_field(raw_quota.get("dailyCreditsLimit")) {
             total = daily_limit;
             used = amount_field(raw_quota.get("dailyCreditsUsed"));
             plan_name = raw_quota
                 .get("planName")
                 .and_then(non_empty_str)
-                .unwrap_or_else(|| "免费版".to_string());
+                .unwrap_or_else(|| "ERR_PLAN_FREE".to_string());
         } else if let Some(credits_limit) = opt_amount_field(raw_quota.get("creditsLimit")) {
             total = credits_limit;
             used = amount_field(raw_quota.get("creditsUsed"));
@@ -759,11 +774,11 @@ impl LobsterAiAdapter {
                 0,
                 QuotaBucket {
                     key: "credits".to_string(),
-                    label: "可用积分".to_string(),
+                    label: "ERR_QUOTA_BUCKET_AVAILABLE_CREDITS".to_string(),
                     used: 0.0,
                     total: total_remaining,
                     remaining: total_remaining,
-                    unit: "积分".to_string(),
+                    unit: "Credits".to_string(),
                     reset_at: reset_at.clone(),
                     has_total: false,
                 },
@@ -773,11 +788,11 @@ impl LobsterAiAdapter {
                 0,
                 QuotaBucket {
                     key: "credits".to_string(),
-                    label: "可用积分".to_string(),
+                    label: "ERR_QUOTA_BUCKET_AVAILABLE_CREDITS".to_string(),
                     used,
                     total,
                     remaining,
-                    unit: "积分".to_string(),
+                    unit: "Credits".to_string(),
                     reset_at,
                     has_total: total > 0.0,
                 },
@@ -835,7 +850,7 @@ impl LobsterAiAdapter {
                 used: 0.0,
                 total: credits,
                 remaining: credits,
-                unit: "积分".to_string(),
+                unit: "Credits".to_string(),
                 reset_at,
                 // 明细条目只有剩余值，没有「已用」，进度条会恒为 100%
                 has_total: false,
@@ -864,7 +879,7 @@ impl LobsterAiAdapter {
             "payload": {}
         });
         let raw = self
-            .post_json(&path, Some(token), &body, "领取 LobsterAI 每日签到积分")
+            .post_json(&path, Some(token), &body, "ERR_LOBSTERAI_CTX_CLAIM_CHECKIN")
             .await?;
         Ok(raw)
     }
@@ -882,16 +897,18 @@ impl LobsterAiAdapter {
 
         let base = match credits {
             Some(c) if (c.fract()).abs() < f64::EPSILON => {
-                format!("每日签到成功 +{} 积分", c as i64)
+                format!("ERR_LOBSTERAI_CLAIM_SUCCESS|{}", c as i64)
             }
-            Some(c) => format!("每日签到成功 +{c:.2} 积分"),
-            None => "每日签到已完成".to_string(),
+            Some(c) => format!("ERR_LOBSTERAI_CLAIM_SUCCESS|{c:.2}"),
+            None => "ERR_CLAIM_COMPLETED".to_string(),
         };
         match (claimed_days, total_days) {
             // 服务端把「每日签到」活动配成 36500 天（等价永久），直接展示会出现
             // 「第 1/36500 天」这种一眼就是错的读数。超过一年就不再报总天数。
-            (Some(d), Some(t)) if t > 0 && t <= 366 => format!("{base}（第 {d}/{t} 天）"),
-            (Some(d), _) if d > 0 => format!("{base}（已连续 {d} 天）"),
+            (Some(d), Some(t)) if t > 0 && t <= 366 => {
+                format!("ERR_LOBSTERAI_CLAIM_WITH_DAY|{base} / {d} / {t}")
+            }
+            (Some(d), _) if d > 0 => format!("ERR_LOBSTERAI_CLAIM_WITH_STREAK|{base} / {d}"),
             _ => base,
         }
     }
@@ -1265,26 +1282,26 @@ impl ToolAdapter for LobsterAiAdapter {
         if !db_path.is_file() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::ClientNotFound,
-                message: "未检测到 LobsterAI 本地数据库，请先安装并登录一次客户端".into(),
+                message: "ERR_LOBSTERAI_DB_NOT_FOUND_INSTALL".into(),
             });
         }
 
         let raw_tokens =
             Self::read_kv_ro(&db_path, KV_AUTH_TOKENS)?.ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "LobsterAI 客户端尚未登录，请先在客户端登录后再导入".into(),
+                message: "ERR_LOBSTERAI_CLIENT_NOT_LOGGED_IN".into(),
             })?;
         let tokens_val: Value =
             serde_json::from_str(&raw_tokens).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!("LobsterAI 本机凭据格式无效: {e}"),
+                message: format!("ERR_LOBSTERAI_LOCAL_CREDENTIAL_INVALID|{e}"),
             })?;
         let access_token = tokens_val
             .get("accessToken")
             .and_then(non_empty_str)
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "LobsterAI 本机凭据缺少 accessToken，请先在客户端重新登录".into(),
+                message: "ERR_LOBSTERAI_LOCAL_CREDENTIAL_MISSING_ACCESS_TOKEN".into(),
             })?;
         let refresh_token = tokens_val.get("refreshToken").and_then(non_empty_str);
 
@@ -1308,14 +1325,14 @@ impl ToolAdapter for LobsterAiAdapter {
         if trimmed.is_empty() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "LobsterAI Token 或 JSON 不能为空".into(),
+                message: "ERR_LOBSTERAI_TOKEN_OR_JSON_EMPTY".into(),
             });
         }
 
         let (mut access_token, mut refresh_token, local_user) = if trimmed.starts_with('{') {
             let val: Value = serde_json::from_str(trimmed).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!("JSON 格式无效: {e}"),
+                message: format!("ERR_ADAPTER_JSON_INVALID|{e}"),
             })?;
             let access = val
                 .get("accessToken")
@@ -1336,7 +1353,7 @@ impl ToolAdapter for LobsterAiAdapter {
                 (None, None) => {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::InvalidCredential,
-                        message: "JSON 中缺少 accessToken 或 refreshToken 字段".into(),
+                        message: "ERR_LOBSTERAI_JSON_MISSING_TOKENS".into(),
                     });
                 }
             };
@@ -1346,7 +1363,7 @@ impl ToolAdapter for LobsterAiAdapter {
             if clean.is_empty() {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: "LobsterAI Token 不能为空".into(),
+                    message: "ERR_LOBSTERAI_TOKEN_EMPTY".into(),
                 });
             }
             let is_refresh_jwt = Self::decode_jwt_claims(clean)
@@ -1380,7 +1397,7 @@ impl ToolAdapter for LobsterAiAdapter {
                                 ..
                             } => AdapterError::Unified {
                                 code: UnifiedErrorCode::InvalidCredential,
-                                message: "LobsterAI Token 无效或已过期，请检查后重试".into(),
+                                message: "ERR_LOBSTERAI_TOKEN_INVALID_OR_EXPIRED".into(),
                             },
                             other => other,
                         })?;
@@ -1395,7 +1412,7 @@ impl ToolAdapter for LobsterAiAdapter {
                                     ..
                                 } => AdapterError::Unified {
                                     code: UnifiedErrorCode::InvalidCredential,
-                                    message: "LobsterAI Token 无效或已过期，请检查后重试".into(),
+                                    message: "ERR_LOBSTERAI_TOKEN_INVALID_OR_EXPIRED".into(),
                                 },
                                 other => other,
                             })?,
@@ -1403,7 +1420,7 @@ impl ToolAdapter for LobsterAiAdapter {
                 } else {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::InvalidCredential,
-                        message: "LobsterAI Token 无效或已过期，请检查后重试".into(),
+                        message: "ERR_LOBSTERAI_TOKEN_INVALID_OR_EXPIRED".into(),
                     });
                 }
             }
@@ -1473,7 +1490,7 @@ impl ToolAdapter for LobsterAiAdapter {
                     return Ok(ClaimResult {
                         claimed: false,
                         follow_up: crate::adapter::ClaimFollowUp::None,
-                        reward_summary: "今日已签过".into(),
+                        reward_summary: "ERR_CLAIM_ALREADY_CLAIMED".into(),
                         reward: None,
                         updated_quota: Some(q.clone()),
                     });
@@ -1482,7 +1499,7 @@ impl ToolAdapter for LobsterAiAdapter {
                     return Ok(ClaimResult {
                         claimed: false,
                         follow_up: crate::adapter::ClaimFollowUp::None,
-                        reward_summary: "当前账号暂无可用的每日签到活动".into(),
+                        reward_summary: "ERR_LOBSTERAI_CLAIM_NO_CAMPAIGN".into(),
                         reward: None,
                         updated_quota: None,
                     });
@@ -1497,7 +1514,7 @@ impl ToolAdapter for LobsterAiAdapter {
             return Ok(ClaimResult {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
-                reward_summary: "当前账号暂无可用的每日签到活动".into(),
+                reward_summary: "ERR_LOBSTERAI_CLAIM_NO_CAMPAIGN".into(),
                 reward: None,
                 updated_quota: self.inspect_quota(cred).await.ok(),
             });
@@ -1515,7 +1532,7 @@ impl ToolAdapter for LobsterAiAdapter {
             return Ok(ClaimResult {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
-                reward_summary: "今日已签过".into(),
+                reward_summary: "ERR_CLAIM_ALREADY_CLAIMED".into(),
                 reward: None,
                 updated_quota: finalize_claimed_quota(
                     self.inspect_quota(cred).await.ok(),
@@ -1532,7 +1549,7 @@ impl ToolAdapter for LobsterAiAdapter {
             return Ok(ClaimResult {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
-                reward_summary: "本期签到天数已全部领完或活动未开启".into(),
+                reward_summary: "ERR_LOBSTERAI_CLAIM_PERIOD_DONE".into(),
                 reward: None,
                 updated_quota: self.inspect_quota(cred).await.ok(),
             });
@@ -1578,7 +1595,7 @@ impl ToolAdapter for LobsterAiAdapter {
             return Ok(ClaimResult {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
-                reward_summary: "今日已签过".into(),
+                reward_summary: "ERR_CLAIM_ALREADY_CLAIMED".into(),
                 reward: None,
                 updated_quota: finalize_claimed_quota(
                     self.inspect_quota(cred).await.ok(),
@@ -1591,7 +1608,7 @@ impl ToolAdapter for LobsterAiAdapter {
             return Ok(ClaimResult {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
-                reward_summary: "当前账号暂无可用的每日签到活动".into(),
+                reward_summary: "ERR_LOBSTERAI_CLAIM_NO_CAMPAIGN".into(),
                 reward: None,
                 updated_quota: self.inspect_quota(cred).await.ok(),
             });
@@ -1601,11 +1618,11 @@ impl ToolAdapter for LobsterAiAdapter {
             Some(c) => Err(Self::map_lobster_error_code(
                 c,
                 &raw_claim,
-                "领取 LobsterAI 每日签到积分",
+                "ERR_LOBSTERAI_CTX_CLAIM_CHECKIN",
             )),
             None => Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: "领取 LobsterAI 每日签到响应缺少业务状态码".into(),
+                message: "ERR_LOBSTERAI_CLAIM_MISSING_BUSINESS_CODE".into(),
             }),
         }
     }
@@ -1653,7 +1670,7 @@ impl ToolAdapter for LobsterAiAdapter {
         if !db_path.is_file() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::ClientNotFound,
-                message: "未检测到 LobsterAI 本地数据库，请先启动一次客户端".into(),
+                message: "ERR_LOBSTERAI_DB_NOT_FOUND_START".into(),
             });
         }
 
@@ -1694,14 +1711,14 @@ impl ToolAdapter for LobsterAiAdapter {
 
         let mut conn = Connection::open(&db_path).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("打开 LobsterAI 数据库失败: {e}"),
+            message: format!("ERR_LOBSTERAI_DB_OPEN_FAILED|{e}"),
         })?;
         let _ = conn.busy_timeout(Duration::from_millis(3000));
 
         let now_ms = Utc::now().timestamp_millis();
         let tx = conn.transaction().map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("开启 LobsterAI 数据库事务失败: {e}"),
+            message: format!("ERR_LOBSTERAI_DB_TX_BEGIN_FAILED|{e}"),
         })?;
         for (key, value) in [
             (KV_AUTH_TOKENS, auth_tokens_json),
@@ -1717,17 +1734,17 @@ impl ToolAdapter for LobsterAiAdapter {
             )
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("写入 LobsterAI 会话项 {key} 失败: {e}"),
+                message: format!("ERR_LOBSTERAI_SESSION_WRITE_FAILED|{key} / {e}"),
             })?;
         }
         tx.execute("DELETE FROM kv WHERE key = ?1", [KV_ENTERPRISE_CONTEXT])
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("清理 LobsterAI 企业上下文失败: {e}"),
+                message: format!("ERR_LOBSTERAI_ENTERPRISE_CONTEXT_CLEAR_FAILED|{e}"),
             })?;
         tx.commit().map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("提交 LobsterAI 会话事务失败: {e}"),
+            message: format!("ERR_LOBSTERAI_SESSION_COMMIT_FAILED|{e}"),
         })?;
 
         let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
@@ -1762,7 +1779,7 @@ fn set_url_query_params(url: &mut reqwest::Url, params: &[(&str, &str)]) {
 fn append_login_params(base_url: &str, params: &[(&str, &str)]) -> Result<String, AdapterError> {
     let mut parsed = reqwest::Url::parse(base_url).map_err(|e| AdapterError::Unified {
         code: UnifiedErrorCode::InternalError,
-        message: format!("构造 LobsterAI 授权链接失败: {e}"),
+        message: format!("ERR_LOBSTERAI_AUTH_URL_BUILD_FAILED|{e}"),
     })?;
     if let Some(frag) = parsed
         .fragment()
@@ -1773,7 +1790,7 @@ fn append_login_params(base_url: &str, params: &[(&str, &str)]) -> Result<String
         let mut dummy = reqwest::Url::parse("https://placeholder.local/").map_err(|e| {
             AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("构造 LobsterAI 授权链接参数失败: {e}"),
+                message: format!("ERR_LOBSTERAI_AUTH_URL_PARAMS_BUILD_FAILED|{e}"),
             }
         })?;
         if !hash_query.is_empty() {
@@ -2147,7 +2164,7 @@ mod tests {
             .await;
 
         let q1 = adapter.inspect_quota(&cred).await.expect("quota free");
-        assert_eq!(q1.plan_name.as_deref(), Some("免费版"));
+        assert_eq!(q1.plan_name.as_deref(), Some("ERR_PLAN_FREE"));
         assert_eq!(q1.claim_status, ClaimStatus::Available);
         assert_eq!(q1.buckets[0].total, 300.0);
         assert_eq!(q1.buckets[0].used, 120.0);
@@ -2190,7 +2207,7 @@ mod tests {
             None,
             ClaimStatus::Claimed,
         );
-        assert_eq!(team_snapshot.plan_name.as_deref(), Some("团队版"));
+        assert_eq!(team_snapshot.plan_name.as_deref(), Some("ERR_PLAN_TEAM"));
         assert_eq!(team_snapshot.buckets[0].remaining, 9750.0);
 
         let generic_snapshot = LobsterAiAdapter::build_quota_snapshot(
@@ -2203,7 +2220,10 @@ mod tests {
             None,
             ClaimStatus::Available,
         );
-        assert_eq!(generic_snapshot.plan_name.as_deref(), Some("订阅版"));
+        assert_eq!(
+            generic_snapshot.plan_name.as_deref(),
+            Some("ERR_PLAN_SUBSCRIPTION")
+        );
         assert_eq!(generic_snapshot.buckets[0].remaining, 400.0);
     }
 
@@ -2442,7 +2462,7 @@ mod tests {
             .await
             .expect("claim after revision retry");
         assert!(res.claimed);
-        assert!(res.reward_summary.contains("+100 积分"));
+        assert!(res.reward_summary.contains("ERR_LOBSTERAI_CLAIM_SUCCESS"));
         assert_eq!(
             res.updated_quota.as_ref().map(|q| &q.claim_status),
             Some(&ClaimStatus::Claimed)

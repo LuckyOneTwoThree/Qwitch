@@ -9,7 +9,7 @@ pub fn manifest() -> PluginManifest {
     egress_manifest(
         "minimax_code_cn",
         "MiniMax Code CN",
-        "MiniMax Code 桌面版（国内版）",
+        "MiniMax Code desktop (CN)",
         "/icons/minimax-code.png?v=2",
         "#0ea5e9",
         EgressProfile {

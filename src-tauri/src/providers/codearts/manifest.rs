@@ -7,8 +7,8 @@ use crate::plugins::manifest::{
 pub fn manifest() -> PluginManifest {
     egress_manifest(
         "codearts",
-        "码道 CodeArts",
-        "华为云 CodeArts 桌面 AI IDE",
+        "CodeArts",
+        "Huawei Cloud CodeArts desktop AI IDE",
         "/icons/codearts.svg",
         "#ef4444",
         EgressProfile {

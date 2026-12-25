@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 661 个错误码。
+共 970 个错误码。
 
 ## account
 
@@ -34,9 +34,12 @@
 | `adapter_auth_expired_401` | {detail}：登录态已过期（HTTP 401） | {detail}: the sign-in state expired (HTTP 401). |
 | `adapter_business_code` | 业务码错误：{detail} | Business error code: {detail} |
 | `adapter_forbidden_403` | {detail}：服务端拒绝访问（HTTP 403） | {detail}: the server denied access (HTTP 403). |
+| `adapter_json_invalid` | JSON 格式无效: {detail} | Invalid JSON: {detail} |
 | `adapter_list_read_failed` | 读取适配器列表失败：{detail} | Failed to read the adapter list: {detail} |
 | `adapter_not_registered` | 适配器 {detail} 尚未注册 | Adapter {detail} is not registered |
 | `adapter_rate_limited_429` | {detail}：请求过于频繁（HTTP 429） | {detail}: too many requests (HTTP 429). |
+| `adapter_unknown_business_error` | 未知业务错误 | Unknown business error |
+| `adapter_unknown_error` | 未知错误 | Unknown error |
 
 ## agent
 
@@ -129,6 +132,14 @@
 | `capsule_create_failed` | 创建悬浮胶囊窗口失败：{detail} | Failed to create floating capsule window: {detail} |
 | `capsule_invalid_mode` | 不支持的悬浮胶囊形态：{detail} | Unsupported floating capsule mode: {detail} |
 
+## claim
+
+| Key | zh-CN | en |
+|---|---|---|
+| `claim_already_claimed` | 今日已签过 | Already checked in today |
+| `claim_completed` | 每日签到已完成 | Daily check-in completed |
+| `claim_not_supported` | 当前账号暂不支持每日签到 | This account does not support daily check-in |
+
 ## claude
 
 | Key | zh-CN | en |
@@ -194,25 +205,67 @@
 | Key | zh-CN | en |
 |---|---|---|
 | `codearts_auth_signature_expired` | CodeArts 鉴权或签名失效（HTTP {detail}），凭据可能已过期 | CodeArts authentication or signature failed (HTTP {detail}); the credential may have expired. |
+| `codearts_auth_url_build_failed` | 构造 CodeArts 授权地址失败: {detail} | Failed to build CodeArts authorization URL: {detail} |
+| `codearts_bucket_basic_credits` | 基础套餐积分 | Basic plan credits |
+| `codearts_bucket_bonus_credits` | 赠送积分 | Bonus credits |
+| `codearts_bucket_ondemand_credits` | 按需积分 | On-demand credits |
+| `codearts_bucket_total_credits` | 总积分 | Total credits |
 | `codearts_business_failed` | CodeArts 接口返回业务错误：{detail} | CodeArts returned a business error: {detail} |
+| `codearts_callback_port_failed` | 生成 CodeArts 回调端口失败 | Failed to generate CodeArts callback port |
 | `codearts_catalog_missing` | 码道客户端日志中未找到模型清单（请打开一次客户端后再刷新） | No model list in the CodeArts client log; open the client once, then refresh |
+| `codearts_claim_already_claimed` | 码道每日签到：今日已领取 | CodeArts daily check-in: already claimed today |
+| `codearts_claim_confirm_auth_expired` | 码道每日签到领取成功但确认时凭据过期，请稍后重试 | CodeArts daily check-in was claimed, but credentials expired during confirmation; try again later |
+| `codearts_claim_confirm_note` | （确认阶段异常，可稍后重试：{detail}） |  (confirmation step failed; try again later: {detail}) |
+| `codearts_claim_missing_campaign_id` | 码道每日签到活动缺少 campaignId，已跳过 | CodeArts daily check-in campaign is missing campaignId; skipped |
+| `codearts_claim_no_campaign` | 码道当前无可领取的每日签到活动 | No claimable CodeArts daily check-in campaign is currently available |
+| `codearts_claim_success` | 码道每日签到成功，领取 {detail} | CodeArts daily check-in succeeded; claimed {detail} |
+| `codearts_claim_success_no_reward` | 码道每日签到成功{detail} | CodeArts daily check-in succeeded{detail} |
 | `codearts_config_dir_not_found` | 未找到 CodeArts 配置目录：{detail} | Could not find the CodeArts config directory: {detail} |
 | `codearts_context_failed` | CodeArts 请求失败：{detail} | CodeArts request failed: {detail} |
 | `codearts_credential_dir_not_found` | 未找到 CodeArts 凭据目录，请先安装并登录客户端 | Could not find the CodeArts credential directory. Install and sign in to the client first. |
+| `codearts_credential_expired` | CodeArts 凭据已过期。请打开「码道 CodeArts」客户端，它会自动刷新登录态；刷新完成后回到 Qwitch 重新导入该账号即可（本地记录有效期 {detail}） | CodeArts credentials have expired. Open the CodeArts client so it can refresh the sign-in state, then return to Qwitch and re-import this account (local expiry record: {detail}) |
+| `codearts_credential_format_invalid` | CodeArts 凭据格式应为 AK:SK:STS 或 JSON | CodeArts credentials must be in AK:SK:STS or JSON format |
+| `codearts_credential_json_parse_failed` | CodeArts 凭据 JSON 解析失败: {detail} | Failed to parse CodeArts credential JSON: {detail} |
 | `codearts_credential_read_failed` | 读取 CodeArts 凭据文件失败：{detail} | Failed to read the CodeArts credential file: {detail} |
+| `codearts_ctx_claim` | 领取码道每日签到 | Claim CodeArts daily check-in |
+| `codearts_ctx_confirm` | 确认码道每日签到 | Confirm CodeArts daily check-in |
+| `codearts_ctx_query_benefits` | 查询码道活动福利 | Query CodeArts campaign benefits |
+| `codearts_ctx_query_quota` | 查询 CodeArts 额度 | Query CodeArts quota |
+| `codearts_ctx_verify_credential` | 校验 CodeArts 凭据 | Verify CodeArts credentials |
+| `codearts_dpop_jti_failed` | 生成 DPoP jti 失败 | Failed to generate DPoP jti |
+| `codearts_dpop_keygen_failed` | 生成 CodeArts DPoP 密钥对失败 | Failed to generate CodeArts DPoP key pair |
+| `codearts_dpop_private_key_invalid` | CodeArts DPoP 私钥格式无效 | Invalid CodeArts DPoP private key format |
+| `codearts_dpop_public_key_invalid` | CodeArts DPoP 公钥格式异常 | Unexpected CodeArts DPoP public key format |
+| `codearts_dpop_sign_failed` | CodeArts DPoP 签名失败 | CodeArts DPoP signing failed |
 | `codearts_invalid_base64` | CodeArts 凭据文件不是合法 base64：{detail} | The CodeArts credential file is not valid base64: {detail} |
+| `codearts_local_switch_unsupported` | 码道 CodeArts 暂不支持该凭据形态的本地切号 | CodeArts does not support local account switching for this credential type |
 | `codearts_log_missing` | 未找到码道客户端日志：请先启动一次 CodeArts 客户端 | No CodeArts client log found; launch the CodeArts client once first |
 | `codearts_missing_access_key` | CodeArts 凭据缺少 access_key | CodeArts credentials are missing access_key. |
 | `codearts_missing_ak_sk` | CodeArts 凭据缺少 AK/SK，请重新导入 | CodeArts credentials are missing AK/SK. Re-import them. |
 | `codearts_missing_secret_key` | CodeArts 凭据缺少 secret_key | CodeArts credentials are missing secret_key. |
 | `codearts_missing_security_token` | CodeArts 凭据缺少 security_token | CodeArts credentials are missing security_token. |
 | `codearts_missing_session_field` | CodeArts 凭据缺少 session 字段 | CodeArts credentials are missing the session field. |
+| `codearts_no_local_snapshot` | 该账号没有本机会话快照（独立 OAuth 授权导入），无法写回客户端。请先在码道客户端登录该账号，再用「本机导入」补一次快照 | This account has no local session snapshot (imported via standalone OAuth), so it cannot be written back to the client. Sign in to this account in the CodeArts client, then use \"Local import\" to capture a snapshot. |
 | `codearts_oauth_isolation_required` | 仅「码道 CodeArts」账号需要签发独立 OAuth 隔离授权 | Only CodeArts accounts require an isolated OAuth authorization |
+| `codearts_oauth_refresh_token_expired` | CodeArts 独立 OAuth 刷新令牌已失效，请重新授权 | CodeArts standalone OAuth refresh token has expired; authorize again |
 | `codearts_parse_context_failed` | 解析 CodeArts 响应失败：{detail} | Failed to parse the CodeArts response: {detail} |
 | `codearts_parse_failed` | CodeArts 凭据结构解析失败：{detail} | Failed to parse the CodeArts credential structure: {detail} |
+| `codearts_pkce_random_failed` | 生成 CodeArts PKCE 随机串失败 | Failed to generate CodeArts PKCE random string |
+| `codearts_quota_query_failed` | 查询 CodeArts 额度: error_code={detail} | Query CodeArts quota failed: error_code={detail} |
+| `codearts_request_serialize_failed` | 序列化请求体失败：{detail} | Failed to serialize request body: {detail} |
 | `codearts_session_missing_access_key` | CodeArts 会话缺少 accessKey | The CodeArts session is missing accessKey. |
 | `codearts_session_missing_secret_key` | CodeArts 会话缺少 secretKey | The CodeArts session is missing secretKey. |
 | `codearts_session_missing_security_token` | CodeArts 会话缺少 securityToken | The CodeArts session is missing securityToken. |
+| `codearts_snapshot_base64_invalid` | 码道会话快照不是合法 base64: {detail} | CodeArts session snapshot is not valid base64: {detail} |
+| `codearts_snapshot_parse_failed` | 码道会话快照结构解析失败: {detail} | Failed to parse CodeArts session snapshot structure: {detail} |
+| `codearts_snapshot_serialize_failed` | 码道会话快照序列化失败: {detail} | Failed to serialize CodeArts session snapshot: {detail} |
+| `codearts_sts_exchange_failed` | CodeArts STS 令牌交换失败 (HTTP {detail}) | CodeArts STS token exchange failed (HTTP {detail}) |
+| `codearts_sts_expired_no_refresh_token` | 该码道账号的本地 STS 凭据已过期且缺少 refreshToken，写回后客户端仍会要求重新登录；请在客户端登录后重新导入 | This CodeArts account's local STS credentials have expired and lack a refreshToken; the client will still require a fresh sign-in after write-back. Sign in to the client and re-import. |
+| `codearts_sts_missing_access_key_id` | CodeArts STS 响应缺少 access_key_id | CodeArts STS response is missing access_key_id |
+| `codearts_sts_missing_credentials` | CodeArts STS 响应缺少 credentials | CodeArts STS response is missing credentials |
+| `codearts_sts_missing_secret_access_key` | CodeArts STS 响应缺少 secret_access_key | CodeArts STS response is missing secret_access_key |
+| `codearts_sts_missing_security_token` | CodeArts STS 响应缺少 security_token | CodeArts STS response is missing security_token |
+| `codearts_sts_request_failed` | 请求 CodeArts STS 令牌接口失败: {detail} | Failed to request CodeArts STS token endpoint: {detail} |
 | `codearts_url_invalid` | CodeArts 请求地址无效：{detail} | Invalid CodeArts request URL: {detail} |
 
 ## codex
@@ -305,8 +358,98 @@
 
 | Key | zh-CN | en |
 |---|---|---|
+| `doubaowork_account_missing_user_id` | 豆包工作账号响应缺少 user_id，尚未完成登录 | Doubao Work account response is missing user_id; sign-in is not complete |
+| `doubaowork_auth_expired_code` | 登录态已失效（业务码 {detail}） | Sign-in state expired (business code {detail}) |
+| `doubaowork_bucket_current_window` | 当前时段额度 | Current window quota |
+| `doubaowork_bucket_incentive` | 活动奖励额度 | Campaign reward quota |
+| `doubaowork_bucket_last_7_days` | 近 7 天额度 | Last 7 days quota |
+| `doubaowork_bucket_monthly` | 每月额度 | Monthly quota |
+| `doubaowork_bucket_package` | 额度包 | Quota package |
+| `doubaowork_bucket_subscription_total` | 订阅总额度 | Total subscription quota |
+| `doubaowork_bucket_with_group` | {detail} | {detail} |
+| `doubaowork_build_error_response` | 构造豆包工作错误响应失败: {detail} | Failed to build Doubao Work error response: {detail} |
+| `doubaowork_build_sse_response` | 构造豆包工作 SSE 响应失败: {detail} | Failed to build Doubao Work SSE response: {detail} |
+| `doubaowork_business_code` | 业务码 {detail} | Business code {detail} |
 | `doubaowork_cache_invalid` | 豆包工作的模型缓存为空或格式已变 | The Doubao Work model cache is empty or its format changed |
 | `doubaowork_cache_missing` | 未找到豆包工作的模型缓存（需先用 magpie 的 doubao-work 插件登录一次） | No Doubao Work model cache found; sign in once through magpie's doubao-work plugin first |
+| `doubaowork_challenge_cooldown` | 豆包工作风控冷却中（约 {detail} 分钟后恢复）：请先在浏览器打开 https://www.doubao.com/chat/ 完成一次人机验证 | Doubao Work is in risk-control cooldown (recovers in about {detail} minutes): open https://www.doubao.com/chat/ in a browser and complete a human verification first |
+| `doubaowork_claim_hint` | {detail}；若持续失败，可在豆包客户端内确认今日是否已签到，或该账号暂未获得活动资格 | {detail}; if it keeps failing, confirm today's check-in status in the Doubao client, or the account may not be eligible for this campaign |
+| `doubaowork_claim_needs_client` | 服务端未接受本次签到（{detail}）。可能是今天已经签过、该账号暂未获得活动资格，或需要在客户端内完成签到；可稍后重试，或在豆包客户端里确认今日状态 | The server did not accept this check-in ({detail}). It may already be checked in today, the account may not be eligible, or the check-in must be completed in the client; try again later or confirm today's status in the Doubao client. |
+| `doubaowork_claim_not_completed` | 豆包工作每日签到未完成 | Doubao Work daily check-in was not completed |
+| `doubaowork_claim_not_completed_msg` | 豆包工作每日签到未完成：{detail} | Doubao Work daily check-in was not completed: {detail} |
+| `doubaowork_claim_not_completed_streak` | 豆包工作每日签到未完成（已连续 {detail} 天） | Doubao Work daily check-in was not completed ({detail}-day streak) |
+| `doubaowork_claim_success_streak` | 每日签到成功（已连续签到 {detail} 天） | Daily check-in succeeded ({detail}-day streak) |
+| `doubaowork_cleanup_old_cache_failed` | 清理旧会话缓存文件失败: {detail} | Failed to clean old session cache files: {detail} |
+| `doubaowork_cleanup_old_sidecar_failed` | 清理旧会话附属文件失败: {detail} | Failed to clean old session sidecar files: {detail} |
+| `doubaowork_cleanup_sdk_wal_failed` | 清理 sdk_storage WAL 失败: {detail} | Failed to clean sdk_storage WAL: {detail} |
+| `doubaowork_client_login_data_not_found` | 未检测到豆包工作客户端登录数据（profile「{detail}」下没有 Preferences），请先启动并登录客户端 | Doubao Work client login data not found (no Preferences under profile \"{detail}\"). Start and sign in to the client first. |
+| `doubaowork_client_no_valid_login` | 豆包工作客户端当前没有有效登录态（Preferences 无登录记录，Cookie 校验也失败）：{detail} | Doubao Work client has no valid sign-in state (no login record in Preferences and cookie verification failed): {detail} |
+| `doubaowork_concurrency_gate_failed` | 豆包工作并发闸门异常: {detail} | Doubao Work concurrency gate failed: {detail} |
+| `doubaowork_concurrency_queue_timeout` | 豆包工作账号并发排队超时，请稍后重试或切换账号 | Doubao Work account concurrency queue timed out; try again later or switch accounts |
+| `doubaowork_context_failed` | 豆包工作操作失败：{detail} | Doubao Work operation failed: {detail} |
+| `doubaowork_cookie_db_not_found` | 未找到豆包工作客户端的 Cookies 库 | Doubao Work client cookie database not found |
+| `doubaowork_cookie_db_read_failed` | 读取豆包工作 Cookies 库失败: {detail} | Failed to read Doubao Work cookie database: {detail} |
+| `doubaowork_cookie_decrypt_unsupported` | 当前平台无法解密客户端 Cookie（Windows 走 DPAPI），请在客户端登录后重试 | This platform cannot decrypt client cookies (Windows uses DPAPI); sign in to the client and try again |
+| `doubaowork_cookie_empty` | 豆包工作 Cookie 不能为空 | Doubao Work cookie cannot be empty |
+| `doubaowork_cookie_expired` | 豆包工作 Cookie 已失效，请重新登录或粘贴最新 Cookie | Doubao Work cookie has expired; sign in again or paste a fresh cookie |
+| `doubaowork_cookie_invalid_chars` | Cookie 包含非法换行或控制字符 | Cookie contains invalid newlines or control characters |
+| `doubaowork_cookie_invalid_header` | 豆包工作 Cookie 请求头格式非法 | Doubao Work cookie header format is invalid |
+| `doubaowork_cookie_invalid_session_chars` | 豆包工作关键会话 Cookie 含非法或非 ASCII 字符 | Doubao Work session cookie contains invalid or non-ASCII characters |
+| `doubaowork_cookie_missing_session` | 豆包工作 Cookie 缺少有效的 sessionid / sid_tt 会话字段 | Doubao Work cookie is missing a valid sessionid / sid_tt session field |
+| `doubaowork_cookie_no_session` | 客户端 Cookie 中没有可用的登录会话（缺 sessionid / sid_tt） | Client cookies contain no usable sign-in session (missing sessionid / sid_tt) |
+| `doubaowork_cookie_not_logged_in` | 豆包工作 Cookie 未登录或已失效，请重新登录或粘贴最新 Cookie | Doubao Work cookie is not signed in or has expired; sign in again or paste a fresh cookie |
+| `doubaowork_cookie_query_failed` | 查询豆包工作 Cookies 失败: {detail} | Failed to query Doubao Work cookies: {detail} |
+| `doubaowork_cookie_row_read_failed` | 读取豆包工作 Cookies 行失败: {detail} | Failed to read Doubao Work cookie row: {detail} |
+| `doubaowork_cookie_set_empty` | 豆包工作 Cookie 集合为空 | Doubao Work cookie set is empty |
+| `doubaowork_cookie_verify_offline` | 已读到客户端 Cookie，但校验身份需要联网；当前网络不可用或接口超时，请稍后重试 | Client cookies were read, but verifying identity requires network access; the network is unavailable or the API timed out. Try again later. |
+| `doubaowork_ctx_account_profile` | 查询豆包工作账号资料 | Query Doubao Work account profile |
+| `doubaowork_ctx_checkin_status` | 查询豆包工作签到状态 | Query Doubao Work check-in status |
+| `doubaowork_ctx_claim_checkin` | 领取豆包工作每日签到额度 | Claim Doubao Work daily check-in quota |
+| `doubaowork_ctx_keepalive` | 保活豆包工作登录态 | Keep Doubao Work sign-in alive |
+| `doubaowork_ctx_quota_query` | 查询豆包工作额度 | Query Doubao Work quota |
+| `doubaowork_ctx_verify_login` | 校验豆包工作登录态 | Verify Doubao Work sign-in state |
+| `doubaowork_desktop_not_logged_in` | 豆包工作桌面端尚未登录：客户端 Preferences 没有登录记录，Cookies 库里也没有可用会话；请先在客户端登录一次再关联本机 | Doubao Work desktop is not signed in: Preferences has no login record and the cookie database has no usable session. Sign in to the client once before linking this machine. |
+| `doubaowork_empty_response` | 豆包工作未返回任何内容（收到事件：{detail}）：可能触发了风控校验、账号额度不足或会话已失效 | Doubao Work returned no content (events received: {detail}): risk-control verification may have been triggered, the account quota may be insufficient, or the session may have expired |
+| `doubaowork_empty_response_manual_check` | 豆包工作未返回任何内容：可能触发了风控校验、账号额度不足或会话已失效，请先在客户端里手动发一条消息确认可用 | Doubao Work returned no content: risk-control verification may have been triggered, the account quota may be insufficient, or the session may have expired. Send a message manually in the client first to confirm it works. |
+| `doubaowork_entry_unavailable_code` | 该入口当前不可用（业务码 {detail}） | This endpoint is currently unavailable (business code {detail}) |
+| `doubaowork_first_event_timeout` | 豆包工作等待首字响应超时（{detail}） | Doubao Work timed out waiting for the first event ({detail}) |
+| `doubaowork_json_missing_cookie` | JSON 中未找到 cookie 字段或键值映射 | No cookie field or key-value map found in JSON |
+| `doubaowork_local_state_corrupted` | Local State 结构损坏（{detail}），为免覆盖设备标识已中止切号；请在客户端启动一次后重试 | Local State is corrupted ({detail}); account switch aborted to avoid overwriting the device ID. Start the client once and try again. |
+| `doubaowork_local_state_not_object` | Local State 不是 JSON 对象，已中止切号以免覆盖设备标识 | Local State is not a JSON object; account switch aborted to avoid overwriting the device ID |
+| `doubaowork_local_state_read_failed` | 读取 Local State 失败: {detail} | Failed to read Local State: {detail} |
+| `doubaowork_local_state_serialize_failed` | 序列化 Local State 失败: {detail} | Failed to serialize Local State: {detail} |
+| `doubaowork_missing_business_code` | 响应缺少业务状态码 code：{detail} | Response is missing business status code: {detail} |
+| `doubaowork_missing_desktop_snapshot` | 该账号仅包含在线 Cookie 凭据，缺少桌面端切换快照；请先在豆包工作桌面端登录该账号并点「本机导入」补全快照 | This account only has online cookie credentials and lacks a desktop switch snapshot. Sign in to this account in the Doubao Work desktop client and use \"Local import\" to capture a snapshot. |
+| `doubaowork_moderation_blocked` | 该内容涉嫌违反豆包使用规范：豆包内容安全审核拦截了本次请求（已自动重试仍未通过）。这不是账号或网关故障，请精简或改写提示词后重试，或更换模型。 | This content appears to violate Doubao's usage policy: Doubao's content safety review blocked this request (automatic retries did not pass). This is not an account or gateway failure; shorten or rewrite your prompt and try again, or switch models. |
+| `doubaowork_no_events` | 无 | None |
+| `doubaowork_not_authorized_online` | 该豆包工作账号尚未完成在线授权（仅含本地切号快照），请点击「在线授权」补充 Cookie 后查询额度与签到 | This Doubao Work account has not completed online authorization (only a local switch snapshot exists). Click \"Online authorization\" to add a cookie before querying quota and check-in. |
+| `doubaowork_parse_context_failed` | 解析响应失败：{detail} | Failed to parse response: {detail} |
+| `doubaowork_rate_limited_code` | 请求受限，请稍后再试（业务码 {detail}） | Request limited; try again later (business code {detail}) |
+| `doubaowork_risk_triggered_code` | 触发安全风控（业务码 {detail}） | Risk control triggered (business code {detail}) |
+| `doubaowork_session_file_read_failed` | 读取豆包工作会话文件失败: {detail} | Failed to read Doubao Work session file: {detail} |
+| `doubaowork_snapshot_compress_failed` | 压缩会话快照失败: {detail} | Failed to compress session snapshot: {detail} |
+| `doubaowork_snapshot_decode_failed` | 豆包工作会话快照解码失败: {detail} | Failed to decode Doubao Work session snapshot: {detail} |
+| `doubaowork_snapshot_entry_read_failed` | 读取会话快照条目失败: {detail} | Failed to read session snapshot entry: {detail} |
+| `doubaowork_snapshot_entry_write_failed` | 写入会话快照条目失败: {detail} | Failed to write session snapshot entry: {detail} |
+| `doubaowork_snapshot_format_invalid` | 豆包工作会话快照格式无效: {detail} | Invalid Doubao Work session snapshot format: {detail} |
+| `doubaowork_snapshot_invalid_path` | 豆包工作会话快照包含非法路径，已拒绝写入 | Doubao Work session snapshot contains an invalid path; write refused |
+| `doubaowork_snapshot_missing_preferences` | 豆包工作会话快照缺少核心 Preferences 文件（{detail}），已取消写入 | Doubao Work session snapshot is missing the core Preferences file ({detail}); write cancelled |
+| `doubaowork_snapshot_package_failed` | 封包豆包工作会话快照失败: {detail} | Failed to package Doubao Work session snapshot: {detail} |
+| `doubaowork_snapshot_restricted_path` | 豆包工作会话快照包含受限外部路径: {detail} | Doubao Work session snapshot contains a restricted external path: {detail} |
+| `doubaowork_snapshot_size_limit` | 豆包工作会话快照体积超出限制，已拒绝写入 | Doubao Work session snapshot exceeds the size limit; write refused |
+| `doubaowork_snapshot_too_large` | 豆包工作会话快照 {detail} MiB 超出 80 MiB 上限（多账号会包含 sdk_storage 缓存）。请清理客户端缓存后重试 | Doubao Work session snapshot is {detail} MiB, exceeding the 80 MiB limit (multiple accounts include the sdk_storage cache). Clear the client cache and try again. |
+| `doubaowork_snapshot_too_many_entries` | 豆包工作会话快照文件数（{detail}）超出上限 | Doubao Work session snapshot has too many files ({detail}) |
+| `doubaowork_snapshot_too_many_entries_write` | 豆包工作会话快照条目数量过多，已拒绝写入 | Doubao Work session snapshot has too many entries; write refused |
+| `doubaowork_snapshot_uncompressed_limit` | 豆包工作会话快照解压总大小超出限制，已拒绝写入 | Doubao Work session snapshot exceeds the uncompressed size limit; write refused |
+| `doubaowork_snapshot_uncompressed_too_large` | 豆包工作会话快照未压缩体积超出 64 MiB 上限 | Doubao Work session snapshot exceeds the 64 MiB uncompressed limit |
+| `doubaowork_stream_error` | 豆包工作流式错误 | Doubao Work stream error |
+| `doubaowork_stream_idle_timeout` | 豆包工作上游超过 {detail} 秒没有返回数据，已中断本次生成 | Doubao Work upstream returned no data for over {detail} seconds; generation was interrupted |
+| `doubaowork_stream_interrupted` | 豆包工作流式传输中断：{detail} | Doubao Work stream interrupted: {detail} |
+| `doubaowork_stream_read_failed` | 豆包工作流式读取失败：{detail} | Doubao Work stream read failed: {detail} |
+| `doubaowork_upstream_error` | 豆包工作上游错误 | Doubao Work upstream error |
+| `doubaowork_upstream_error_read_timeout` | 豆包工作上游错误响应读取超时（30 秒） | Timed out reading the Doubao Work upstream error response (30s) |
+| `doubaowork_upstream_headers_timeout` | 豆包工作上游响应头超时（120s） | Doubao Work upstream response headers timed out (120s) |
+| `doubaowork_upstream_request_failed` | 豆包工作上游请求失败: {detail} | Doubao Work upstream request failed: {detail} |
 
 ## dsh
 
@@ -475,6 +618,56 @@
 | `jsonc_unexpected_eof` | JSONC 意外结束 | JSONC: unexpected end of input |
 | `jsonc_value_invalid` | JSONC 值不合法 | JSONC: invalid value |
 
+## lobsterai
+
+| Key | zh-CN | en |
+|---|---|---|
+| `lobsterai_access_token_empty` | LobsterAI accessToken 不能为空 | LobsterAI accessToken cannot be empty |
+| `lobsterai_activity_slot_query_build_failed` | 构造活动槽位查询参数失败: {detail} | Failed to build activity slot query parameters: {detail} |
+| `lobsterai_auth_expired_code` | 登录态已过期（业务码 {detail}） | Sign-in state expired (business code {detail}) |
+| `lobsterai_auth_url_build_failed` | 构造 LobsterAI 授权链接失败: {detail} | Failed to build LobsterAI authorization URL: {detail} |
+| `lobsterai_auth_url_params_build_failed` | 构造 LobsterAI 授权链接参数失败: {detail} | Failed to build LobsterAI authorization URL parameters: {detail} |
+| `lobsterai_business_code` | 业务码 {detail} | Business code {detail} |
+| `lobsterai_claim_missing_business_code` | 领取 LobsterAI 每日签到响应缺少业务状态码 | LobsterAI daily check-in claim response is missing business status code |
+| `lobsterai_claim_no_campaign` | 当前账号暂无可用的每日签到活动 | No daily check-in campaign is currently available for this account |
+| `lobsterai_claim_period_done` | 本期签到天数已全部领完或活动未开启 | All check-in days for this period have been claimed, or the campaign is not active |
+| `lobsterai_claim_success` | 每日签到成功 +{detail} 积分 | Daily check-in succeeded: +{detail} credits |
+| `lobsterai_claim_with_day` | {detail} | {detail} |
+| `lobsterai_claim_with_streak` | {detail} | {detail} |
+| `lobsterai_client_not_logged_in` | LobsterAI 客户端尚未登录，请先在客户端登录后再导入 | The LobsterAI client is not signed in; sign in to the client before importing |
+| `lobsterai_context_failed` | LobsterAI 操作失败：{detail} | LobsterAI operation failed: {detail} |
+| `lobsterai_cookie_unsupported` | LobsterAI 不使用 Cookie 凭据，请通过本机导入、内置授权或粘贴 Token 添加 | LobsterAI does not use cookie credentials; add it via local import, built-in authorization, or token paste |
+| `lobsterai_ctx_checkin_activity` | 查询 LobsterAI 签到活动 | Query LobsterAI check-in activity |
+| `lobsterai_ctx_checkin_context` | 查询 LobsterAI 签到上下文 | Query LobsterAI check-in context |
+| `lobsterai_ctx_claim_checkin` | 领取 LobsterAI 每日签到积分 | Claim LobsterAI daily check-in credits |
+| `lobsterai_ctx_credit_details` | 查询 LobsterAI 积分明细 | Query LobsterAI credit details |
+| `lobsterai_ctx_exchange_token` | 交换 LobsterAI 登录令牌 | Exchange LobsterAI sign-in token |
+| `lobsterai_ctx_quota` | 查询 LobsterAI 额度 | Query LobsterAI quota |
+| `lobsterai_ctx_refresh_token` | 刷新 LobsterAI 令牌 | Refresh LobsterAI token |
+| `lobsterai_ctx_user_profile` | 查询 LobsterAI 用户信息 | Query LobsterAI user profile |
+| `lobsterai_db_not_found_install` | 未检测到 LobsterAI 本地数据库，请先安装并登录一次客户端 | LobsterAI local database not found; install the client and sign in once first |
+| `lobsterai_db_not_found_start` | 未检测到 LobsterAI 本地数据库，请先启动一次客户端 | LobsterAI local database not found; start the client once first |
+| `lobsterai_db_open_failed` | 打开 LobsterAI 数据库失败: {detail} | Failed to open LobsterAI database: {detail} |
+| `lobsterai_db_tx_begin_failed` | 开启 LobsterAI 数据库事务失败: {detail} | Failed to begin LobsterAI database transaction: {detail} |
+| `lobsterai_enterprise_context_clear_failed` | 清理 LobsterAI 企业上下文失败: {detail} | Failed to clear LobsterAI enterprise context: {detail} |
+| `lobsterai_invalid_activity_code` | LobsterAI 返回了非法的活动标识，已中止请求 | LobsterAI returned an invalid activity identifier; request aborted |
+| `lobsterai_json_missing_tokens` | JSON 中缺少 accessToken 或 refreshToken 字段 | JSON is missing the accessToken or refreshToken field |
+| `lobsterai_kv_read_failed` | 读取 LobsterAI 配置项失败: {detail} | Failed to read LobsterAI config entry: {detail} |
+| `lobsterai_local_credential_invalid` | LobsterAI 本机凭据格式无效: {detail} | Invalid LobsterAI local credential format: {detail} |
+| `lobsterai_local_credential_missing_access_token` | LobsterAI 本机凭据缺少 accessToken，请先在客户端重新登录 | LobsterAI local credential is missing accessToken; sign in to the client again first |
+| `lobsterai_missing_access_token` | 该账号缺少有效的 LobsterAI accessToken，请重新登录或导入 | This account is missing a valid LobsterAI accessToken; sign in again or re-import |
+| `lobsterai_missing_business_code` | 响应缺少业务状态码 code：{detail} | Response is missing business status code: {detail} |
+| `lobsterai_missing_data` | 响应缺少 data 字段：{detail} | Response is missing the data field: {detail} |
+| `lobsterai_oauth_missing_access_token` | LobsterAI 授权响应缺少 accessToken | LobsterAI authorization response is missing accessToken |
+| `lobsterai_parse_context_failed` | 解析响应失败：{detail} | Failed to parse response: {detail} |
+| `lobsterai_refresh_missing_access_token` | 刷新 LobsterAI 令牌响应缺少 accessToken | LobsterAI token refresh response is missing accessToken |
+| `lobsterai_session_commit_failed` | 提交 LobsterAI 会话事务失败: {detail} | Failed to commit LobsterAI session transaction: {detail} |
+| `lobsterai_session_write_failed` | 写入 LobsterAI 会话项失败: {detail} | Failed to write LobsterAI session entry: {detail} |
+| `lobsterai_snapshot_missing_token` | 该账号快照缺少 LobsterAI 访问令牌，请重新登录或导入 | This account snapshot is missing the LobsterAI access token; sign in again or re-import |
+| `lobsterai_token_empty` | LobsterAI Token 不能为空 | LobsterAI token cannot be empty |
+| `lobsterai_token_invalid_or_expired` | LobsterAI Token 无效或已过期，请检查后重试 | LobsterAI token is invalid or expired; check it and try again |
+| `lobsterai_token_or_json_empty` | LobsterAI Token 或 JSON 不能为空 | LobsterAI token or JSON cannot be empty |
+
 ## logs
 
 | Key | zh-CN | en |
@@ -525,6 +718,7 @@
 | `minimax_auth_no_record` | MiniMax auth.json 中没有有效的登录记录，请先在客户端完成登录 | No valid sign-in record was found in MiniMax auth.json. Sign in with the client first. |
 | `minimax_auth_state_cleanup_failed` | 清理旧 MiniMax auth-state.json 失败：{detail} | Failed to clean up the old MiniMax auth-state.json: {detail} |
 | `minimax_business_code` | MiniMax 业务错误：{detail} | MiniMax business error: {detail} |
+| `minimax_claim_already_claimed` | 今日已领取签到积分 | Check-in credits already claimed today |
 | `minimax_claim_failed` | 领取 MiniMax 签到积分失败：{detail} | Failed to claim MiniMax check-in credits: {detail} |
 | `minimax_claim_missing_confirmation` | MiniMax 领取响应缺少确认状态，请刷新核实 | The MiniMax claim response is missing a confirmation status. Refresh to verify. |
 | `minimax_claim_parse_failed` | 解析 MiniMax 领取响应失败：{detail} | Failed to parse the MiniMax claim response: {detail} |
@@ -536,6 +730,10 @@
 | `minimax_code_selfcheck_failed` | MiniMax Code 写入自检失败，请检查配置后重新同步接入设置 | MiniMax Code write self-check failed. Check the config and re-sync the agent wiring. |
 | `minimax_config_decode_failed` | MiniMax 配置解码失败：{detail} | Failed to decode the MiniMax config: {detail} |
 | `minimax_context_failed` | MiniMax 操作失败：{detail} | MiniMax operation failed: {detail} |
+| `minimax_ctx_account_info` | 获取 MiniMax 账号信息 | Fetch MiniMax account info |
+| `minimax_ctx_claim_signin` | 领取 MiniMax 签到积分 | Claim MiniMax check-in credits |
+| `minimax_ctx_quota_query` | 查询 MiniMax 积分 | Query MiniMax credits |
+| `minimax_ctx_signin_status` | 查询 MiniMax 签到状态 | Query MiniMax check-in status |
 | `minimax_device_auth_denied` | 用户在 MiniMax 授权页拒绝了本次登录 | The user denied this sign-in on the MiniMax authorization page. |
 | `minimax_device_auth_expired` | MiniMax 设备授权已过期，请重新发起登录 | The MiniMax device authorization expired. Start sign-in again. |
 | `minimax_device_auth_missing_code` | MiniMax 设备授权响应缺少 device_code/user_code | The MiniMax device authorization response is missing device_code/user_code. |
@@ -629,10 +827,17 @@
 
 | Key | zh-CN | en |
 |---|---|---|
+| `plan_basic` | 基础套餐 | Basic plan |
 | `plan_default_undeletable` | 默认方案不可删除 | The default plan cannot be deleted |
 | `plan_empty_no_models` | 当前方案没有任何已启用的模型，无需修复漂移；请先在方案里启用模型 | This plan has no enabled models; nothing to repair. Enable models in the plan first. |
+| `plan_enterprise` | 企业版 | Enterprise plan |
+| `plan_free` | 免费版 | Free plan |
+| `plan_free_short` | 免费 | Free |
 | `plan_last_remaining` | 至少需保留 1 个方案 | At least one plan must remain |
 | `plan_name_required` | 方案名称不能为空 | Plan name is required |
+| `plan_pro` | 专业版 | Pro plan |
+| `plan_subscription` | 订阅版 | Subscription plan |
+| `plan_team` | 团队版 | Team plan |
 
 ## platform
 
@@ -797,9 +1002,65 @@
 
 | Key | zh-CN | en |
 |---|---|---|
+| `qoder_auth_dat_decode_failed` | auth.v1.dat 解码失败: {detail} | Failed to decode auth.v1.dat: {detail} |
+| `qoder_auth_file_not_found` | 未找到 Qoder CN 登录态文件: {detail} | Qoder CN sign-in state file not found: {detail} |
+| `qoder_auth_read_failed` | 读取 Qoder CN auth.v1.dat 失败: {detail} | Failed to read Qoder CN auth.v1.dat: {detail} |
+| `qoder_auth_response_parse_failed` | 解析 Qoder 授权响应失败: {detail} | Failed to parse Qoder authorization response: {detail} |
+| `qoder_bucket_claimable` | 本周期可领福利 | Claimable this cycle |
+| `qoder_bucket_claimed` | 本周期已领福利 | Claimed this cycle |
+| `qoder_campaign_business_code` | Qoder CN 活动接口返回异常业务码 {detail} | Qoder CN campaign API returned unexpected business code {detail} |
+| `qoder_campaign_fetch_failed` | 查询 Qoder CN 活动失败: {detail} | Failed to query Qoder CN campaigns: {detail} |
+| `qoder_campaign_invalid_id` | Qoder CN 活动 ID 包含非法字符，无法完成领取 | Qoder CN campaign ID contains invalid characters; claim cannot complete |
+| `qoder_campaign_list_invalid` | Qoder CN 活动列表格式异常，已中止领取 | Qoder CN campaign list has an unexpected format; claim aborted |
+| `qoder_campaign_missing_id` | Qoder CN 活动缺少有效 campaignId，无法完成领取 | Qoder CN campaign is missing a valid campaignId; claim cannot complete |
+| `qoder_campaign_parse_failed` | 解析 Qoder CN 活动响应失败: {detail} | Failed to parse Qoder CN campaign response: {detail} |
+| `qoder_claim_already_claimed` | 本周期已领取 Credits | Credits already claimed this cycle |
+| `qoder_claim_already_claimed_short` | 本周期已领取 | Already claimed this cycle |
+| `qoder_claim_completed` | 每日 Credits 领取已完成 | Daily Credits claim completed |
+| `qoder_claim_failed` | 领取 Qoder CN Credits 失败: {detail} | Failed to claim Qoder CN Credits: {detail} |
+| `qoder_claim_missing_confirmation` | Qoder CN 领取响应缺少确认状态，请刷新核实 | Qoder CN claim response is missing confirmation status; refresh to verify |
+| `qoder_claim_no_campaign` | 当前暂无可领取的 Credits 活动 | No claimable Credits campaign is currently available |
+| `qoder_claim_parse_failed` | 解析 Qoder CN 领取响应失败: {detail} | Failed to parse Qoder CN claim response: {detail} |
+| `qoder_claim_partial_business_code` | 后续活动返回业务码 {detail}，已保留已领取进度 | A later campaign returned business code {detail}; progress from earlier claims was kept |
+| `qoder_claim_partial_http` | 后续活动返回异常（HTTP {detail}），已保留已领取进度 | A later campaign returned an error (HTTP {detail}); progress from earlier claims was kept |
+| `qoder_claim_partial_missing_confirmation` | 后续活动缺少确认状态，已保留已领取进度 | A later campaign is missing confirmation status; progress from earlier claims was kept |
+| `qoder_claim_partial_parse_failed` | 后续活动响应解析失败，已保留已领取进度 | Failed to parse a later campaign response; progress from earlier claims was kept |
+| `qoder_claim_partial_request_failed` | 后续活动请求失败，已保留已领取进度 | A later campaign request failed; progress from earlier claims was kept |
+| `qoder_claim_success` | 成功领取 {detail} Credits | Claimed {detail} Credits |
+| `qoder_config_dir_create_failed` | 创建 Qoder CN 配置目录失败: {detail} | Failed to create Qoder CN config directory: {detail} |
+| `qoder_cookie_unsupported` | Qoder CN 不支持 Cookie 凭据模式 | Qoder CN does not support cookie credentials |
+| `qoder_ctx_claim_credits` | 领取 Qoder CN Credits | Claim Qoder CN Credits |
+| `qoder_ctx_query_campaigns` | 查询 Qoder CN 活动 | Query Qoder CN campaigns |
+| `qoder_ctx_refresh` | 刷新 Qoder 登录态 | Refresh Qoder sign-in state |
+| `qoder_json_missing_token` | JSON 中缺少 token 字段 | JSON is missing the token field |
+| `qoder_local_account_mismatch` | 本机当前登录的不是目标账号（本机 {detail}）。请先在 Qoder 客户端中切换到该账号，再执行采集。 | The account signed in on this machine is not the target account (local {detail}). Switch to that account in the Qoder client before capturing. |
+| `qoder_local_account_unknown` | 无法识别本机 Qoder 当前登录账号，请确认客户端已登录后再试 | Cannot identify the currently signed-in Qoder account on this machine; make sure the client is signed in and try again |
+| `qoder_local_auth_not_found` | 未找到 Qoder CN 本机登录态: {detail} | Qoder CN local sign-in state not found: {detail} |
+| `qoder_missing_target_uid` | 缺少目标账号 UID，无法校验本机登录态 | Missing target account UID; cannot verify local sign-in state |
+| `qoder_not_authorized_online` | 该账号尚未完成在线授权，请点击卡片上的「在线授权」完成一次登录以启用查额与签到 | This account has not completed online authorization. Click \"Online authorization\" on the card to sign in once and enable quota queries and check-in. |
+| `qoder_poll_failed` | 轮询 Qoder 登录态失败: {detail} | Failed to poll Qoder sign-in state: {detail} |
+| `qoder_poll_http` | Qoder 授权轮询返回 HTTP {detail} | Qoder authorization polling returned HTTP {detail} |
+| `qoder_poll_url_build_failed` | 构造 Qoder 轮询 URL 失败: {detail} | Failed to build Qoder polling URL: {detail} |
 | `qoder_refresh_business_error` | Qoder 刷新响应返回异常业务码：{detail} | Qoder refresh returned an unexpected business code: {detail} |
+| `qoder_refresh_failed` | 刷新 Qoder 登录态失败: {detail} | Failed to refresh Qoder sign-in state: {detail} |
+| `qoder_refresh_missing_token` | Qoder 刷新响应缺少 token | Qoder refresh response is missing token |
+| `qoder_refresh_parse_failed` | 解析 Qoder 刷新响应失败: {detail} | Failed to parse Qoder refresh response: {detail} |
+| `qoder_refresh_token_expired` | Qoder 刷新令牌已失效，请重新扫码/授权登录 | Qoder refresh token has expired; scan the QR code or authorize again |
 | `qoder_rsa_public_key_parse_failed` | 解析 Qoder RSA 公钥失败：{detail} | Failed to parse the Qoder RSA public key: {detail} |
 | `qoder_rsa_wrap_failed` | RSA 包裹 AES 密钥失败：{detail} | Failed to wrap the AES key with RSA: {detail} |
+| `qoder_snapshot_missing` | 该账号缺少本机 auth.v1.dat 快照，无法写入客户端会话 | This account is missing the local auth.v1.dat snapshot; cannot write the client session |
+| `qoder_snapshot_missing_auth_dat` | 快照中缺少 auth.v1.dat | Snapshot is missing auth.v1.dat |
+| `qoder_token_empty` | Qoder Token 不能为空 | Qoder token cannot be empty |
+| `qoder_token_invalid_header` | Qoder Token 包含非法请求头字符 | Qoder token contains invalid header characters |
+
+## quota
+
+| Key | zh-CN | en |
+|---|---|---|
+| `quota_bucket_available` | 可用额度 | Available quota |
+| `quota_bucket_available_credits` | 可用积分 | Available credits |
+| `quota_bucket_quota` | 额度 | Quota |
+| `quota_unit_credits` | 积分 | credits |
 
 ## safe
 
@@ -959,7 +1220,70 @@
 
 | Key | zh-CN | en |
 |---|---|---|
+| `workbuddy_access_denied` | WorkBuddy 拒绝访问 ({detail}) | WorkBuddy access denied ({detail}) |
+| `workbuddy_account_query_url_build_failed` | 构造 WorkBuddy 账号查询 URL 失败: {detail} | Failed to build WorkBuddy account query URL: {detail} |
 | `workbuddy_auth_expired` | WorkBuddy 客户端当前已退出登录，请先在客户端重新登录 | WorkBuddy client is signed out. Please sign in again in WorkBuddy |
+| `workbuddy_auth_expired_code` | WorkBuddy 登录态已失效 ({detail}) | WorkBuddy sign-in state expired ({detail}) |
+| `workbuddy_auth_expired_msg` | WorkBuddy 登录态已失效: {detail} | WorkBuddy sign-in state expired: {detail} |
+| `workbuddy_auth_status_http` | WorkBuddy 授权状态接口返回 HTTP {detail} | WorkBuddy authorization status API returned HTTP {detail} |
+| `workbuddy_auth_status_missing_state` | WorkBuddy 授权状态缺少 state | WorkBuddy authorization status is missing state |
+| `workbuddy_auth_status_parse_failed` | 解析 WorkBuddy 授权状态失败: {detail} | Failed to parse WorkBuddy authorization status: {detail} |
+| `workbuddy_auth_status_request_failed` | 请求 WorkBuddy 授权状态失败: {detail} | Failed to request WorkBuddy authorization status: {detail} |
+| `workbuddy_bucket_checkin_streak` | 签到累计 (连签 {detail} 天) | Check-in total ({detail}-day streak) |
+| `workbuddy_bucket_checkin_total` | 签到累计积分 | Total check-in credits |
+| `workbuddy_checkin_response_parse_failed` | 解析 WorkBuddy 签到响应失败: {detail} | Failed to parse WorkBuddy check-in response: {detail} |
+| `workbuddy_checkin_status_error` | 查询 WorkBuddy 签到状态异常 ({detail}) | Unexpected WorkBuddy check-in status response ({detail}) |
+| `workbuddy_checkin_status_query_failed` | 查询签到状态失败 | Failed to query check-in status |
+| `workbuddy_checkin_status_request_failed` | 查询 WorkBuddy 签到状态失败: {detail} | Failed to query WorkBuddy check-in status: {detail} |
+| `workbuddy_claim_error` | WorkBuddy 每日签到返回异常 ({detail}) | WorkBuddy daily check-in returned an error ({detail}) |
+| `workbuddy_claim_failed` | 签到未成功 | Check-in did not succeed |
+| `workbuddy_claim_missing_result` | WorkBuddy 每日签到响应缺少有效结果字段，请刷新核实状态 | WorkBuddy daily check-in response is missing a valid result field; refresh to verify |
+| `workbuddy_claim_request_failed` | WorkBuddy 每日签到请求失败: {detail} | WorkBuddy daily check-in request failed: {detail} |
+| `workbuddy_claim_response_read_failed` | 读取 WorkBuddy 签到响应失败: {detail} | Failed to read WorkBuddy check-in response: {detail} |
+| `workbuddy_claim_status_unknown` | WorkBuddy 签到状态未知，为避免重复请求已中止领取 | WorkBuddy check-in status is unknown; claim aborted to avoid duplicate requests |
+| `workbuddy_claim_success` | 成功领取 {detail} 积分 | Claimed {detail} credits |
+| `workbuddy_client_not_found_for_decrypt` | 未找到本机 WorkBuddy 客户端，无法解密 sym-v1 凭据 | Local WorkBuddy client not found; cannot decrypt sym-v1 credentials |
+| `workbuddy_config_dir_create_failed` | 创建 WorkBuddy 配置目录失败: {detail} | Failed to create WorkBuddy config directory: {detail} |
+| `workbuddy_cookie_unsupported` | WorkBuddy 不支持 Cookie 凭据模式 | WorkBuddy does not support cookie credentials |
+| `workbuddy_credential_format_unsupported` | 不支持的 WorkBuddy 凭据格式 | Unsupported WorkBuddy credential format |
+| `workbuddy_credential_invalid_json` | WorkBuddy 凭据不是合法 JSON: {detail} | WorkBuddy credential is not valid JSON: {detail} |
+| `workbuddy_credential_read_failed` | 读取 WorkBuddy 凭据文件失败: {detail} | Failed to read WorkBuddy credential file: {detail} |
+| `workbuddy_ctx_daily_checkin` | WorkBuddy 每日签到 | WorkBuddy daily check-in |
+| `workbuddy_ctx_query_status` | 查询 WorkBuddy 状态 | Query WorkBuddy status |
+| `workbuddy_ctx_quota_summary` | 查询 WorkBuddy 额度汇总 | Query WorkBuddy quota summary |
+| `workbuddy_ctx_refresh` | 刷新 WorkBuddy 登录态 | Refresh WorkBuddy sign-in state |
+| `workbuddy_decrypt_failed` | WorkBuddy 加密凭据解密失败 ({detail}) | Failed to decrypt WorkBuddy encrypted credentials ({detail}) |
+| `workbuddy_decrypt_helper_invalid_output` | WorkBuddy 解密助手返回无效输出 | WorkBuddy decrypt helper returned invalid output |
+| `workbuddy_decrypt_helper_timeout` | WorkBuddy 解密助手执行超时 | WorkBuddy decrypt helper timed out |
+| `workbuddy_decrypt_helper_wait_failed` | 等待 WorkBuddy 解密助手失败: {detail} | Failed while waiting for the WorkBuddy decrypt helper: {detail} |
+| `workbuddy_encrypted_credential_needs_runtime` | 加密凭据需要本机 WorkBuddy 运行时解密 | Encrypted credentials require the local WorkBuddy runtime to decrypt |
+| `workbuddy_endpoint_not_allowed` | WorkBuddy 端点不在受信任的官方 HTTPS 白名单内 | WorkBuddy endpoint is not in the trusted official HTTPS allowlist |
+| `workbuddy_endpoint_not_standard_https` | WorkBuddy 端点必须为无路径与查询参数的标准 HTTPS 地址 | WorkBuddy endpoint must be a standard HTTPS address without path or query parameters |
+| `workbuddy_endpoint_url_invalid` | WorkBuddy 端点 URL 格式无效 | Invalid WorkBuddy endpoint URL format |
+| `workbuddy_input_empty` | 输入凭据不能为空 | Credential input cannot be empty |
+| `workbuddy_json_invalid` | WorkBuddy JSON 格式无效: {detail} | Invalid WorkBuddy JSON: {detail} |
+| `workbuddy_json_missing_token` | JSON 中缺少 token/accessToken 字段 | JSON is missing the token/accessToken field |
+| `workbuddy_local_credential_not_found` | 未找到 WorkBuddy 本机登录凭据: {detail} | WorkBuddy local sign-in credential not found: {detail} |
+| `workbuddy_oauth_account_ambiguous` | WorkBuddy 授权完成但无法唯一确认账号身份（接口未返回或存在多个账号），请重试或改用本机导入 | WorkBuddy authorization completed but the account identity could not be uniquely confirmed (the API returned nothing or multiple accounts); try again or use local import |
+| `workbuddy_oauth_missing_uid` | WorkBuddy 授权成功但未获取到账号 UID | WorkBuddy authorization succeeded but no account UID was returned |
+| `workbuddy_refresh_failed` | 刷新 WorkBuddy 登录态失败: {detail} | Failed to refresh WorkBuddy sign-in state: {detail} |
+| `workbuddy_refresh_failed_msg` | 刷新 WorkBuddy 登录态失败: {detail} | Failed to refresh WorkBuddy sign-in state: {detail} |
+| `workbuddy_refresh_missing_access_token` | WorkBuddy 刷新响应缺少 accessToken | WorkBuddy refresh response is missing accessToken |
+| `workbuddy_refresh_parse_failed` | 解析 WorkBuddy 刷新响应失败: {detail} | Failed to parse WorkBuddy refresh response: {detail} |
+| `workbuddy_refresh_rejected` | WorkBuddy 刷新被拒绝 | WorkBuddy refresh rejected |
+| `workbuddy_refresh_token_expired` | WorkBuddy 刷新令牌已失效，请重新登录或导入本机登录态 | WorkBuddy refresh token has expired; sign in again or re-import the local sign-in state |
+| `workbuddy_runtime_start_failed` | 无法启动 WorkBuddy 运行时解密凭据: {detail} | Failed to start the WorkBuddy runtime to decrypt credentials: {detail} |
+| `workbuddy_session_missing_fields` | WorkBuddy 会话缺少 account.uid 或 auth.accessToken | WorkBuddy session is missing account.uid or auth.accessToken |
+| `workbuddy_session_missing_uid` | WorkBuddy 会话缺少有效的 account.uid | WorkBuddy session is missing a valid account.uid |
+| `workbuddy_session_serialize_failed` | 序列化 WorkBuddy 会话失败: {detail} | Failed to serialize WorkBuddy session: {detail} |
+| `workbuddy_snapshot_base64_decode_failed` | 快照 Base64 解码失败: {detail} | Failed to decode snapshot Base64: {detail} |
+| `workbuddy_snapshot_decode_failed` | 快照解码失败: {detail} | Failed to decode snapshot: {detail} |
+| `workbuddy_snapshot_missing_file` | 快照中缺少 {detail} | Snapshot is missing {detail} |
+| `workbuddy_status_parse_failed` | 解析 WorkBuddy 状态响应失败: {detail} | Failed to parse WorkBuddy status response: {detail} |
+| `workbuddy_token_invalid_header` | Token 包含非法请求头字符 | Token contains invalid header characters |
+| `workbuddy_token_poll_failed` | 轮询 WorkBuddy Token 失败: {detail} | Failed to poll WorkBuddy token: {detail} |
+| `workbuddy_token_poll_http` | 轮询 WorkBuddy Token 异常：HTTP {detail} | WorkBuddy token polling error: HTTP {detail} |
+| `workbuddy_token_poll_url_build_failed` | 构造 WorkBuddy Token 轮询 URL 失败: {detail} | Failed to build WorkBuddy token polling URL: {detail} |
 
 ## zcode
 

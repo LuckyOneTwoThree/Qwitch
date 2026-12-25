@@ -2896,9 +2896,10 @@ pub(super) async fn handle_http_connection(
             .map(|a| &a.detail)
             .collect();
         let moderation_blocked = !moderation_details.is_empty()
-            && moderation_details
-                .iter()
-                .all(|d| d.contains(crate::gateway::doubao::DOUBAO_MODERATION_MARKER));
+            && moderation_details.iter().all(|d| {
+                d.contains(crate::gateway::doubao::DOUBAO_MODERATION_ERROR)
+                    || d.contains(crate::gateway::doubao::DOUBAO_MODERATION_MARKER)
+            });
         let final_tool_id = infer_trace_tool_id(&requested_model, &attempts);
         let trace = RoutingTraceItem {
             id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),

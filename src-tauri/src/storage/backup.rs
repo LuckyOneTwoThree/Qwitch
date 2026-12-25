@@ -70,7 +70,7 @@ pub enum BackupError {
     UnsupportedVersion,
     #[error("ERR_BACKUP_HEADER_TOO_LARGE")]
     HeaderTooLarge,
-    #[error("ERR_BACKUP_INVALID_HEADER")]
+    #[error("ERR_BACKUP_INVALID_HEADER|{0}")]
     InvalidHeader(String),
     #[error("ERR_BACKUP_SCHEMA_TOO_NEW")]
     SchemaTooNew,
@@ -2763,6 +2763,15 @@ mod tests {
             std::env::temp_dir().join(format!("qwitch_backup_test_{}_{}", name, Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn invalid_header_error_keeps_detail_for_localization() {
+        let err = BackupError::InvalidHeader("Truncated header".into());
+        assert_eq!(
+            err.to_string(),
+            "ERR_BACKUP_INVALID_HEADER|Truncated header"
+        );
     }
 
     #[test]

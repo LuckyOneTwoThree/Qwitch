@@ -468,6 +468,16 @@ async fn fetch_release_via_redirect(client: &reqwest::Client) -> Result<AppUpdat
     })
 }
 
+/// 两条取版本路径都失败时的错误串：用 `|` 接嵌套码，前端词典才能本地化；
+/// 旧实现用 `；` 拼接，前端会把整段当 code 查词典失败而显示裸码。
+fn combine_update_check_errors(api_error: &str, fallback_error: &str) -> String {
+    if api_error.starts_with("ERR_UPDATE_CHECK_FAILED|") {
+        format!("{api_error} / {fallback_error}")
+    } else {
+        format!("ERR_UPDATE_CHECK_FAILED|{api_error} / {fallback_error}")
+    }
+}
+
 #[tauri::command]
 pub async fn check_app_update() -> Result<AppUpdateInfo, String> {
     let client = build_client(20)?;
@@ -477,7 +487,7 @@ pub async fn check_app_update() -> Result<AppUpdateInfo, String> {
             let fallback_client = build_client_no_redirect(20)?;
             fetch_release_via_redirect(&fallback_client)
                 .await
-                .map_err(|fallback_error| format!("{api_error}；{fallback_error}"))
+                .map_err(|fallback_error| combine_update_check_errors(&api_error, &fallback_error))
         }
     }
 }
@@ -815,6 +825,25 @@ mod tests {
             browser_download_url: format!("https://github.com/x/y/releases/download/v1/{name}"),
             size: 1024,
         }
+    }
+
+    #[test]
+    fn combined_update_check_error_keeps_nested_codes_localizable() {
+        let msg = combine_update_check_errors(
+            "ERR_UPDATE_CHECK_FAILED|rate limited",
+            "ERR_UPDATE_URL_NOT_ALLOWED",
+        );
+        assert_eq!(
+            msg,
+            "ERR_UPDATE_CHECK_FAILED|rate limited / ERR_UPDATE_URL_NOT_ALLOWED"
+        );
+        let msg =
+            combine_update_check_errors("ERR_UPDATE_URL_NOT_ALLOWED", "ERR_UPDATE_URL_NOT_ALLOWED");
+        assert_eq!(
+            msg,
+            "ERR_UPDATE_CHECK_FAILED|ERR_UPDATE_URL_NOT_ALLOWED / ERR_UPDATE_URL_NOT_ALLOWED"
+        );
+        assert!(!msg.contains("；"));
     }
 
     #[test]

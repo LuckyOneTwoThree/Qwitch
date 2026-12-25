@@ -388,6 +388,12 @@ describe("i18n dictionaries & engine", () => {
           "ERR_LOBSTERAI_CLAIM_WITH_STREAK|ERR_LOBSTERAI_CLAIM_SUCCESS|5ERR_LOBSTERAI_CLAIM_STREAK|3"
         )
       ).toBe("每日签到成功 +5 积分（已连续 3 天）");
+      expect(
+        localizeBackendError("ERR_LOBSTERAI_CLAIM_COMPLETED_WITH_DAY|3/30")
+      ).toBe("每日签到已完成（第 3/30 天）");
+      expect(
+        localizeBackendError("ERR_LOBSTERAI_CLAIM_COMPLETED_WITH_STREAK|3")
+      ).toBe("每日签到已完成（已连续 3 天）");
 
       setGlobalLocale("en", false);
       expect(

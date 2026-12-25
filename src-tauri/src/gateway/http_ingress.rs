@@ -731,28 +731,12 @@ pub(super) async fn handle_http_connection(
                 detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
             }],
         };
-        let body = if path == "/v1/messages" {
-            json!({
-                "type": "error",
-                "error": {
-                    "type": "permission_error",
-                    "message": "ERR_GATEWAY_AGENT_PAUSED"
-                }
-            })
-        } else {
-            json!({
-                "error": {
-                    "message": "ERR_GATEWAY_AGENT_PAUSED",
-                    "type": "agent_paused_by_user",
-                    "code": "agent_paused_by_user"
-                }
-            })
-        };
+        let body = agent_paused_body(&path);
         let resp = write_http_response(
             stream_from_reader(reader),
             "403 Forbidden",
             "application/json",
-            body.to_string().as_bytes(),
+            body.as_bytes(),
             &[],
         )
         .await;
@@ -1291,28 +1275,12 @@ pub(super) async fn handle_http_connection(
                 // 冷却宽限期可能长达十余秒：醒来后再确认 Agent 未被用户手动暂停，
                 // 否则会在暂停期间继续把请求打给上游。
                 if runtime.is_agent_paused(&caller_agent_id) {
-                    let body = if path == "/v1/messages" {
-                        json!({
-                            "type": "error",
-                            "error": {
-                                "type": "permission_error",
-                                "message": "ERR_GATEWAY_AGENT_PAUSED"
-                            }
-                        })
-                    } else {
-                        json!({
-                            "error": {
-                                "message": "ERR_GATEWAY_AGENT_PAUSED",
-                                "type": "agent_paused_by_user",
-                                "code": "agent_paused_by_user"
-                            }
-                        })
-                    };
+                    let body = agent_paused_body(&path);
                     return write_http_response(
                         stream,
                         "403 Forbidden",
                         "application/json",
-                        body.to_string().as_bytes(),
+                        body.as_bytes(),
                         &[],
                     )
                     .await;
@@ -2841,28 +2809,12 @@ pub(super) async fn handle_http_connection(
                 simulated: false,
                 attempts,
             };
-            let body = if path == "/v1/messages" {
-                json!({
-                    "type": "error",
-                    "error": {
-                        "type": "permission_error",
-                        "message": "ERR_GATEWAY_AGENT_PAUSED"
-                    }
-                })
-            } else {
-                json!({
-                    "error": {
-                        "message": "ERR_GATEWAY_AGENT_PAUSED",
-                        "type": "agent_paused_by_user",
-                        "code": "agent_paused_by_user"
-                    }
-                })
-            };
+            let body = agent_paused_body(&path);
             let resp = write_http_response(
                 stream,
                 "403 Forbidden",
                 "application/json",
-                body.to_string().as_bytes(),
+                body.as_bytes(),
                 &[],
             )
             .await;
@@ -3292,6 +3244,34 @@ fn format_rate_limit_trace_detail(is_session_cap: bool, cool_sec: u64, body_txt:
     }
 }
 
+/// Agent 被手动暂停时给外部客户端的可读文案（ERR 码只放 `error_code`/`code` 字段）。
+const AGENT_PAUSED_MESSAGE: &str = "This agent was paused manually in Qwitch. Resume it in Qwitch and retry; it also resumes automatically after an app restart.";
+
+/// 构造 403「Agent 已暂停」响应体：按入站协议返回标准错误体，`message` 用可读文案，
+/// ERR 码放 `error_code`，避免 Claude Code / Codex / opencode 把裸码直接展示给用户。
+fn agent_paused_body(path: &str) -> String {
+    if path == "/v1/messages" {
+        json!({
+            "type": "error",
+            "error": {
+                "type": "permission_error",
+                "message": AGENT_PAUSED_MESSAGE,
+                "code": "ERR_GATEWAY_AGENT_PAUSED",
+            }
+        })
+    } else {
+        json!({
+            "error": {
+                "message": AGENT_PAUSED_MESSAGE,
+                "type": "agent_paused_by_user",
+                "code": "agent_paused_by_user",
+                "error_code": "ERR_GATEWAY_AGENT_PAUSED",
+            }
+        })
+    }
+    .to_string()
+}
+
 /// 冷却中的 429 文案：池名可能是 ERR 码，先转成可读名再拼进给外部客户端的句子。
 fn cooldown_friendly_message(pool_name: &str, secs: u64) -> String {
     format!(
@@ -3334,11 +3314,44 @@ fn is_terminal_refresh_error(err: &crate::adapter::AdapterError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        cooldown_friendly_message, format_rate_limit_trace_detail, is_terminal_refresh_error,
-        moderation_blocked_payload,
+        agent_paused_body, cooldown_friendly_message, format_rate_limit_trace_detail,
+        is_terminal_refresh_error, moderation_blocked_payload,
     };
     use crate::adapter::AdapterError;
     use crate::domain::UnifiedErrorCode;
+
+    #[test]
+    fn agent_paused_body_keeps_err_code_out_of_message() {
+        let anthropic: serde_json::Value =
+            serde_json::from_str(&agent_paused_body("/v1/messages")).expect("valid json");
+        let msg = anthropic["error"]["message"].as_str().expect("message");
+        assert!(!msg.starts_with("ERR_"), "message 不能是裸 ERR 码: {msg}");
+        assert_eq!(
+            anthropic["error"]["type"].as_str(),
+            Some("permission_error")
+        );
+        assert_eq!(
+            anthropic["error"]["code"].as_str(),
+            Some("ERR_GATEWAY_AGENT_PAUSED")
+        );
+
+        let openai: serde_json::Value =
+            serde_json::from_str(&agent_paused_body("/v1/chat/completions")).expect("valid json");
+        let msg = openai["error"]["message"].as_str().expect("message");
+        assert!(!msg.starts_with("ERR_"), "message 不能是裸 ERR 码: {msg}");
+        assert_eq!(
+            openai["error"]["type"].as_str(),
+            Some("agent_paused_by_user")
+        );
+        assert_eq!(
+            openai["error"]["code"].as_str(),
+            Some("agent_paused_by_user")
+        );
+        assert_eq!(
+            openai["error"]["error_code"].as_str(),
+            Some("ERR_GATEWAY_AGENT_PAUSED")
+        );
+    }
 
     #[test]
     fn cooldown_message_never_exposes_raw_err_pool_name() {

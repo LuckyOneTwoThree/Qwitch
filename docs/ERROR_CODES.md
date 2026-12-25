@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 1305 个错误码。
+共 1309 个错误码。
 
 ## account
 
@@ -721,6 +721,8 @@
 | `lobsterai_auth_url_build_failed` | 构造 LobsterAI 授权链接失败: {detail} | Failed to build LobsterAI authorization URL: {detail} |
 | `lobsterai_auth_url_params_build_failed` | 构造 LobsterAI 授权链接参数失败: {detail} | Failed to build LobsterAI authorization URL parameters: {detail} |
 | `lobsterai_business_code` | 业务码 {detail} | Business code {detail} |
+| `lobsterai_claim_completed_with_day` | 每日签到已完成（第 {detail} 天） | Daily check-in completed (day {detail}) |
+| `lobsterai_claim_completed_with_streak` | 每日签到已完成（已连续 {detail} 天） | Daily check-in completed (streak: {detail} days) |
 | `lobsterai_claim_day` | （第 {detail} 天） |  (day {detail}) |
 | `lobsterai_claim_missing_business_code` | 领取 LobsterAI 每日签到响应缺少业务状态码 | LobsterAI daily check-in claim response is missing business status code |
 | `lobsterai_claim_no_campaign` | 当前账号暂无可用的每日签到活动 | No daily check-in campaign is currently available for this account |
@@ -827,7 +829,9 @@
 | `minimax_context_failed` | MiniMax 操作失败：{detail} | MiniMax operation failed: {detail} |
 | `minimax_ctx_account_info` | 获取 MiniMax 账号信息 | Fetch MiniMax account info |
 | `minimax_ctx_claim_signin` | 领取 MiniMax 签到积分 | Claim MiniMax check-in credits |
+| `minimax_ctx_device_auth` | MiniMax 设备授权 | MiniMax device authorization |
 | `minimax_ctx_quota_query` | 查询 MiniMax 积分 | Query MiniMax credits |
+| `minimax_ctx_signin_refresh` | 刷新 MiniMax 签到状态 | Refresh MiniMax check-in status |
 | `minimax_ctx_signin_status` | 查询 MiniMax 签到状态 | Query MiniMax check-in status |
 | `minimax_device_auth_denied` | 用户在 MiniMax 授权页拒绝了本次登录 | The user denied this sign-in on the MiniMax authorization page. |
 | `minimax_device_auth_expired` | MiniMax 设备授权已过期，请重新发起登录 | The MiniMax device authorization expired. Start sign-in again. |

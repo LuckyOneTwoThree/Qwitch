@@ -1,0 +1,350 @@
+[
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": true,
+    "concurrency_limit": false,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": null,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "codearts_apig_0602",
+    "risk_challenge": false,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": true,
+    "concurrency_limit": false,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": null,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "codearts_apig_0301",
+    "risk_challenge": false,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": false,
+    "concurrency_limit": true,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": null,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "codearts_tm_00001041",
+    "risk_challenge": false,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": false,
+    "concurrency_limit": true,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": 429,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "trae_4011_rate_limit",
+    "risk_challenge": false,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": false,
+    "concurrency_limit": false,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": 502,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "trae_access_rejected",
+    "risk_challenge": true,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": false,
+    "concurrency_limit": true,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": 429,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": true,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "minimax_1008_base_resp",
+    "risk_challenge": false,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": false,
+    "concurrency_limit": true,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": 429,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": true,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "minimax_1008_code",
+    "risk_challenge": false,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": false,
+    "concurrency_limit": false,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": null,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "workbuddy_10085",
+    "risk_challenge": false,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": true,
+    "account_unusable_recovery_ms": 1796780867000,
+    "auth_expired": false,
+    "concurrency_limit": false,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": 502,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "lobsterai_account_banned",
+    "risk_challenge": false,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": false,
+    "concurrency_limit": false,
+    "doubao_moderation_block": true,
+    "error_code_in_success_body": 502,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "doubao_moderation_502",
+    "risk_challenge": false,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": false,
+    "concurrency_limit": false,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": 502,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "doubao_risk_403",
+    "risk_challenge": true,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": true,
+    "concurrency_limit": false,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": 401,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "generic_401",
+    "risk_challenge": false,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": false,
+    "concurrency_limit": true,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": 429,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "generic_429",
+    "risk_challenge": false,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": false,
+    "concurrency_limit": false,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": 502,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "generic_500",
+    "risk_challenge": false,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": false,
+    "concurrency_limit": false,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": 502,
+    "first_sse_error_frame": {
+      "code": 502,
+      "message": "上游超时"
+    },
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "sse_error_frame",
+    "risk_challenge": false,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": false,
+    "concurrency_limit": false,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": 429,
+    "first_sse_error_frame": {
+      "code": 429,
+      "message": "都在冷却"
+    },
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "sse_cooldown_frame",
+    "risk_challenge": false,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": false,
+    "concurrency_limit": false,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": 502,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "success_body_error",
+    "risk_challenge": false,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": false,
+    "concurrency_limit": false,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": null,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "success_body_null_error",
+    "risk_challenge": false,
+    "transient_transport": false
+  },
+  {
+    "account_unusable": false,
+    "account_unusable_recovery_ms": null,
+    "auth_expired": false,
+    "concurrency_limit": false,
+    "doubao_moderation_block": false,
+    "error_code_in_success_body": null,
+    "first_sse_error_frame": null,
+    "model_scoped_rate_limit": {
+      "minimax_code_cn": false,
+      "trae_cn": false,
+      "workbuddy": true,
+      "workbuddy_session_cap": false
+    },
+    "name": "transient_transport",
+    "risk_challenge": false,
+    "transient_transport": true
+  }
+]

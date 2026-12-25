@@ -2210,6 +2210,24 @@ mod tests {
     /// 真实线上响应：`/api/user/quota` 只描述免费池（300），而用户实有 1004.21 积分
     /// （含每日签到与邀请奖励）。旧实现只报免费池 → 界面显示「剩余 104」，比实际少 900。
     #[test]
+    fn protocol_fixture_lobsterai_quota_matches_golden() {
+        use crate::protocol_fixtures::{
+            assert_protocol_golden, normalize_quota, pretty_json, read_protocol_json,
+        };
+
+        let fixture = read_protocol_json("quota/upstream/lobsterai.json");
+        let snap = LobsterAiAdapter::build_quota_snapshot(
+            &fixture["raw_quota"],
+            Some(&fixture["profile_summary"]),
+            ClaimStatus::Claimed,
+        );
+        assert_protocol_golden(
+            "quota/lobsterai.golden.json",
+            &pretty_json(&normalize_quota(&snap)),
+        );
+    }
+
+    #[test]
     fn build_quota_snapshot_aggregates_profile_summary_credit_items() {
         let raw_quota = serde_json::json!({
             "freeCreditsTotal": 300,

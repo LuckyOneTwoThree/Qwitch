@@ -1,0 +1,38 @@
+{
+  "success": true,
+  "code": 0,
+  "data": {
+    "chat": [
+      {
+        "key": "qoder-model",
+        "display_name": "Qoder Model",
+        "price_factor": 1,
+        "enable": true,
+        "context_window": 128000
+      },
+      {
+        "key": "qoder-free",
+        "display_name": "Qoder Free",
+        "price_factor": 0,
+        "enable": true
+      }
+    ],
+    "code": [
+      {
+        "key": "qoder-code",
+        "display_name": "Qoder Code",
+        "price_factor": 0.5,
+        "enable": true,
+        "context_window": 200000
+      }
+    ],
+    "agent": [
+      {
+        "key": "qoder-agent",
+        "display_name": "Qoder Agent",
+        "price_factor": 1,
+        "enable": false
+      }
+    ]
+  }
+}

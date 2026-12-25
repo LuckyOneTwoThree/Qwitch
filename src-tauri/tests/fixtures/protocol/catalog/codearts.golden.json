@@ -1,0 +1,23 @@
+[
+  {
+    "contextSource": "live",
+    "contextWindow": 128000,
+    "displayName": "CodeArts X",
+    "family": "Other",
+    "id": "codearts-x",
+    "isFree": false,
+    "maxOutputTokens": 8192,
+    "source": "live",
+    "vendorWireId": "codearts-x"
+  },
+  {
+    "contextSource": "live",
+    "contextWindow": 64000,
+    "displayName": "CodeArts Lite",
+    "family": "Other",
+    "id": "codearts-lite",
+    "isFree": false,
+    "source": "live",
+    "vendorWireId": "codearts-lite"
+  }
+]

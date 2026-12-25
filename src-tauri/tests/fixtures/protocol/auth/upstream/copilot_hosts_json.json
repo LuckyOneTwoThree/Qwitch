@@ -1,0 +1,6 @@
+{
+  "github.com": {
+    "oauth_token": "test-oauth-token",
+    "user": "test-user"
+  }
+}

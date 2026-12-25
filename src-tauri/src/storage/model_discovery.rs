@@ -1467,7 +1467,7 @@ pub(crate) async fn probe_lobsterai_models(
 }
 
 /// 解析龙虾 `/api/models/available`：`{ code: 0, data: [ { modelId|id, displayName|name } ] }`。
-fn parse_lobsterai_models(json: &Value) -> Vec<UpstreamModelOption> {
+pub(crate) fn parse_lobsterai_models(json: &Value) -> Vec<UpstreamModelOption> {
     if json.get("code").and_then(Value::as_i64).unwrap_or(0) != 0 {
         return Vec::new();
     }

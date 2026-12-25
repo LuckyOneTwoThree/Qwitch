@@ -114,6 +114,7 @@ jobs:
       # 发版入口与 ci.yml 同口径：i18n / UI / 文档三道审计 + 错误码文档漂移检查
       - run: npm run audit:i18n && npm run audit:ui
       - run: npm run audit:docs
+      - run: npm run audit:fixtures
       - run: npm run docs:i18n && git diff --exit-code docs/ERROR_CODES.md
       - run: npm run build
       - run: npm test

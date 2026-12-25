@@ -1,0 +1,18 @@
+event: SSE_ACK
+data: {"ack_client_meta":{"conversation_id":"9988776655"}}
+
+event: STREAM_CHUNK
+data: {"message_id":"m1","patch_op":[{"patch_object":1,"patch_type":2,"patch_value":{"content_block":[{"block_id":"b_think","block_type":10040,"parent_id":"","content":{"text_block":{"text":"先想"}}}]}}]}
+
+event: CHUNK_DELTA
+data: {"text":"一下"}
+
+event: STREAM_CHUNK
+data: {"message_id":"m1","patch_op":[{"patch_object":1,"patch_type":2,"patch_value":{"content_block":[{"block_id":"b_text","block_type":10000,"parent_id":"","content":{"text_block":{"text":"你好"}}}]}}]}
+
+event: CHUNK_DELTA
+data: {"text":"世界"}
+
+event: SSE_REPLY_END
+data: {"end_type":3}
+

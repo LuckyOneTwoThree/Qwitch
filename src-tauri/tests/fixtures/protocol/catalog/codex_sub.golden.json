@@ -1,0 +1,20 @@
+[
+  {
+    "contextWindow": 272000,
+    "displayName": "GPT-5.4",
+    "family": "GPT",
+    "id": "gpt-5.4",
+    "isFree": false,
+    "source": "live",
+    "vendorWireId": "gpt-5.4"
+  },
+  {
+    "contextWindow": 272000,
+    "displayName": "GPT-5.3 Codex",
+    "family": "GPT",
+    "id": "gpt-5.3-codex",
+    "isFree": false,
+    "source": "live",
+    "vendorWireId": "gpt-5.3-codex"
+  }
+]

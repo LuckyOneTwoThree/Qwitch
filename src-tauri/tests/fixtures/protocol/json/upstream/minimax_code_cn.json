@@ -1,0 +1,29 @@
+{
+  "id": "msg_fixed",
+  "type": "message",
+  "role": "assistant",
+  "content": [
+    {
+      "type": "thinking",
+      "thinking": "先想"
+    },
+    {
+      "type": "text",
+      "text": "你好世界"
+    },
+    {
+      "type": "tool_use",
+      "id": "toolu_fixed",
+      "name": "read_file",
+      "input": {
+        "path": "a.txt"
+      }
+    }
+  ],
+  "stop_reason": "tool_use",
+  "usage": {
+    "input_tokens": 12,
+    "output_tokens": 4,
+    "cache_read_input_tokens": 2
+  }
+}

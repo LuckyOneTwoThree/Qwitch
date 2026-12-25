@@ -1,0 +1,14 @@
+{
+  "data": [
+    {
+      "id": "deepseek-chat",
+      "name": "DeepSeek Chat",
+      "context_length": 64000
+    },
+    {
+      "id": "deepseek-reasoner",
+      "name": "DeepSeek Reasoner",
+      "context_length": 64000
+    }
+  ]
+}

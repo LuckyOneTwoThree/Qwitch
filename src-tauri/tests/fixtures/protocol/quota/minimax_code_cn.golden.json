@@ -1,0 +1,16 @@
+{
+  "buckets": [
+    {
+      "hasTotal": true,
+      "key": "credits",
+      "label": "可用积分",
+      "remaining": 1100.0,
+      "resetAt": "2023-11-14T22:13:20+00:00",
+      "total": 1500.0,
+      "unit": "积分",
+      "used": 400.0
+    }
+  ],
+  "claimStatus": "available",
+  "planName": null
+}

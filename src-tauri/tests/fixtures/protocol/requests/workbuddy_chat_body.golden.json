@@ -1,0 +1,38 @@
+{
+  "max_tokens": 1024,
+  "messages": [
+    {
+      "content": "You are Claude Code, an AI coding agent.",
+      "role": "system"
+    },
+    {
+      "content": [
+        {
+          "text": "请读取 a.txt",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "content": " ",
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"path\":\"a.txt\"}",
+            "name": "read_file"
+          },
+          "id": "call_fixed",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "content": "hello",
+      "role": "tool",
+      "tool_call_id": "call_fixed"
+    }
+  ],
+  "model": "kimi-k3.1-pro"
+}

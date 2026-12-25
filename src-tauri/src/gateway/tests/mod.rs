@@ -30,7 +30,9 @@ use crate::gateway::trae::{
     trae_error_response, trae_first_error, trae_request_builder, trae_sse_to_openai,
     TraeNativeCall, TraeRetryCtx,
 };
-use crate::gateway::upstream_call::{call_upstream_member, parse_upstream_response_body};
+use crate::gateway::upstream_call::{
+    call_upstream_member, parse_upstream_response_body, parse_upstream_response_body_raw,
+};
 use crate::gateway::upstream_classify::error_code_in_success_body;
 use crate::gateway::upstream_classify::{
     account_unusable_recovery_ms, auth_expired_reason, is_account_unusable_message,
@@ -3541,6 +3543,131 @@ async fn probe_real_gateway_frames() {
     rt.stop_server();
 }
 
+/// 真机录制探针（手动执行）：把某个出口的**原始上游响应**写入
+/// `QWITCH_PROBE_RECORD_PATH`，供 `scripts/record-protocol-fixtures.sh` 脱敏后
+/// 落成协议样本。
+///
+/// 用法：
+/// `QWITCH_PROBE_ACCOUNT=<账号ID> QWITCH_PROBE_TOOL=trae_cn QWITCH_PROBE_RECORD_PATH=/tmp/trae.raw cargo test --lib probe_real_record_upstream_sample -- --ignored --nocapture --test-threads=1`
+///
+/// `QWITCH_PROBE_RECORD_KIND=sse|json` 选择流式或非流式；豆包工作的
+/// `send_stream` 返回的是转换后的流，原始字节请用
+/// `probe_real_doubaowork_raw_upstream_chunk_timing`（同样支持
+/// `QWITCH_PROBE_RECORD_PATH`）。
+#[tokio::test]
+#[ignore = "真机探针：需本机真实账号与外网，手动执行（见 crate::probe_support）"]
+async fn probe_real_record_upstream_sample() {
+    let tool_id = std::env::var("QWITCH_PROBE_TOOL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .expect("缺少 QWITCH_PROBE_TOOL=<tool_id>");
+    let record_path = std::env::var("QWITCH_PROBE_RECORD_PATH")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .expect("缺少 QWITCH_PROBE_RECORD_PATH=<输出文件>");
+    if tool_id == "doubaowork" {
+        panic!(
+            "豆包工作的 send_stream 返回转换后的流；请改用 probe_real_doubaowork_raw_upstream_chunk_timing 录制原始字节"
+        );
+    }
+    let provider =
+        crate::providers::find(&tool_id).unwrap_or_else(|| panic!("未知厂商 tool_id={tool_id}"));
+    let ctx = crate::probe_support::ProbeContext::open("probe_real_record_upstream_sample");
+    let (account_id, cred) = ctx.credential(provider.id);
+    let wire_model = std::env::var("QWITCH_PROBE_WIRE_MODEL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_probe_wire_model(provider.id).to_string());
+    let kind = std::env::var("QWITCH_PROBE_RECORD_KIND")
+        .unwrap_or_else(|_| "sse".to_string())
+        .to_ascii_lowercase();
+    let stream = kind != "json";
+    let member = crate::domain::PoolMember {
+        id: "probe-record".into(),
+        account_id: account_id.clone(),
+        tool_id: provider.id.into(),
+        label: "探针账号".into(),
+        uid_masked: String::new(),
+        supported_models: vec![format!("{}/{wire_model}", provider.id)],
+        tier: crate::domain::MemberTier::T1Primary,
+        channel: provider.channel,
+        enabled: true,
+        priority: 1,
+        quota_percent: 100,
+        quota_text: String::new(),
+        quota_sort_value: 0.0,
+        cooldown_until_ms: None,
+        is_active_on_client: None,
+        account_status: None,
+        code_arts_mode: None,
+        last_latency_ms: None,
+    };
+    let ir = IrRequest {
+        incoming_protocol: WireProtocolKind::OpenaiChat,
+        model: format!("{}/{wire_model}", provider.id),
+        stream,
+        system_prompt: None,
+        messages: vec![crate::gateway::ir::IrMessage {
+            role: crate::gateway::ir::IrRole::User,
+            parts: vec![crate::gateway::ir::IrPart::Text(
+                std::env::var("QWITCH_PROBE_PROMPT")
+                    .unwrap_or_else(|_| "用一句话说明什么是编译器，不要调用任何工具。".to_string()),
+            )],
+        }],
+        tools: Vec::new(),
+        tool_choice: None,
+        max_tokens: None,
+        temperature: None,
+        thinking: None,
+        session: Some(format!("probe-record-{}", Uuid::new_v4())),
+        raw_body: None,
+        is_compact: false,
+    };
+    let egress = (provider.egress)();
+    let started = std::time::Instant::now();
+    let (status, bytes) = if stream {
+        let resp = egress
+            .send_stream(&member, &cred, &ir, &wire_model)
+            .await
+            .expect("上游请求失败");
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await.expect("读上游响应体").to_vec();
+        (status, bytes)
+    } else {
+        let (status, body) = egress
+            .call_buffered(&member, &cred, &ir, &wire_model)
+            .await
+            .expect("上游请求失败");
+        (status, body.into_bytes())
+    };
+    std::fs::write(&record_path, &bytes)
+        .unwrap_or_else(|e| panic!("写入录制文件 {record_path} 失败: {e}"));
+    eprintln!(
+        "探针：{} {} 字节已写入 {}（status={status}，耗时 {:?}）",
+        provider.id,
+        bytes.len(),
+        record_path,
+        started.elapsed()
+    );
+}
+
+fn default_probe_wire_model(tool_id: &str) -> &'static str {
+    match tool_id {
+        "trae_cn" => "deepseek-v4.1-flash",
+        "qoder_cn" => "dfmodel",
+        "minimax_code_cn" => "MiniMax-M2.5",
+        "workbuddy" | "workbuddy_ai" | "lobsterai" => "deepseek-v4.1-flash",
+        "codearts" => "codearts-x",
+        "codex_sub" => "gpt-5.4",
+        "github_copilot" => "gpt-4.1",
+        "doubaowork" => "deepseek-v4.1-flash",
+        _ => "default",
+    }
+}
+
 #[tokio::test]
 async fn cross_protocol_parses_crlf_sse_frames() {
     let mock = MockServer::start().await;
@@ -5243,8 +5370,28 @@ fn phase0_workbuddy_sse_transcript_matches_golden() {
 }
 
 #[test]
+fn phase0_workbuddy_ai_sse_transcript_matches_golden() {
+    phase0_openai_compatible_sse_transcript("workbuddy_ai", "workbuddy_ai/workbuddy-ai-x");
+}
+
+#[test]
 fn phase0_lobsterai_sse_transcript_matches_golden() {
     phase0_openai_compatible_sse_transcript("lobsterai", "lobsterai/lobsterai-x");
+}
+
+/// GitHub Copilot 上游是 OpenAI Chat SSE，经统一解析后渲染成下游 OpenAI SSE。
+#[test]
+fn phase0_github_copilot_sse_transcript_matches_golden() {
+    phase0_openai_compatible_sse_transcript("github_copilot", "github_copilot/gpt-4.1");
+}
+
+/// Codex 订阅上游是 OpenAI Responses SSE，经 Responses 解析后渲染成 OpenAI Chat SSE。
+#[test]
+fn phase0_codex_sub_sse_transcript_matches_golden() {
+    let raw = phase0_upstream_sse("codex_sub.txt");
+    let ir_resp = parse_upstream_response_body(&raw, "codex_sub/gpt-5.4", &[]);
+    let sse = to_openai_chat_sse(&ir_resp);
+    phase0_assert_sse_golden("codex_sub.json", &phase0_normalize_sse(&sse));
 }
 
 /// MiniMax 上游是 Anthropic Messages SSE，经跨协议解析后渲染成 OpenAI SSE。
@@ -5256,22 +5403,25 @@ fn phase0_minimax_sse_transcript_matches_golden() {
     phase0_assert_sse_golden("minimax_code_cn.json", &phase0_normalize_sse(&sse));
 }
 
-/// T4.1 门禁：有上游 SSE 样本的 7 个内置 Egress 都必须同时具备上游样本与 golden。
+/// T4.1 门禁：有上游 SSE 样本的内置 Egress 都必须同时具备上游样本与 golden。
 ///
-/// 注意 `providers::ALL` 共 10 个厂商，其中 codex_sub / github_copilot / claude_sub
-/// 暂无上游 SSE 样本（订阅型直连，无独立上游 SSE 可录），不在本清单内——新增
-/// 厂商若录了样本应同时加入这里与 providers::ALL。
+/// 厂商清单以 `providers::ALL` 为准；`claude_sub` 为合规模式、不参与网关推理，
+/// 没有上游 SSE 样本，不在本清单内——新增厂商若录了样本应同时加入这里与
+/// `providers::ALL`。
 #[test]
 fn phase4_goldens_cover_all_sampled_builtin_egress_vendors() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sse");
     let sampled: std::collections::HashSet<String> = [
         "trae_cn",
         "workbuddy",
+        "workbuddy_ai",
         "qoder_cn",
         "minimax_code_cn",
         "lobsterai",
         "doubaowork",
         "codearts",
+        "codex_sub",
+        "github_copilot",
     ]
     .into_iter()
     .map(String::from)
@@ -5301,6 +5451,96 @@ fn phase4_goldens_cover_all_sampled_builtin_egress_vendors() {
         let golden = dir.join(format!("{vendor}.json"));
         assert!(golden.is_file(), "缺少 SSE golden: {}", golden.display());
     }
+}
+
+/// 协议样本库：非流式 JSON 响应经统一解析器还原为 IR 语义快照。
+#[test]
+fn protocol_fixture_json_responses_match_golden() {
+    use crate::protocol_fixtures::{
+        assert_protocol_golden, normalize_ir_response, pretty_json, read_protocol_fixture,
+    };
+
+    let vendors = [
+        "trae_cn",
+        "qoder_cn",
+        "codearts",
+        "workbuddy",
+        "workbuddy_ai",
+        "lobsterai",
+        "minimax_code_cn",
+        "codex_sub",
+        "github_copilot",
+    ];
+    for vendor in vendors {
+        let raw = read_protocol_fixture(&format!("json/upstream/{vendor}.json"));
+        let resp = parse_upstream_response_body_raw(&raw, &format!("{vendor}/fixture-model"));
+        assert_protocol_golden(
+            &format!("json/{vendor}.golden.json"),
+            &pretty_json(&normalize_ir_response(&resp)),
+        );
+    }
+
+    let raw = read_protocol_fixture("json/upstream/text_tool_call.txt");
+    let resp = parse_upstream_response_body(&raw, "deepseek/text", &["bash".to_string()]);
+    assert_protocol_golden(
+        "json/text_tool_call.golden.json",
+        &pretty_json(&normalize_ir_response(&resp)),
+    );
+}
+
+/// 协议样本库：WorkBuddy 请求体清洗后的形状快照。
+#[test]
+fn protocol_fixture_workbuddy_chat_body_matches_golden() {
+    use crate::protocol_fixtures::{assert_protocol_golden, pretty_json, read_protocol_json};
+
+    let mut body = read_protocol_json("requests/workbuddy_chat_body.input.json");
+    sanitize_workbuddy_chat_body(&mut body);
+    assert_protocol_golden(
+        "requests/workbuddy_chat_body.golden.json",
+        &pretty_json(&body),
+    );
+}
+
+/// 协议样本库：厂商错误体 / SSE 错误帧的分类结果快照。
+#[test]
+fn protocol_fixture_error_classifications_match_golden() {
+    use crate::gateway::upstream_classify::{
+        is_model_scoped_rate_limit, is_risk_challenge_response,
+    };
+    use crate::protocol_fixtures::{assert_protocol_golden, pretty_json, read_protocol_json};
+
+    let cases = read_protocol_json("errors/cases.json");
+    let cases = cases.as_array().expect("errors/cases.json 应为数组");
+    let mut out = Vec::new();
+    for case in cases {
+        let name = case["name"].as_str().expect("case.name");
+        let status = case["status"].as_u64().expect("case.status") as u16;
+        let body = case["body"].as_str().expect("case.body");
+        let first_sse = first_sse_error_frame(body)
+            .map(|(code, message)| json!({ "code": code, "message": message }));
+        out.push(json!({
+            "name": name,
+            "auth_expired": is_auth_expired_response(status, body),
+            "concurrency_limit": is_concurrency_limit_response(status, body),
+            "risk_challenge": is_risk_challenge_response(status, body),
+            "account_unusable": is_account_unusable_message(body),
+            "account_unusable_recovery_ms": account_unusable_recovery_ms(body),
+            "doubao_moderation_block": is_doubao_moderation_block(status, body),
+            "transient_transport": is_transient_transport_error(body),
+            "error_code_in_success_body": error_code_in_success_body(body),
+            "first_sse_error_frame": first_sse,
+            "model_scoped_rate_limit": {
+                "minimax_code_cn": is_model_scoped_rate_limit("minimax_code_cn", false, body),
+                "workbuddy": is_model_scoped_rate_limit("workbuddy", false, body),
+                "workbuddy_session_cap": is_model_scoped_rate_limit("workbuddy", true, body),
+                "trae_cn": is_model_scoped_rate_limit("trae_cn", false, body),
+            },
+        }));
+    }
+    assert_protocol_golden(
+        "errors/classifications.golden.json",
+        &pretty_json(&json!(out)),
+    );
 }
 
 /// Phase 0 回归基线：上游错误分类矩阵（成功 / 业务 400 / 401 / 403 / 429 / 5xx / 传输错误）。

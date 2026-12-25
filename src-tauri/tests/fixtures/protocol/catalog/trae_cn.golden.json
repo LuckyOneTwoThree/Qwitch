@@ -1,0 +1,26 @@
+[
+  {
+    "contextSource": "live",
+    "contextWindow": 128000,
+    "creditMultiplier": 0.12,
+    "displayName": "DeepSeek-V4.1-Flash",
+    "family": "DeepSeek",
+    "id": "deepseek-v4.1-flash",
+    "isFree": false,
+    "maxOutputTokens": 8192,
+    "source": "live",
+    "vendorWireId": "DeepSeek-V4.1-Flash"
+  },
+  {
+    "contextSource": "live",
+    "contextWindow": 200000,
+    "creditMultiplier": 0.78,
+    "displayName": "GLM-5.4",
+    "family": "GLM",
+    "id": "glm-5.4",
+    "isFree": false,
+    "maxOutputTokens": 16384,
+    "source": "live",
+    "vendorWireId": "GLM-5.4"
+  }
+]

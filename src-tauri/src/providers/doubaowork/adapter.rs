@@ -3127,6 +3127,19 @@ mod tests {
     /// 线上真实响应：`total_amount` / `used_amount` 是带千分位的**字符串**。
     /// 旧实现 `str::parse::<f64>()` 失败后掉进「百分比兜底」，把 2,323 额度报成 100%。
     #[test]
+    fn protocol_fixture_doubao_quota_matches_golden() {
+        use crate::protocol_fixtures::{assert_protocol_golden, pretty_json, read_protocol_json};
+
+        let data = read_protocol_json("quota/upstream/doubaowork.json");
+        let (plan_name, buckets) = DoubaoWorkAdapter::parse_quota_summary(&data);
+        let value = serde_json::json!({
+            "plan_name": plan_name,
+            "buckets": serde_json::to_value(&buckets).expect("serialize buckets"),
+        });
+        assert_protocol_golden("quota/doubaowork.golden.json", &pretty_json(&value));
+    }
+
+    #[test]
     fn parse_quota_summary_reads_thousand_separated_amount_strings() {
         let data = serde_json::json!({
             "quota_remaining_amount": "2,323",

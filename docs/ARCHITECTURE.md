@@ -91,6 +91,12 @@ Rust 后端通过统一的平台宿主接口屏蔽操作系统差异：
 
 因此本文档及历史文档中出现的「Agent 专属池」「账号调度页」均指已被**方案工作区**取代的旧形态，不要再按 1:1 心智模型修改代码。
 
+### 3.3 测试与门禁落位
+
+- 前端门禁与文档/协议样本审计统一走 `npm run verify`（含 `npm run audit:fixtures`）；Rust 门禁走 `npm run verify:rust`（fmt / clippy / `cargo test --all-targets`）。
+- 厂商协议样本库与 CI 回放位于 `src-tauri/tests/fixtures/sse/` 与 `src-tauri/tests/fixtures/protocol/`，录制、脱敏与 golden 更新流程见 [PROTOCOL_FIXTURES.md](PROTOCOL_FIXTURES.md)；真机探针保持 `#[ignore]`，不进入 CI。
+- 新增门禁或发版流程时，同步更新本文件、`AGENTS.md` 与对应 CI workflow。
+
 ---
 
 ## 4. 适配器能力模型与外部扩展预留

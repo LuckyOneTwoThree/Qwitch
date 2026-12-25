@@ -1,0 +1,19 @@
+{
+  "code": 0,
+  "usage_summary": {
+    "consumed_amount": 120,
+    "total_amount": 1000
+  },
+  "user_entitlement_pack_list": [
+    {
+      "entitlement_base_info": {
+        "product_type": 0,
+        "product_extra": {
+          "package_name": "Pro"
+        },
+        "end_time": 1767225600000
+      }
+    }
+  ],
+  "total_balance": 880
+}

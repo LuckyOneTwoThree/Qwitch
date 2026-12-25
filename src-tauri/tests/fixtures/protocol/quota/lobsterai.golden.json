@@ -1,0 +1,46 @@
+{
+  "buckets": [
+    {
+      "hasTotal": false,
+      "key": "credits",
+      "label": "可用积分",
+      "remaining": 1004.21328,
+      "resetAt": "2026-12-05T15:59:59+00:00",
+      "total": 1004.21328,
+      "unit": "积分",
+      "used": 0.0
+    },
+    {
+      "hasTotal": false,
+      "key": "free::新用户赠送",
+      "label": "新用户赠送",
+      "remaining": 104.21328,
+      "resetAt": "2026-12-05T15:51:14+00:00",
+      "total": 104.21328,
+      "unit": "积分",
+      "used": 0.0
+    },
+    {
+      "hasTotal": false,
+      "key": "campaign::每日登录奖励",
+      "label": "每日登录奖励",
+      "remaining": 200.0,
+      "resetAt": "2026-12-21T00:30:00+00:00",
+      "total": 200.0,
+      "unit": "积分",
+      "used": 0.0
+    },
+    {
+      "hasTotal": false,
+      "key": "invitation::邀请奖励",
+      "label": "邀请奖励",
+      "remaining": 300.0,
+      "resetAt": "2026-12-26T05:28:55+00:00",
+      "total": 300.0,
+      "unit": "积分",
+      "used": 0.0
+    }
+  ],
+  "claimStatus": "claimed",
+  "planName": "免费"
+}

@@ -1,0 +1,40 @@
+{
+  "credit": {
+    "details": [
+      {
+        "granted_amount": 1000,
+        "remaining_amount": 600,
+        "consumed_amount": 400,
+        "expire_at_ms": 1800000000000
+      },
+      {
+        "granted_amount": 500,
+        "remaining_amount": 500,
+        "consumed_amount": 0,
+        "expire_at_ms": 1700000000000
+      }
+    ],
+    "total_count": 2,
+    "base_resp": {
+      "status_code": 0
+    }
+  },
+  "signin": {
+    "data": {
+      "days": [
+        {
+          "day_no": 1,
+          "points": 10,
+          "status": 3,
+          "is_today": false
+        },
+        {
+          "day_no": 2,
+          "points": 20,
+          "status": 2,
+          "is_today": true
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "providers": [
+    {
+      "providerId": "minimax",
+      "config": {
+        "models": {
+          "MiniMax-M2.5": {
+            "name": "MiniMax M2.5",
+            "enabled": true,
+            "context_window": 200000,
+            "max_output_tokens": 16384
+          },
+          "MiniMax-M2.5-highspeed": {
+            "name": "MiniMax M2.5 Highspeed",
+            "enabled": true,
+            "context_window": 200000
+          },
+          "MiniMax-Image": {
+            "name": "MiniMax Image",
+            "enabled": true,
+            "type": "image"
+          }
+        },
+        "model_order": [
+          "MiniMax-M2.5",
+          "MiniMax-M2.5-highspeed"
+        ]
+      }
+    }
+  ]
+}

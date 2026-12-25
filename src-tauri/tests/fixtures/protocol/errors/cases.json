@@ -1,0 +1,97 @@
+[
+  {
+    "name": "codearts_apig_0602",
+    "status": 400,
+    "body": "{\"error_msg\":\"Bad request: the security token has expired\",\"error_code\":\"APIG.0602\",\"request_id\":\"req_fixed\"}"
+  },
+  {
+    "name": "codearts_apig_0301",
+    "status": 400,
+    "body": "{\"error_msg\":\"verify ak sk signature fail\",\"error_code\":\"APIG.0301\",\"request_id\":\"req_fixed\"}"
+  },
+  {
+    "name": "codearts_tm_00001041",
+    "status": 400,
+    "body": "{\"error_code\":\"TM.00001041\",\"error_msg\":\"并发会话数已达上限(3个)，请关闭部分会话后重试。\"}"
+  },
+  {
+    "name": "trae_4011_rate_limit",
+    "status": 400,
+    "body": "{\"error\":{\"code\":\"4011\",\"message\":\"We're sorry, your requests have exceeded the rate limit. Please wait and try again later.\",\"type\":\"trae_error\"}}"
+  },
+  {
+    "name": "trae_access_rejected",
+    "status": 403,
+    "body": "{\"error\":{\"code\":null,\"message\":\"{\\\"code\\\":4011,\\\"message\\\":\\\"access_rejected [U002]\\\"}\",\"type\":\"trae_error\"}}"
+  },
+  {
+    "name": "minimax_1008_base_resp",
+    "status": 200,
+    "body": "{\"base_resp\":{\"status_code\":1008,\"status_msg\":\"insufficient balance\"}}"
+  },
+  {
+    "name": "minimax_1008_code",
+    "status": 200,
+    "body": "{\"code\":\"1008\",\"message\":\"quota exhausted\"}"
+  },
+  {
+    "name": "workbuddy_10085",
+    "status": 400,
+    "body": "{\"code\":10085,\"message\":\"User-Agent check failed\"}"
+  },
+  {
+    "name": "lobsterai_account_banned",
+    "status": 403,
+    "body": "{\"error\":{\"message\":\"账号暂时无法使用相关服务，预计于 2026-12-09 09:47:47 (UTC+08:00) 恢复。请通过有道龙虾官方客户端或官网使用服务，勿通过第三方反向代理或插件转接、共享本账号的服务额度。再次出现异常使用可能导致永久停用。\"}}"
+  },
+  {
+    "name": "doubao_moderation_502",
+    "status": 502,
+    "body": "{\"error\":{\"message\":\"该内容涉嫌违反豆包使用规范：豆包内容安全审核拦截了本次请求（已自动重试仍未通过）。这不是账号或网关故障，请精简或改写提示词后重试，或更换模型。\"}}"
+  },
+  {
+    "name": "doubao_risk_403",
+    "status": 403,
+    "body": "{\"error\":{\"message\":\"请完成人机验证后重试\"}}"
+  },
+  {
+    "name": "generic_401",
+    "status": 401,
+    "body": "{\"error\":{\"message\":\"unauthorized\"}}"
+  },
+  {
+    "name": "generic_429",
+    "status": 429,
+    "body": "{\"error\":{\"message\":\"too many requests\"}}"
+  },
+  {
+    "name": "generic_500",
+    "status": 500,
+    "body": "{\"error\":{\"message\":\"internal error\"}}"
+  },
+  {
+    "name": "sse_error_frame",
+    "status": 200,
+    "body": "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: {\"error\":{\"message\":\"上游超时\",\"type\":\"stream_interrupted\"}}\n\ndata: [DONE]\n\n"
+  },
+  {
+    "name": "sse_cooldown_frame",
+    "status": 200,
+    "body": "data: {\"error\":{\"message\":\"都在冷却\",\"type\":\"rate_limit_cooldown\"}}\n\n"
+  },
+  {
+    "name": "success_body_error",
+    "status": 200,
+    "body": "{\"error\":{\"message\":\"上游内部错误\",\"type\":\"server_error\"}}"
+  },
+  {
+    "name": "success_body_null_error",
+    "status": 200,
+    "body": "{\"id\":\"x\",\"error\":null,\"choices\":[]}"
+  },
+  {
+    "name": "transient_transport",
+    "status": 0,
+    "body": "error sending request for url (https://example.invalid/api)"
+  }
+]

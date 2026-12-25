@@ -1,0 +1,25 @@
+[
+  {
+    "contextSource": "live",
+    "contextWindow": 200000,
+    "creditMultiplier": 0.0,
+    "displayName": "MiniMax M2.5",
+    "family": "MiniMax",
+    "id": "minimax-m2.5",
+    "isFree": false,
+    "maxOutputTokens": 16384,
+    "source": "live",
+    "vendorWireId": "MiniMax-M2.5"
+  },
+  {
+    "contextSource": "live",
+    "contextWindow": 200000,
+    "creditMultiplier": 0.0,
+    "displayName": "MiniMax M2.5 Highspeed",
+    "family": "MiniMax",
+    "id": "minimax-m2.5-highspeed",
+    "isFree": false,
+    "source": "live",
+    "vendorWireId": "MiniMax-M2.5-highspeed"
+  }
+]

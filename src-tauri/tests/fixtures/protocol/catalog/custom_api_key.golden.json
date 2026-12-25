@@ -1,0 +1,23 @@
+[
+  {
+    "contextSource": "live",
+    "contextWindow": 64000,
+    "displayName": "DeepSeek Chat",
+    "family": "DeepSeek",
+    "id": "deepseek-chat",
+    "isFree": false,
+    "maxOutputTokens": 8192,
+    "source": "live",
+    "vendorWireId": "deepseek-chat"
+  },
+  {
+    "contextSource": "live",
+    "contextWindow": 64000,
+    "displayName": "DeepSeek Reasoner",
+    "family": "DeepSeek",
+    "id": "deepseek-reasoner",
+    "isFree": false,
+    "source": "live",
+    "vendorWireId": "deepseek-reasoner"
+  }
+]

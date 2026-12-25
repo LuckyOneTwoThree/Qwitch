@@ -1,0 +1,12 @@
+{
+  "copilot_plan": "individual",
+  "quota_reset_date": "2027-01-01",
+  "quota_snapshots": {
+    "premium_interactions": {
+      "entitlement": 300,
+      "remaining": 250,
+      "percent_remaining": 83.3,
+      "unlimited": false
+    }
+  }
+}

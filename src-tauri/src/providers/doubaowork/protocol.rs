@@ -2721,6 +2721,21 @@ mod tests {
         );
     }
 
+    /// 协议样本库：豆包请求体形状快照（随机 id / 时间戳归一化后比对）。
+    #[test]
+    fn protocol_fixture_doubao_chat_body_matches_golden() {
+        use crate::protocol_fixtures::{assert_protocol_golden, pretty_json};
+
+        let spec = resolve_doubao_model_spec("deepseek-v4.1-flash");
+        let mut body = build_doubao_chat_body("bot_fixed", "local_fixed", "你好", &spec);
+        body["messages"][0]["local_message_id"] = json!("FIXED");
+        body["messages"][0]["content_block"][0]["block_id"] = json!("FIXED");
+        body["option"]["create_time_ms"] = json!(0);
+        body["option"]["unique_key"] = json!("FIXED");
+        body["option"]["recovery_option"]["req_create_time_sec"] = json!(0);
+        assert_protocol_golden("requests/doubao_chat_body.golden.json", &pretty_json(&body));
+    }
+
     #[test]
     fn chat_body_writes_reasoning_effort_in_three_places() {
         let mut spec = resolve_doubao_model_spec("5");
@@ -3443,7 +3458,11 @@ mod tests {
             ));
             dump.extend_from_slice(&bytes);
         }
-        let _ = std::fs::write("/tmp/doubaowork_raw_sse.txt", &dump);
+        let out_path = std::env::var_os("QWITCH_PROBE_RECORD_PATH")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("/tmp/doubaowork_raw_sse.txt"));
+        let _ = std::fs::write(&out_path, &dump);
+        eprintln!("探针：原始上游字节已写入 {}", out_path.display());
         eprintln!(
             "探针：前 24 个分块的到达时刻：\n{}",
             logs.iter().take(24).cloned().collect::<Vec<_>>().join("\n")

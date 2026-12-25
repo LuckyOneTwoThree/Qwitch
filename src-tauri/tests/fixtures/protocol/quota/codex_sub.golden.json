@@ -1,0 +1,26 @@
+{
+  "buckets": [
+    {
+      "hasTotal": true,
+      "key": "window_5h",
+      "label": "5h Window",
+      "remaining": 75.0,
+      "resetAt": "2026-01-01T00:00:00+00:00",
+      "total": 100.0,
+      "unit": "%",
+      "used": 25.0
+    },
+    {
+      "hasTotal": true,
+      "key": "window_7d",
+      "label": "7d Window",
+      "remaining": 50.0,
+      "resetAt": "2026-01-08T00:00:00+00:00",
+      "total": 100.0,
+      "unit": "%",
+      "used": 50.0
+    }
+  ],
+  "claimStatus": "unsupported",
+  "planName": "plus"
+}

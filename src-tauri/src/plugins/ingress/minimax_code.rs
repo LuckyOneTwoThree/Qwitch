@@ -11,8 +11,9 @@ use crate::storage::QwitchDatabase;
 
 use super::common::{
     cluster_exposed_models_by_vendor, effective_agent_limits, escape_yaml_double_quoted,
-    has_cli_binary_on_path, has_port_ref, home_dir,
+    has_cli_binary_on_path, has_port_ref,
 };
+use super::paths;
 use super::IngressPlugin;
 
 const AGENT_ID: &str = "minimax_code";
@@ -23,23 +24,11 @@ pub struct MiniMaxCodePlugin;
 
 impl MiniMaxCodePlugin {
     fn resolve_config_path(base_dir_override: Option<&Path>) -> (PathBuf, bool) {
-        let minimax_dir = if let Some(base) = base_dir_override {
-            base.join("minimax")
-        } else if let Ok(custom) = std::env::var("MINIMAX_HOME") {
-            let trimmed = custom.trim();
-            if !trimmed.is_empty() {
-                PathBuf::from(trimmed)
-            } else {
-                home_dir().join(".minimax")
-            }
-        } else {
-            home_dir().join(".minimax")
-        };
-        let installed = base_dir_override.is_some()
-            || minimax_dir.exists()
+        let (dir, config_path) = paths::MINIMAX_CODE.resolve_primary(base_dir_override);
+        let installed = paths::dir_installed(base_dir_override, &dir)
             || has_cli_binary_on_path("mcode")
             || Path::new("/Applications/MiniMax Code.app").exists();
-        (minimax_dir.join("config.yaml"), installed)
+        (config_path, installed)
     }
 
     fn exposed_models(

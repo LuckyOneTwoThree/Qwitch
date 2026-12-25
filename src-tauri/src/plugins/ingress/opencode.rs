@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use crate::adapter::write_private_file_atomic;
@@ -7,9 +7,10 @@ use crate::domain::{AgentBindingOptions, AgentExposedModel, TargetAgentId, WireP
 
 use super::common::{
     client_reasoning_levels, effective_agent_limits, exposed_model_supports_vision, has_port_ref,
-    home_dir, parse_jsonc_lenient, remove_qwitch_from_opencode_like, verify_opencode_like_provider,
+    parse_jsonc_lenient, remove_qwitch_from_opencode_like, verify_opencode_like_provider,
     AgentPaths, BuiltinAgentLogic, WriteCtx,
 };
+use super::paths;
 use super::IngressPlugin;
 
 pub struct OpencodePlugin;
@@ -227,19 +228,7 @@ impl BuiltinAgentLogic for OpencodePlugin {
         _options: &AgentBindingOptions,
         base_dir_override: Option<&Path>,
     ) -> AgentPaths {
-        let home = home_dir();
-        let dir = if let Some(base) = base_dir_override {
-            base.join("opencode")
-        } else if let Ok(custom) = std::env::var("OPENCODE_CONFIG_DIR") {
-            PathBuf::from(custom)
-        } else {
-            home.join(".config/opencode")
-        };
-        let cfg_file = ["opencode.jsonc", "opencode.json", "config.json"]
-            .iter()
-            .map(|name| dir.join(name))
-            .find(|p| p.exists())
-            .unwrap_or_else(|| dir.join("opencode.jsonc"));
+        let (dir, files) = paths::OPENCODE.resolve_files(base_dir_override);
         let mut version_cmd = Command::new("opencode");
         version_cmd.arg("--version");
         crate::platform::hide_console_std(&mut version_cmd);
@@ -252,10 +241,10 @@ impl BuiltinAgentLogic for OpencodePlugin {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "2.x".into());
-        let installed = base_dir_override.is_some() || dir.exists();
+        let installed = paths::dir_installed(base_dir_override, &dir);
         AgentPaths {
-            primary_display: "~/.config/opencode/opencode.jsonc".into(),
-            files: vec![cfg_file],
+            primary_display: paths::OPENCODE.display.into(),
+            files,
             installed,
             version,
         }

@@ -15,7 +15,7 @@ import {
   INITIAL_POOLS,
   INITIAL_ROUTING_TRACES,
 } from "../../data/mockPoolData";
-import { createInitialAgentBindings } from "../../domain/poolDomain";
+import { createInitialAgentBindings } from "../../data/mockAgentBindings";
 import {
   reapplyPendingModelWrites,
   type PendingModelWrite,

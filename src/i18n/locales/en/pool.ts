@@ -123,6 +123,7 @@ export const poolMessages = {
   "pool.label.clientImported": " (imported from client)",
   "pool.label.oauthIssued": " (isolated OAuth issued)",
   "pool.label.noMembers": "No members available",
+  "pool.tier.noMembers": "No members",
   "pool.label.justNow": "Just now",
   "pool.hint.proxy502": "A system-wide HTTP proxy is enabled. Codex's built-in reqwest ignores the macOS bypass list by default, so a direct 127.0.0.1 call may return 502. Set NO_PROXY=127.0.0.1,localhost.",
   "pool.hint.claudeRestartModels3p": "Claude Desktop reads 3p config only at startup. Restart it to pick up the latest multi-pool /v1/models.",

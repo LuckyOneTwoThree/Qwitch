@@ -4,14 +4,14 @@ use crate::adapter::write_private_file_atomic;
 use crate::domain::{AgentBindingOptions, AgentExposedModel, TargetAgentId, WireProtocolKind};
 
 use super::common::{
-    agent_token, has_cli_binary_on_path, has_port_ref, home_dir, AgentPaths, BuiltinAgentLogic,
-    WriteCtx,
+    agent_token, has_cli_binary_on_path, has_port_ref, AgentPaths, BuiltinAgentLogic, WriteCtx,
 };
 use super::hermes_config::{
     has_top_level_keys, is_empty_shell, provider_points_to_qwitch, read_model_selection,
     read_qwitch_provider, remove_qwitch_provider, strip_qwitch_and_restore_model,
     write_hermes_config,
 };
+use super::paths::{default_hermes_root, display_path, resolve_hermes_paths};
 use super::IngressPlugin;
 
 #[cfg(target_os = "macos")]
@@ -20,56 +20,6 @@ use super::common::restart_macos_app;
 pub struct HermesPlugin;
 
 const HERMES_APP_PATH: &str = "/Applications/Hermes Agent.app/";
-
-fn expand_tilde(raw: &str) -> PathBuf {
-    if raw == "~" {
-        return home_dir();
-    }
-    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-        return home_dir().join(rest);
-    }
-    PathBuf::from(raw)
-}
-
-fn is_named_profile_path(path: &Path) -> bool {
-    path.parent()
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        == Some("profiles")
-        && path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| !n.is_empty() && !n.starts_with('.'))
-}
-
-fn default_hermes_root() -> PathBuf {
-    let suffix = std::env::var("HERMES_DATA_DIR_SUFFIX").unwrap_or_default();
-    #[cfg(target_os = "windows")]
-    {
-        let base = std::env::var_os("LOCALAPPDATA")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home_dir().join("AppData").join("Local"));
-        base.join(format!("hermes{suffix}"))
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        home_dir().join(format!(".hermes{suffix}"))
-    }
-}
-
-/// 从 `~/Applications` 等路径缩短展示，非 home 下保留绝对路径。
-fn display_path(path: &Path) -> String {
-    let home = home_dir();
-    if let Ok(rest) = path.strip_prefix(&home) {
-        let rest = rest.to_string_lossy().replace('\\', "/");
-        if rest.is_empty() {
-            return "~".to_string();
-        }
-        return format!("~/{rest}");
-    }
-    path.to_string_lossy().into_owned()
-}
 
 #[cfg(any(target_os = "macos", test))]
 fn extract_plist_string(plist: &str, key: &str) -> Option<String> {
@@ -104,62 +54,16 @@ struct HermesLayout {
 }
 
 fn resolve_layout(base_dir_override: Option<&Path>) -> HermesLayout {
-    let (root, primary_config) = if let Some(base) = base_dir_override {
-        let root = base.join("hermes");
-        (root.clone(), root.join("config.yaml"))
-    } else if let Ok(raw) = std::env::var("HERMES_HOME") {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            let path = expand_tilde(trimmed);
-            if is_named_profile_path(&path) {
-                let root = path
-                    .parent()
-                    .and_then(|p| p.parent())
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| path.clone());
-                (root, path.join("config.yaml"))
-            } else {
-                (path.clone(), path.join("config.yaml"))
-            }
-        } else {
-            let root = default_hermes_root();
-            let cfg = root.join("config.yaml");
-            (root, cfg)
-        }
-    } else {
-        let root = default_hermes_root();
-        let cfg = root.join("config.yaml");
-        (root, cfg)
-    };
-
-    let mut files = vec![primary_config.clone()];
-    let profiles_dir = root.join("profiles");
-    if let Ok(entries) = std::fs::read_dir(&profiles_dir) {
-        let mut profile_configs: Vec<PathBuf> = entries
-            .flatten()
-            .filter_map(|entry| {
-                let dir = entry.path();
-                let name = dir.file_name()?.to_str()?.to_string();
-                if name.starts_with('.') || !dir.is_dir() {
-                    return None;
-                }
-                let cfg = dir.join("config.yaml");
-                (cfg.is_file() && cfg != primary_config).then_some(cfg)
-            })
-            .collect();
-        profile_configs.sort();
-        files.extend(profile_configs);
-    }
-
+    let paths = resolve_hermes_paths(base_dir_override);
     let installed = base_dir_override.is_some()
-        || root.exists()
-        || primary_config.exists()
+        || paths.root.exists()
+        || paths.primary_config.exists()
         || Path::new(HERMES_APP_PATH).exists()
         || has_cli_binary_on_path("hermes");
 
     HermesLayout {
-        primary_config,
-        files,
+        primary_config: paths.primary_config,
+        files: paths.files,
         installed,
         version: hermes_version(),
     }
@@ -756,6 +660,7 @@ mod tests {
 
     #[test]
     fn resolves_hermes_home_named_profile_layout() {
+        use super::super::paths::is_named_profile_path;
         let dir = TempDirGuard::new();
         // 通过 base_dir_override 的布局不给环境变量注入，这里直接验证识别函数。
         assert!(is_named_profile_path(Path::new("/tmp/root/profiles/coder")));

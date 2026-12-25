@@ -1,0 +1,24 @@
+{
+  "data": {
+    "agents": [
+      {
+        "name": "cli",
+        "models": [
+          "deepseek-v4.1-flash"
+        ]
+      }
+    ],
+    "models": {
+      "deepseek-v4.1-flash": {
+        "name": "DeepSeek V4.1 Flash",
+        "credits": "x0.15",
+        "context_window": 128000
+      },
+      "glm-5.4": {
+        "name": "GLM-5.4",
+        "credits": "x1.33 credits",
+        "context_window": 200000
+      }
+    }
+  }
+}

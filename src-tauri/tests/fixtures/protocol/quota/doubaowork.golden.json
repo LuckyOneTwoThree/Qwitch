@@ -1,0 +1,25 @@
+{
+  "buckets": [
+    {
+      "hasTotal": true,
+      "key": "window_4_0_0",
+      "label": "每月额度 · monthly_quota",
+      "remaining": 2123.0,
+      "resetAt": "2026-12-21T16:12:50.235+00:00",
+      "total": 2142.0,
+      "unit": "额度",
+      "used": 19.0
+    },
+    {
+      "hasTotal": true,
+      "key": "incentive_3_0_0",
+      "label": "活动奖励额度 · 活动赠送额度",
+      "remaining": 200.0,
+      "resetAt": "2026-12-26T05:38:37.817+00:00",
+      "total": 200.0,
+      "unit": "额度",
+      "used": 0.0
+    }
+  ],
+  "plan_name": "免费体验"
+}

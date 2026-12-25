@@ -1,0 +1,3 @@
+event: STREAM_ERROR
+data: {"error_code":403,"error_msg":"请完成人机验证后重试"}
+

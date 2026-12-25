@@ -159,9 +159,9 @@ pub enum IrPart {
 
 私有协议链路的回归分三层，越往上越接近真实、越不能进 CI。测试代码本身集中在 `src-tauri/src/gateway/tests/`（`mod.rs` 只留运行时实现），按主题分文件，共享同一份导入：
 
-1. **转换层 golden**（CI）：`src-tauri/tests/fixtures/sse/` 下录制的上游 SSE 样本 → 归一化后的客户端 golden 逐字节比对，锁住「协议形状不变」。
+1. **转换层 golden 与协议样本库**（CI）：`src-tauri/tests/fixtures/sse/` 与 `src-tauri/tests/fixtures/protocol/` 下录制的脱敏上游样本（SSE / JSON 响应、错误体、模型目录、额度、本机凭据文件、豆包原生事件流）→ 真实解析器/转换器 → 归一化 golden 逐字节比对，锁住「协议形状不变」。样本清单、录制/脱敏流程与覆盖边界见 [PROTOCOL_FIXTURES.md](PROTOCOL_FIXTURES.md)。
 2. **进程内全链路冒烟**（CI）：起真实网关（真实库 + 号池）指向本地假上游，走完「HTTP 接入 → 路由 → 调度 → 出口请求构造 → SSE 转换 → 客户端帧」。只覆盖**允许自定义 `base_url`** 的出口；码道（上游域名与签名固定）与豆包工作（固定域名 + 会话握手）没有注入缝，只做第 1 层覆盖。
-3. **真机探针**（手动，`#[ignore]`）：`probe_real_*` 测试读本机真实数据目录的库与主密钥、访问真实上游并消耗少量额度，用于核对「上游到底流不流式」这类线上行为。前置与用法见 `src-tauri/src/probe_support.rs`，串行执行用 `scripts/run-real-probes.sh`。
+3. **真机探针**（手动，`#[ignore]`）：`probe_real_*` 测试读本机真实数据目录的库与主密钥、访问真实上游并消耗少量额度，用于核对「上游到底流不流式」这类线上行为。前置与用法见 `src-tauri/src/probe_support.rs`，串行执行用 `scripts/run-real-probes.sh`；录制/更新样本用 `scripts/record-protocol-fixtures.sh`。
 
 ---
 

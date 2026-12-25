@@ -16,6 +16,10 @@ pub mod update;
 #[cfg(test)]
 mod probe_support;
 
+#[cfg(test)]
+#[path = "protocol_fixtures_tests.rs"]
+mod protocol_fixtures;
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::{

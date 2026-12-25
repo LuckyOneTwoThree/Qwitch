@@ -1,0 +1,36 @@
+[
+  {
+    "contextSource": "meta",
+    "contextWindow": 1000000,
+    "creditMultiplier": 0.12,
+    "displayName": "DeepSeek-V4.1-Flash",
+    "family": "DeepSeek",
+    "id": "deepseek-v4.1-flash",
+    "isFree": false,
+    "maxOutputTokens": 384000,
+    "reasoningLevelIds": [
+      "1",
+      "3",
+      "5"
+    ],
+    "reasoningLevels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "source": "live",
+    "vendorWireId": "person-deepseek-v4-1-flash-261017"
+  },
+  {
+    "contextSource": "meta",
+    "contextWindow": 1000000,
+    "creditMultiplier": 0.5,
+    "displayName": "GLM-5.4",
+    "family": "GLM",
+    "id": "glm-5.4",
+    "isFree": false,
+    "maxOutputTokens": 131072,
+    "source": "live",
+    "vendorWireId": "person-glm-5-4"
+  }
+]

@@ -47,6 +47,9 @@ jobs:
       - name: Docs audit
         run: npm run audit:docs
 
+      - name: Protocol fixture audit
+        run: npm run audit:fixtures
+
       - name: Error code docs are up to date
         run: npm run docs:i18n:check
 

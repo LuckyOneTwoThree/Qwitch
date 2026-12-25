@@ -1,0 +1,102 @@
+{
+  "chat_ability": {},
+  "client_meta": {
+    "bot_id": "bot_fixed",
+    "conversation_id": "",
+    "last_message_index": 0,
+    "last_section_id": "",
+    "local_conversation_id": "local_fixed",
+    "local_permissions": []
+  },
+  "ext": {
+    "agent_mode": "1",
+    "is_finish": "1",
+    "use_deep_think": "10001"
+  },
+  "messages": [
+    {
+      "content_block": [
+        {
+          "append_fields": [],
+          "block_id": "FIXED",
+          "block_type": 10000,
+          "content": {
+            "pc_event_block": "",
+            "text_block": {
+              "icon_url": "",
+              "icon_url_dark": "",
+              "summary": "",
+              "text": "你好"
+            }
+          },
+          "extra_info": {},
+          "meta_info": [],
+          "parent_id": ""
+        }
+      ],
+      "local_message_id": "FIXED",
+      "message_status": 0
+    }
+  ],
+  "option": {
+    "agent_mode": 1,
+    "aggregate_params": {
+      "agent_mode": "1",
+      "conversation_mode": "2",
+      "mode_id": "3",
+      "model_item_key": "person-deepseek-v4-1-flash-261017",
+      "provider_id": "",
+      "reasoning_effort": "5"
+    },
+    "answer_with_suggest": false,
+    "click_clear_context": false,
+    "collect_id": "",
+    "connector_info_list": [],
+    "conversation_init_ext": {
+      "mode_id": "3",
+      "model_item_key": "person-deepseek-v4-1-flash-261017",
+      "reasoning_effort": "5"
+    },
+    "conversation_init_option": {
+      "need_ack_conversation": true
+    },
+    "conversation_mode": 2,
+    "create_time_ms": 0,
+    "disable_sse_cache": false,
+    "edit_query_id": [],
+    "from_suggest": false,
+    "is_ai_playground": false,
+    "is_audio": false,
+    "is_old_user": false,
+    "is_regen": false,
+    "is_replace": false,
+    "message_from": 0,
+    "message_storage_type": 0,
+    "model_config": {
+      "model_extra_params": {},
+      "model_item_key": "person-deepseek-v4-1-flash-261017",
+      "reasoning_effort": 5
+    },
+    "need_create_conversation": true,
+    "need_deep_think": 10001,
+    "recovery_option": {
+      "append_sse_event_scene": 0,
+      "is_recovery": false,
+      "req_create_time_sec": 0
+    },
+    "regen_instruction": "",
+    "regen_query_id": [],
+    "related_deleted_message_ids": {},
+    "scene_type": 0,
+    "select_text_action": "",
+    "send_message_scene": "",
+    "sse_recv_event_options": {
+      "support_chunk_delta": true
+    },
+    "start_seq": 0,
+    "support_lazy_fetch_stream": false,
+    "tts_switch": false,
+    "unique_key": "FIXED"
+  },
+  "user_context": []
+}

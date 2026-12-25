@@ -1,0 +1,36 @@
+{
+  "function_configs": [
+    {
+      "config_info_list": [
+        {
+          "config_name": "DeepSeek-V4.1-Flash",
+          "display_name": "DeepSeek V4.1 Flash",
+          "usage": "chat_completion",
+          "rate": 0.12,
+          "context_window": 128000,
+          "max_output_tokens": 8192
+        },
+        {
+          "config_name": "GLM-5.4",
+          "display_name": "GLM-5.4",
+          "usage": "chat_completion",
+          "rate": 0.78,
+          "context_window": 200000,
+          "max_output_tokens": 16384
+        },
+        {
+          "config_name": "Hidden-Model",
+          "display_name": "Hidden",
+          "usage": "chat_completion",
+          "is_invisible_to_user": true
+        },
+        {
+          "config_name": "custom_model_1",
+          "display_name": "Custom",
+          "usage": "chat_completion",
+          "is_custom_model": true
+        }
+      ]
+    }
+  ]
+}

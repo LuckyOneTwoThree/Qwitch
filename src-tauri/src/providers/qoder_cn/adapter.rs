@@ -1734,6 +1734,20 @@ mod tests {
     }
 
     #[test]
+    fn protocol_fixture_qoder_quota_matches_golden() {
+        use crate::protocol_fixtures::{
+            assert_protocol_golden, normalize_quota, pretty_json, read_protocol_json,
+        };
+
+        let payload = read_protocol_json("quota/upstream/qoder_cn.json");
+        let snap = QoderAdapter::build_quota_snapshot(&payload);
+        assert_protocol_golden(
+            "quota/qoder_cn.golden.json",
+            &pretty_json(&normalize_quota(&snap)),
+        );
+    }
+
+    #[test]
     fn qoder_post_claim_quota_preserves_available_and_upgrades_unknown() {
         let pre = QuotaSnapshot {
             plan_name: Some("Pro".into()),

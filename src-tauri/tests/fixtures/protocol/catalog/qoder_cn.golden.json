@@ -1,0 +1,33 @@
+[
+  {
+    "contextSource": "live",
+    "contextWindow": 128000,
+    "creditMultiplier": 1.0,
+    "displayName": "Qoder Model",
+    "family": "Other",
+    "id": "qoder-model",
+    "isFree": false,
+    "source": "live",
+    "vendorWireId": "qoder-model"
+  },
+  {
+    "creditMultiplier": 0.0,
+    "displayName": "Qoder Free",
+    "family": "Other",
+    "id": "qoder-free",
+    "isFree": true,
+    "source": "live",
+    "vendorWireId": "qoder-free"
+  },
+  {
+    "contextSource": "live",
+    "contextWindow": 200000,
+    "creditMultiplier": 0.5,
+    "displayName": "Qoder Code",
+    "family": "Other",
+    "id": "qoder-code",
+    "isFree": false,
+    "source": "live",
+    "vendorWireId": "qoder-code"
+  }
+]

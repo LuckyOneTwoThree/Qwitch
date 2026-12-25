@@ -1,0 +1,48 @@
+{
+  "data": [
+    {
+      "id": "gpt-4.1",
+      "name": "GPT-4.1",
+      "model_picker_enabled": true,
+      "billing": {
+        "multiplier": 0
+      },
+      "capabilities": {
+        "type": "chat",
+        "limits": {
+          "max_context_window_tokens": 128000,
+          "max_output_tokens": 16384
+        }
+      }
+    },
+    {
+      "id": "claude-sonnet-4",
+      "name": "Claude Sonnet 4",
+      "model_picker_enabled": true,
+      "billing": {
+        "multiplier": 1
+      },
+      "capabilities": {
+        "type": "chat",
+        "limits": {
+          "max_context_window_tokens": 200000,
+          "max_output_tokens": 16384
+        }
+      }
+    },
+    {
+      "id": "text-embedding-3-small",
+      "model_picker_enabled": true,
+      "capabilities": {
+        "type": "embeddings"
+      }
+    },
+    {
+      "id": "internal-model",
+      "model_picker_enabled": false,
+      "capabilities": {
+        "type": "chat"
+      }
+    }
+  ]
+}

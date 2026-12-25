@@ -1,0 +1,22 @@
+{
+  "code": 0,
+  "data": [
+    {
+      "modelId": "deepseek-v4.1-flash",
+      "displayName": "DeepSeek V4.1 Flash",
+      "accessible": true,
+      "context_window": 128000
+    },
+    {
+      "modelId": "glm-5.4",
+      "displayName": "GLM-5.4",
+      "accessible": true,
+      "context_window": 200000
+    },
+    {
+      "modelId": "hidden-model",
+      "displayName": "Hidden",
+      "accessible": false
+    }
+  ]
+}

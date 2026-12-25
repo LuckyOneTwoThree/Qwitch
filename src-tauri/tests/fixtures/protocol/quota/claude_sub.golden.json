@@ -1,0 +1,26 @@
+{
+  "buckets": [
+    {
+      "hasTotal": true,
+      "key": "window_5h",
+      "label": "5h Window",
+      "remaining": 60.0,
+      "resetAt": "2026-12-25T10:00:00Z",
+      "total": 100.0,
+      "unit": "%",
+      "used": 40.0
+    },
+    {
+      "hasTotal": true,
+      "key": "window_7d",
+      "label": "7d Window",
+      "remaining": 90.0,
+      "resetAt": "2027-01-01T00:00:00Z",
+      "total": 100.0,
+      "unit": "%",
+      "used": 10.0
+    }
+  ],
+  "claimStatus": "unsupported",
+  "planName": "pro"
+}

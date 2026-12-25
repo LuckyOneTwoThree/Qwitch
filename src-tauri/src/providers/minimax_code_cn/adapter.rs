@@ -1871,6 +1871,21 @@ mod tests {
     use base64::engine::general_purpose::STANDARD as B64;
 
     #[test]
+    fn protocol_fixture_minimax_quota_matches_golden() {
+        use crate::protocol_fixtures::{
+            assert_protocol_golden, normalize_quota, pretty_json, read_protocol_json,
+        };
+
+        let fixture = read_protocol_json("quota/upstream/minimax_code_cn.json");
+        let snap =
+            MiniMaxAdapter::build_quota_snapshot(&fixture["credit"], Some(&fixture["signin"]));
+        assert_protocol_golden(
+            "quota/minimax_code_cn.golden.json",
+            &pretty_json(&normalize_quota(&snap)),
+        );
+    }
+
+    #[test]
     fn quota_aggregates_credit_details_and_reads_signin() {
         let credit = serde_json::json!({
             "details": [

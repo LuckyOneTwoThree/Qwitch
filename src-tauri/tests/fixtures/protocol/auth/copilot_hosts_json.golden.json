@@ -1,0 +1,14 @@
+{
+  "display_email": null,
+  "display_name": "test-user",
+  "payload": {
+    "access_token": "test-oauth-token",
+    "expires_at": null,
+    "extra_keys": [],
+    "extra_selected": {},
+    "kind": "token",
+    "refresh_token": null
+  },
+  "tool_id": "github_copilot",
+  "uid": "test-user"
+}

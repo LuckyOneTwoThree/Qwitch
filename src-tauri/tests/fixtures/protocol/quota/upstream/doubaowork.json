@@ -1,0 +1,61 @@
+{
+  "quota_remaining_amount": "2,323",
+  "quota_blance_usage": [
+    {
+      "category": 1,
+      "title": "套餐",
+      "total_amount": "2,142",
+      "used_amount": "19"
+    },
+    {
+      "category": 3,
+      "title": "赠送",
+      "total_amount": "200",
+      "used_amount": "0"
+    }
+  ],
+  "current_subscription": {
+    "display": {
+      "product_name": "个人订阅",
+      "short_name": "免费体验"
+    },
+    "sku_key": "doubao_personal_exp_work",
+    "status": 3,
+    "is_gift": true
+  },
+  "member_info": {
+    "hasActiveSubscription": false
+  },
+  "window_limit_section": {
+    "window_limit_groups": [
+      {
+        "feature_group_name": "monthly_quota",
+        "window_limits": [
+          {
+            "window_type": 4,
+            "total_amount": "2,142",
+            "used_amount": "19",
+            "used_percent": 0,
+            "less_than_one_percent": true,
+            "end_time": 1797869570235
+          }
+        ]
+      }
+    ]
+  },
+  "incentive_quota_section": {
+    "window_limit_groups": [
+      {
+        "feature_group_name": "活动赠送额度",
+        "window_limits": [
+          {
+            "window_type": 3,
+            "total_amount": "200",
+            "used_amount": "0",
+            "end_time": 1798263517817
+          }
+        ]
+      }
+    ]
+  }
+}

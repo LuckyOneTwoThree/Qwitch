@@ -1,0 +1,9 @@
+{
+  "auth_mode": "chatgpt",
+  "OPENAI_API_KEY": null,
+  "tokens": {
+    "access_token": "test-access-token",
+    "refresh_token": "test-refresh-token",
+    "account_id": "acct-test-0001"
+  }
+}

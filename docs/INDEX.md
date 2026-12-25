@@ -26,6 +26,7 @@
 | `docs/I18N_GUIDE.md` | 词典按域拆分后的组织方式、审计命令、新增文案规范（2026-12-12 重写） |
 | `docs/UI_SYSTEM.md` | 设计 token、动效约定、Windows 性能红线，与 `npm run audit:ui` 一一对应 |
 | `docs/ADAPTER_SPEC.md` | 各工具本地存储路径、错误码语义、额度解析、切号约束——厂商知识最细的一份；厂商清单指向 `providers/mod.rs::ALL` |
+| `docs/PROTOCOL_FIXTURES.md` | 厂商协议录制样本库：SSE/JSON/错误/目录/额度/凭据样本的 CI 回放、录制脱敏流程与覆盖边界 |
 | `docs/ARCHITECTURE.md` | 四层架构 + 代码落位 + 路由方案取代 Agent 专属池（2026-12-12 补齐） |
 | `docs/PLUGIN_ARCHITECTURE_DESIGN.md` | **外部插件协议的唯一权威源**：Kernel + Ingress/Egress 模型、manifest 契约、信任与安装流程、兼容引擎（2026-12-12 升格为现行） |
 | `docs/BRAND_IDENTITY.md` | 品牌色、图标形态与导出规范 |

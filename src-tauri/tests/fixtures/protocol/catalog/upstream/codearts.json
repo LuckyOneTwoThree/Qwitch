@@ -1,0 +1,15 @@
+{
+  "data": [
+    {
+      "id": "codearts-x",
+      "name": "CodeArts X",
+      "context_length": 128000,
+      "max_output_tokens": 8192
+    },
+    {
+      "id": "codearts-lite",
+      "name": "CodeArts Lite",
+      "context_length": 64000
+    }
+  ]
+}

@@ -3357,6 +3357,20 @@ mod tests {
     }
 
     #[test]
+    fn protocol_fixture_trae_quota_matches_golden() {
+        use crate::protocol_fixtures::{
+            assert_protocol_golden, normalize_quota, pretty_json, read_protocol_json,
+        };
+
+        let body = read_protocol_json("quota/upstream/trae_cn.json");
+        let snap = TraeAdapter::parse_entitlement_quota_body(&body).expect("解析 Trae 额度样本");
+        assert_protocol_golden(
+            "quota/trae_cn.golden.json",
+            &pretty_json(&normalize_quota(&snap)),
+        );
+    }
+
+    #[test]
     fn trae_entitlement_allows_zero_credit_account_and_rejects_empty_schema() {
         let zero_body = serde_json::json!({
             "code": 0,

@@ -1,0 +1,12 @@
+{
+  "campaigns": [
+    {
+      "campaignId": "c1",
+      "actionType": "CLAIM_BENEFIT",
+      "claimStatus": "CLAIMED",
+      "benefit": {
+        "amount": 50
+      }
+    }
+  ]
+}

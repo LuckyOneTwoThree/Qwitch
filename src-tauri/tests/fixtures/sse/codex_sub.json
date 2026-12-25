@@ -1,0 +1,40 @@
+[
+  {
+    "choices": [
+      {
+        "delta": {
+          "content": "你好世界",
+          "role": "assistant"
+        },
+        "finish_reason": null,
+        "index": 0
+      }
+    ],
+    "created": 0,
+    "id": "chatcmpl-FIXED",
+    "model": "codex_sub/gpt-5.4",
+    "object": "chat.completion.chunk"
+  },
+  {
+    "choices": [
+      {
+        "delta": {},
+        "finish_reason": "stop",
+        "index": 0
+      }
+    ],
+    "created": 0,
+    "id": "chatcmpl-FIXED",
+    "model": "codex_sub/gpt-5.4",
+    "object": "chat.completion.chunk",
+    "usage": {
+      "completion_tokens": 4,
+      "prompt_tokens": 12,
+      "prompt_tokens_details": {
+        "cached_tokens": 2
+      },
+      "total_tokens": 16
+    }
+  },
+  "[DONE]"
+]

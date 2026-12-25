@@ -8,7 +8,7 @@ pub fn manifest() -> PluginManifest {
     egress_manifest(
         "trae_cn",
         "Trae CN",
-        "字节 AI IDE（国内版）",
+        "ByteDance AI IDE (CN)",
         "/icons/trae-cn.svg",
         "#10b981",
         EgressProfile {

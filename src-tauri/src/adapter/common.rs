@@ -120,10 +120,12 @@ pub fn is_safe_same_host_redirect(prev: &reqwest::Url, next: &reqwest::Url) -> b
 pub fn same_host_redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= 3 {
-            return attempt.error(std::io::Error::other("上游重定向次数过多，已中止"));
+            return attempt.error(std::io::Error::other("ERR_ADAPTER_REDIRECT_LIMIT"));
         }
         let Some(prev) = attempt.previous().last() else {
-            return attempt.error(std::io::Error::other("重定向缺少来源 URL"));
+            return attempt.error(std::io::Error::other(
+                "ERR_ADAPTER_REDIRECT_MISSING_PREVIOUS",
+            ));
         };
         if is_safe_same_host_redirect(prev, attempt.url()) {
             attempt.follow()
@@ -131,7 +133,7 @@ pub fn same_host_redirect_policy() -> reqwest::redirect::Policy {
             let prev_host = prev.host_str().unwrap_or_default();
             let host = attempt.url().host_str().unwrap_or_default();
             let msg = format!(
-                "上游返回不安全或跨主机重定向（{}://{prev_host} → {}://{host}），为避免认证头泄露已拒绝跟随",
+                "ERR_ADAPTER_UNSAFE_REDIRECT|{}://{prev_host} -> {}://{host}",
                 prev.scheme(),
                 attempt.url().scheme(),
             );
@@ -269,17 +271,7 @@ fn collect_idempotent_candidates(val: &Value, out: &mut Vec<String>) {
 }
 
 fn contains_claim_negation(text: &str) -> bool {
-    const CN_NEGATIONS: &[&str] = &[
-        "未签",
-        "未领",
-        "尚未",
-        "没有签",
-        "没有领",
-        "没签",
-        "没领",
-        "不可签",
-        "无法签",
-    ];
+    const CN_NEGATIONS: &str = include_str!("keywords/claim_negations_cn.txt");
     const EN_NEGATIONS: &[&str] = &[
         "not checked",
         "not claimed",
@@ -292,7 +284,7 @@ fn contains_claim_negation(text: &str) -> bool {
         "never claimed",
     ];
     let lower = text.to_ascii_lowercase();
-    CN_NEGATIONS.iter().any(|pat| text.contains(pat))
+    CN_NEGATIONS.lines().any(|pat| text.contains(pat))
         || EN_NEGATIONS.iter().any(|pat| lower.contains(pat))
 }
 
@@ -305,24 +297,7 @@ fn contains_clause_failure(clause: &str) -> bool {
 }
 
 fn contains_explicit_claimed_phrase(text: &str) -> bool {
-    const CN_POSITIVES: &[&str] = &[
-        "今日已签",
-        "今天已签",
-        "已签到",
-        "已经签到",
-        "已签过",
-        "今日已领",
-        "今天已领",
-        "已领取",
-        "已经领取",
-        "已领过",
-        "重复签到",
-        "重复领取",
-        "请勿重复领",
-        "请勿重复签",
-        "不可重复领",
-        "不可重复签",
-    ];
+    const CN_POSITIVES: &str = include_str!("keywords/claim_positives_cn.txt");
     const EN_POSITIVES: &[&str] = &[
         "already claimed",
         "already checked in",
@@ -332,7 +307,7 @@ fn contains_explicit_claimed_phrase(text: &str) -> bool {
         "repeated claim",
     ];
     let lower = text.to_ascii_lowercase();
-    CN_POSITIVES.iter().any(|pat| text.contains(pat))
+    CN_POSITIVES.lines().any(|pat| text.contains(pat))
         || EN_POSITIVES.iter().any(|pat| lower.contains(pat))
 }
 
@@ -411,9 +386,18 @@ pub fn merge_post_claim_quota(
 /// 不得退化为 NetworkError 导致调度器继续请求同一平台
 pub fn map_business_code(code: i64, context: &str) -> Option<AdapterError> {
     let (unified, hint) = match code {
-        401 => (UnifiedErrorCode::AuthExpired, "登录态已过期"),
-        403 => (UnifiedErrorCode::RiskTriggered, "触发平台风控或无权限"),
-        429 => (UnifiedErrorCode::RateLimited, "请求过于频繁被限流"),
+        401 => (
+            UnifiedErrorCode::AuthExpired,
+            "ERR_ADAPTER_AUTH_EXPIRED_HINT",
+        ),
+        403 => (
+            UnifiedErrorCode::RiskTriggered,
+            "ERR_ADAPTER_RISK_TRIGGERED_HINT",
+        ),
+        429 => (
+            UnifiedErrorCode::RateLimited,
+            "ERR_ADAPTER_RATE_LIMITED_HINT",
+        ),
         _ => return None,
     };
     Some(AdapterError::Unified {

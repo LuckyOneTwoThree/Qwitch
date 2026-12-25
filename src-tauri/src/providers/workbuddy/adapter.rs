@@ -225,7 +225,7 @@ impl WorkBuddyAdapter {
     fn parse_session_json(raw_bytes: &[u8]) -> Result<Value, AdapterError> {
         let val: Value = serde_json::from_slice(raw_bytes).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: format!("WorkBuddy 凭据不是合法 JSON: {e}"),
+            message: format!("ERR_WORKBUDDY_CREDENTIAL_INVALID_JSON|{e}"),
         })?;
 
         let uid = val
@@ -236,7 +236,7 @@ impl WorkBuddyAdapter {
         if uid.is_none() || access_token.is_none() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "WorkBuddy 会话缺少 account.uid 或 auth.accessToken".into(),
+                message: "ERR_WORKBUDDY_SESSION_MISSING_FIELDS".into(),
             });
         }
         Ok(val)
@@ -294,7 +294,7 @@ impl WorkBuddyAdapter {
         let trimmed = raw_url.trim();
         let parsed = reqwest::Url::parse(trimmed).map_err(|_| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: "WorkBuddy 端点 URL 格式无效".into(),
+            message: "ERR_WORKBUDDY_ENDPOINT_URL_INVALID".into(),
         })?;
         if parsed.scheme() != "https"
             || !parsed.username().is_empty()
@@ -306,14 +306,14 @@ impl WorkBuddyAdapter {
         {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "WorkBuddy 端点必须为无路径与查询参数的标准 HTTPS 地址".into(),
+                message: "ERR_WORKBUDDY_ENDPOINT_NOT_STANDARD_HTTPS".into(),
             });
         }
         let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
         if !edition.host_allowed(&host) {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "WorkBuddy 端点不在受信任的官方 HTTPS 白名单内".into(),
+                message: "ERR_WORKBUDDY_ENDPOINT_NOT_ALLOWED".into(),
             });
         }
         Ok(trimmed.trim_end_matches('/').to_string())
@@ -346,7 +346,7 @@ impl WorkBuddyAdapter {
 
         let mut child = cmd.spawn().map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::ClientNotFound,
-            message: format!("无法启动 WorkBuddy 运行时解密凭据: {e}"),
+            message: format!("ERR_WORKBUDDY_RUNTIME_START_FAILED|{e}"),
         })?;
 
         let mut stdin_pipe = child.stdin.take();
@@ -390,7 +390,7 @@ impl WorkBuddyAdapter {
             Ok(Err(e)) => {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: format!("等待 WorkBuddy 解密助手失败: {e}"),
+                    message: format!("ERR_WORKBUDDY_DECRYPT_HELPER_WAIT_FAILED|{e}"),
                 });
             }
             Err(_) => {
@@ -398,7 +398,7 @@ impl WorkBuddyAdapter {
                 let _ = child.wait().await;
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: "WorkBuddy 解密助手执行超时".into(),
+                    message: "ERR_WORKBUDDY_DECRYPT_HELPER_TIMEOUT".into(),
                 });
             }
         };
@@ -406,7 +406,7 @@ impl WorkBuddyAdapter {
         let reply: Value =
             serde_json::from_slice(&stdout_bytes).map_err(|_| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "WorkBuddy 解密助手返回无效输出".into(),
+                message: "ERR_WORKBUDDY_DECRYPT_HELPER_INVALID_OUTPUT".into(),
             })?;
 
         if reply.get("ok").and_then(|v| v.as_bool()) == Some(true) {
@@ -427,7 +427,7 @@ impl WorkBuddyAdapter {
             .unwrap_or("DECRYPT_FAILED");
         Err(AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: format!("WorkBuddy 加密凭据解密失败 ({reason})"),
+            message: format!("ERR_WORKBUDDY_DECRYPT_FAILED|{reason}"),
         })
     }
 
@@ -441,7 +441,7 @@ impl WorkBuddyAdapter {
         out.remove("accessToken")
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "WorkBuddy 加密凭据解密失败 (DECRYPT_FAILED)".into(),
+                message: "ERR_WORKBUDDY_DECRYPT_FAILED|DECRYPT_FAILED".into(),
             })
     }
 
@@ -454,11 +454,11 @@ impl WorkBuddyAdapter {
         }
         serde_json::from_str(raw_text).map_err(|e| {
             if !status.is_success() {
-                map_http_status(status, "WorkBuddy 每日签到")
+                map_http_status(status, "ERR_WORKBUDDY_CTX_DAILY_CHECKIN")
             } else {
                 AdapterError::Unified {
                     code: UnifiedErrorCode::NetworkError,
-                    message: format!("解析 WorkBuddy 签到响应失败: {e}"),
+                    message: format!("ERR_WORKBUDDY_CHECKIN_RESPONSE_PARSE_FAILED|{e}"),
                 }
             }
         })
@@ -542,11 +542,16 @@ impl WorkBuddyAdapter {
             .body("{}")
             .send()
             .await
-            .map_err(|e| format!("请求 WorkBuddy 授权状态失败: {}", e.without_url()))?;
+            .map_err(|e| {
+                format!(
+                    "ERR_WORKBUDDY_AUTH_STATUS_REQUEST_FAILED|{}",
+                    e.without_url()
+                )
+            })?;
 
         if !resp.status().is_success() {
             return Err(format!(
-                "WorkBuddy 授权状态接口返回 HTTP {}",
+                "ERR_WORKBUDDY_AUTH_STATUS_HTTP|{}",
                 resp.status().as_u16()
             ));
         }
@@ -554,13 +559,13 @@ impl WorkBuddyAdapter {
         let body: Value = resp
             .json()
             .await
-            .map_err(|e| format!("解析 WorkBuddy 授权状态失败: {e}"))?;
+            .map_err(|e| format!("ERR_WORKBUDDY_AUTH_STATUS_PARSE_FAILED|{e}"))?;
         let data = dig_data(&body);
         let state = data
             .get("state")
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| "WorkBuddy 授权状态缺少 state".to_string())?
+            .ok_or_else(|| "ERR_WORKBUDDY_AUTH_STATUS_MISSING_STATE".to_string())?
             .to_string();
         let auth_url = data
             .get("authUrl")
@@ -594,7 +599,7 @@ impl WorkBuddyAdapter {
             &format!("{web_auth_origin}/v2/plugin/auth/token"),
             &[("state", state_token)],
         )
-        .map_err(|e| format!("构造 WorkBuddy Token 轮询 URL 失败: {e}"))?;
+        .map_err(|e| format!("ERR_WORKBUDDY_TOKEN_POLL_URL_BUILD_FAILED|{e}"))?;
         let resp = http
             .get(token_url)
             .header(ACCEPT, "application/json")
@@ -605,15 +610,12 @@ impl WorkBuddyAdapter {
             .header("X-No-Department-Info", "true")
             .send()
             .await
-            .map_err(|e| format!("轮询 WorkBuddy Token 失败: {}", e.without_url()))?;
+            .map_err(|e| format!("ERR_WORKBUDDY_TOKEN_POLL_FAILED|{}", e.without_url()))?;
 
         let status = resp.status();
         if !status.is_success() {
             if matches!(status.as_u16(), 401 | 403 | 429) || status.is_server_error() {
-                return Err(format!(
-                    "轮询 WorkBuddy Token 异常：HTTP {}",
-                    status.as_u16()
-                ));
+                return Err(format!("ERR_WORKBUDDY_TOKEN_POLL_HTTP|{}", status.as_u16()));
             }
             return Ok(None);
         }
@@ -638,7 +640,7 @@ impl WorkBuddyAdapter {
             &format!("{web_auth_origin}/v2/plugin/login/account"),
             &[("state", state_token)],
         )
-        .map_err(|e| format!("构造 WorkBuddy 账号查询 URL 失败: {e}"))?;
+        .map_err(|e| format!("ERR_WORKBUDDY_ACCOUNT_QUERY_URL_BUILD_FAILED|{e}"))?;
         for _ in 0..4 {
             if let Ok(acc_resp) = http
                 .get(acc_url.clone())
@@ -697,16 +699,13 @@ impl WorkBuddyAdapter {
         }
 
         if account_val.is_null() {
-            return Err(
-                "WorkBuddy 授权完成但无法唯一确认账号身份（接口未返回或存在多个账号），请重试或改用本机导入"
-                    .to_string(),
-            );
+            return Err("ERR_WORKBUDDY_OAUTH_ACCOUNT_AMBIGUOUS".to_string());
         }
 
         let uid = account_val
             .get("uid")
             .and_then(crate::adapter::common::json_uid_to_string)
-            .ok_or_else(|| "WorkBuddy 授权成功但未获取到账号 UID".to_string())?;
+            .ok_or_else(|| "ERR_WORKBUDDY_OAUTH_MISSING_UID".to_string())?;
 
         let nick = account_val
             .get("nickname")
@@ -737,7 +736,7 @@ impl WorkBuddyAdapter {
             "allAccounts": [account_val]
         });
         let sess_bytes = serde_json::to_vec_pretty(&session_obj)
-            .map_err(|e| format!("序列化 WorkBuddy 会话失败: {e}"))?;
+            .map_err(|e| format!("ERR_WORKBUDDY_SESSION_SERIALIZE_FAILED|{e}"))?;
 
         let mut files = HashMap::new();
         files.insert(edition.auth_filename.to_string(), BASE64.encode(sess_bytes));
@@ -777,11 +776,14 @@ impl WorkBuddyAdapter {
                         .get(edition.auth_filename)
                         .ok_or_else(|| AdapterError::Unified {
                             code: UnifiedErrorCode::InvalidCredential,
-                            message: format!("快照中缺少 {}", edition.auth_filename),
+                            message: format!(
+                                "ERR_WORKBUDDY_SNAPSHOT_MISSING_FILE|{}",
+                                edition.auth_filename
+                            ),
                         })?;
                 let raw = BASE64.decode(b64).map_err(|e| AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: format!("快照 Base64 解码失败: {e}"),
+                    message: format!("ERR_WORKBUDDY_SNAPSHOT_BASE64_DECODE_FAILED|{e}"),
                 })?;
                 let sess = Self::parse_session_json(&raw)?;
                 let uid = sess
@@ -810,19 +812,19 @@ impl WorkBuddyAdapter {
                 } else if token_val.get("$wbEncrypted").and_then(|v| v.as_i64()) == Some(1) {
                     let h = host.ok_or_else(|| AdapterError::Unified {
                         code: UnifiedErrorCode::InvalidCredential,
-                        message: "加密凭据需要本机 WorkBuddy 运行时解密".into(),
+                        message: "ERR_WORKBUDDY_ENCRYPTED_CREDENTIAL_NEEDS_RUNTIME".into(),
                     })?;
                     let bin = Self::resolve_runtime_binary(edition, h).ok_or_else(|| {
                         AdapterError::Unified {
                             code: UnifiedErrorCode::ClientNotFound,
-                            message: "未找到本机 WorkBuddy 客户端，无法解密 sym-v1 凭据".into(),
+                            message: "ERR_WORKBUDDY_CLIENT_NOT_FOUND_FOR_DECRYPT".into(),
                         }
                     })?;
                     Self::decrypt_sym_v1(&bin, token_val).await?
                 } else {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::InvalidCredential,
-                        message: "不支持的 WorkBuddy 凭据格式".into(),
+                        message: "ERR_WORKBUDDY_CREDENTIAL_FORMAT_UNSUPPORTED".into(),
                     });
                 };
 
@@ -870,7 +872,7 @@ impl WorkBuddyAdapter {
             }
             CredentialPayload::Cookies { .. } => Err(AdapterError::Unified {
                 code: UnifiedErrorCode::UnsupportedCapability,
-                message: "WorkBuddy 不支持 Cookie 凭据模式".into(),
+                message: "ERR_WORKBUDDY_COOKIE_UNSUPPORTED".into(),
             }),
         }
     }
@@ -888,7 +890,7 @@ impl WorkBuddyAdapter {
         let auth = HeaderValue::from_str(&format!("Bearer {access_token}")).map_err(|_| {
             AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "Token 包含非法请求头字符".into(),
+                message: "ERR_WORKBUDDY_TOKEN_INVALID_HEADER".into(),
             }
         })?;
         headers.insert(AUTHORIZATION, auth);
@@ -920,7 +922,7 @@ impl WorkBuddyAdapter {
                     .get("msg")
                     .or_else(|| body.get("message"))
                     .and_then(|v| v.as_str())
-                    .unwrap_or("查询签到状态失败");
+                    .unwrap_or("ERR_WORKBUDDY_CHECKIN_STATUS_QUERY_FAILED");
                 let lower = msg.to_lowercase();
                 if code == 401
                     || lower.contains("unauthorized")
@@ -929,18 +931,18 @@ impl WorkBuddyAdapter {
                 {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::AuthExpired,
-                        message: format!("WorkBuddy 登录态已失效 ({code}): {msg}"),
+                        message: format!("ERR_WORKBUDDY_AUTH_EXPIRED_CODE|{code} / {msg}"),
                     });
                 }
                 if code == 403 {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::RiskTriggered,
-                        message: format!("WorkBuddy 拒绝访问 ({code}): {msg}"),
+                        message: format!("ERR_WORKBUDDY_ACCESS_DENIED|{code} / {msg}"),
                     });
                 }
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::NetworkError,
-                    message: format!("查询 WorkBuddy 签到状态异常 ({code}): {msg}"),
+                    message: format!("ERR_WORKBUDDY_CHECKIN_STATUS_ERROR|{code} / {msg}"),
                 });
             }
         }
@@ -976,22 +978,22 @@ impl WorkBuddyAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("查询 WorkBuddy 签到状态失败: {e}"),
+                message: format!("ERR_WORKBUDDY_CHECKIN_STATUS_REQUEST_FAILED|{e}"),
             })?;
 
         let status = resp.status();
         if !status.is_success() {
-            return Err(map_http_status(status, "查询 WorkBuddy 状态"));
+            return Err(map_http_status(status, "ERR_WORKBUDDY_CTX_QUERY_STATUS"));
         }
 
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("解析 WorkBuddy 状态响应失败: {e}"),
+            message: format!("ERR_WORKBUDDY_STATUS_PARSE_FAILED|{e}"),
         })?;
 
         if let Some(code) = body.get("code").and_then(|v| v.as_i64()) {
             if let Some(err) =
-                crate::adapter::common::map_business_code(code, "查询 WorkBuddy 状态")
+                crate::adapter::common::map_business_code(code, "ERR_WORKBUDDY_CTX_QUERY_STATUS")
             {
                 return Err(err);
             }
@@ -1014,14 +1016,17 @@ impl WorkBuddyAdapter {
         {
             let sum_status = sum_resp.status();
             if matches!(sum_status.as_u16(), 401 | 403 | 429) {
-                return Err(map_http_status(sum_status, "查询 WorkBuddy 额度汇总"));
+                return Err(map_http_status(
+                    sum_status,
+                    "ERR_WORKBUDDY_CTX_QUOTA_SUMMARY",
+                ));
             }
             if sum_status.is_success() {
                 if let Ok(sum_body) = sum_resp.json::<Value>().await {
                     if let Some(code) = sum_body.get("code").and_then(|v| v.as_i64()) {
                         if let Some(err) = crate::adapter::common::map_business_code(
                             code,
-                            "查询 WorkBuddy 额度汇总",
+                            "ERR_WORKBUDDY_CTX_QUOTA_SUMMARY",
                         ) {
                             return Err(err);
                         }
@@ -1060,11 +1065,11 @@ impl WorkBuddyAdapter {
                     if cycle_total > 0.0 || cycle_remain > 0.0 {
                         buckets.push(QuotaBucket {
                             key: "credits".into(),
-                            label: "可用积分".into(),
+                            label: "ERR_QUOTA_BUCKET_AVAILABLE_CREDITS".into(),
                             used: cycle_used,
                             total: cycle_total.max(cycle_remain),
                             remaining: cycle_remain,
-                            unit: "积分".into(),
+                            unit: "Credits".into(),
                             reset_at: None,
                             has_total: true,
                         });
@@ -1075,9 +1080,9 @@ impl WorkBuddyAdapter {
 
         if buckets.is_empty() || checkin_total_credits > 0.0 {
             let label = if streak_days > 0 {
-                format!("签到累计 (连签 {streak_days} 天)")
+                format!("ERR_WORKBUDDY_BUCKET_CHECKIN_STREAK|{streak_days}")
             } else {
-                "签到累计积分".to_string()
+                "ERR_WORKBUDDY_BUCKET_CHECKIN_TOTAL".to_string()
             };
             buckets.push(QuotaBucket {
                 key: "checkin_credits".into(),
@@ -1085,7 +1090,7 @@ impl WorkBuddyAdapter {
                 used: 0.0,
                 total: checkin_total_credits,
                 remaining: checkin_total_credits,
-                unit: "积分".into(),
+                unit: "Credits".into(),
                 reset_at: None,
                 has_total: true,
             });
@@ -1264,23 +1269,23 @@ impl WorkBuddyAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("刷新 WorkBuddy 登录态失败: {}", e.without_url()),
+                message: format!("ERR_WORKBUDDY_REFRESH_FAILED|{}", e.without_url()),
             })?;
 
         let status = resp.status();
         if status.as_u16() == 401 || status.as_u16() == 403 {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::AuthExpired,
-                message: "WorkBuddy 刷新令牌已失效，请重新登录或导入本机登录态".into(),
+                message: "ERR_WORKBUDDY_REFRESH_TOKEN_EXPIRED".into(),
             });
         }
         if !status.is_success() {
-            return Err(map_http_status(status, "刷新 WorkBuddy 登录态"));
+            return Err(map_http_status(status, "ERR_WORKBUDDY_CTX_REFRESH"));
         }
 
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("解析 WorkBuddy 刷新响应失败: {e}"),
+            message: format!("ERR_WORKBUDDY_REFRESH_PARSE_FAILED|{e}"),
         })?;
         if let Some(code) = body.get("code").and_then(|v| v.as_i64()) {
             if code != 0 {
@@ -1288,19 +1293,19 @@ impl WorkBuddyAdapter {
                     .get("msg")
                     .or_else(|| body.get("message"))
                     .and_then(|v| v.as_str())
-                    .unwrap_or("WorkBuddy 刷新被拒绝");
+                    .unwrap_or("ERR_WORKBUDDY_REFRESH_REJECTED");
                 if matches!(code, 401 | 403 | 10002 | 10003)
                     || msg.to_ascii_lowercase().contains("expired")
                     || msg.to_ascii_lowercase().contains("invalid")
                 {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::AuthExpired,
-                        message: format!("WorkBuddy 登录态已失效: {msg}"),
+                        message: format!("ERR_WORKBUDDY_AUTH_EXPIRED_MSG|{msg}"),
                     });
                 }
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::NetworkError,
-                    message: format!("刷新 WorkBuddy 登录态失败: {msg}"),
+                    message: format!("ERR_WORKBUDDY_REFRESH_FAILED_MSG|{msg}"),
                 });
             }
         }
@@ -1313,7 +1318,7 @@ impl WorkBuddyAdapter {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "WorkBuddy 刷新响应缺少 accessToken".into(),
+                message: "ERR_WORKBUDDY_REFRESH_MISSING_ACCESS_TOKEN".into(),
             })?
             .to_string();
         let new_refresh = data
@@ -1459,7 +1464,10 @@ impl ToolAdapter for WorkBuddyAdapter {
         if !auth_file.is_file() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::ClientNotFound,
-                message: format!("未找到 WorkBuddy 本机登录凭据: {}", auth_file.display()),
+                message: format!(
+                    "ERR_WORKBUDDY_LOCAL_CREDENTIAL_NOT_FOUND|{}",
+                    auth_file.display()
+                ),
             });
         }
 
@@ -1476,7 +1484,7 @@ impl ToolAdapter for WorkBuddyAdapter {
                 Err(e) => {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::InternalError,
-                        message: format!("读取 WorkBuddy 凭据文件失败: {e}"),
+                        message: format!("ERR_WORKBUDDY_CREDENTIAL_READ_FAILED|{e}"),
                     });
                 }
             }
@@ -1489,7 +1497,7 @@ impl ToolAdapter for WorkBuddyAdapter {
             .and_then(crate::adapter::common::json_uid_to_string)
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "WorkBuddy 会话缺少有效的 account.uid".into(),
+                message: "ERR_WORKBUDDY_SESSION_MISSING_UID".into(),
             })?;
 
         let mut files = HashMap::new();
@@ -1593,7 +1601,7 @@ impl ToolAdapter for WorkBuddyAdapter {
         if trimmed.is_empty() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "输入凭据不能为空".into(),
+                message: "ERR_WORKBUDDY_INPUT_EMPTY".into(),
             });
         }
 
@@ -1604,7 +1612,7 @@ impl ToolAdapter for WorkBuddyAdapter {
                     .and_then(crate::adapter::common::json_uid_to_string)
                     .ok_or_else(|| AdapterError::Unified {
                         code: UnifiedErrorCode::InvalidCredential,
-                        message: "WorkBuddy 会话缺少有效的 account.uid".into(),
+                        message: "ERR_WORKBUDDY_SESSION_MISSING_UID".into(),
                     })?;
                 let nick = sess
                     .pointer("/account/nickName")
@@ -1657,7 +1665,7 @@ impl ToolAdapter for WorkBuddyAdapter {
 
             let val: Value = serde_json::from_str(trimmed).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!("WorkBuddy JSON 格式无效: {e}"),
+                message: format!("ERR_WORKBUDDY_JSON_INVALID|{e}"),
             })?;
             let token = val
                 .get("token")
@@ -1667,7 +1675,7 @@ impl ToolAdapter for WorkBuddyAdapter {
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: "JSON 中缺少 token/accessToken 字段".into(),
+                    message: "ERR_WORKBUDDY_JSON_MISSING_TOKEN".into(),
                 })?;
             let jwt_claims = decode_jwt_claims(token);
             let uid = val
@@ -1777,7 +1785,7 @@ impl ToolAdapter for WorkBuddyAdapter {
         if clean_token.is_empty() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "输入凭据不能为空".into(),
+                message: "ERR_WORKBUDDY_INPUT_EMPTY".into(),
             });
         }
 
@@ -1934,7 +1942,7 @@ impl ToolAdapter for WorkBuddyAdapter {
             return Ok(ClaimResult {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
-                reward_summary: "今日已签过".into(),
+                reward_summary: "ERR_CLAIM_ALREADY_CLAIMED".into(),
                 reward: None,
                 updated_quota: Some(current),
             });
@@ -1942,7 +1950,7 @@ impl ToolAdapter for WorkBuddyAdapter {
         if current.claim_status != ClaimStatus::Available {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: "WorkBuddy 签到状态未知，为避免重复请求已中止领取".into(),
+                message: "ERR_WORKBUDDY_CLAIM_STATUS_UNKNOWN".into(),
             });
         }
 
@@ -1956,17 +1964,17 @@ impl ToolAdapter for WorkBuddyAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("WorkBuddy 每日签到请求失败: {e}"),
+                message: format!("ERR_WORKBUDDY_CLAIM_REQUEST_FAILED|{e}"),
             })?;
 
         let status = resp.status();
         if status.as_u16() == 401 || status.as_u16() == 403 {
-            return Err(map_http_status(status, "WorkBuddy 每日签到"));
+            return Err(map_http_status(status, "ERR_WORKBUDDY_CTX_DAILY_CHECKIN"));
         }
 
         let raw_text = resp.text().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("读取 WorkBuddy 签到响应失败: {e}"),
+            message: format!("ERR_WORKBUDDY_CLAIM_RESPONSE_READ_FAILED|{e}"),
         })?;
         // 契约（ADAPTER_SPEC）：仅 2xx 下空响应体或字面 "null" 按 null 处理；
         // 非 JSON（如 HTML/WAF 错误页）必须失败而非误判"已签"
@@ -1976,7 +1984,8 @@ impl ToolAdapter for WorkBuddyAdapter {
 
         // 业务码优先：401/403/429 无论 HTTP 状态如何都必须映射为可熔断错误
         if let Some(c) = code {
-            if let Some(err) = crate::adapter::common::map_business_code(c, "WorkBuddy 每日签到")
+            if let Some(err) =
+                crate::adapter::common::map_business_code(c, "ERR_WORKBUDDY_CTX_DAILY_CHECKIN")
             {
                 return Err(err);
             }
@@ -1997,14 +2006,14 @@ impl ToolAdapter for WorkBuddyAdapter {
             return Ok(ClaimResult {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
-                reward_summary: "今日已签过".into(),
+                reward_summary: "ERR_CLAIM_ALREADY_CLAIMED".into(),
                 reward: None,
                 updated_quota: Some(refreshed),
             });
         }
 
         if !status.is_success() {
-            return Err(map_http_status(status, "WorkBuddy 每日签到"));
+            return Err(map_http_status(status, "ERR_WORKBUDDY_CTX_DAILY_CHECKIN"));
         }
 
         if let Some(c) = code.filter(|&c| c != 0) {
@@ -2012,10 +2021,10 @@ impl ToolAdapter for WorkBuddyAdapter {
                 .get("msg")
                 .or_else(|| body.get("message"))
                 .and_then(|v| v.as_str())
-                .unwrap_or("签到未成功");
+                .unwrap_or("ERR_WORKBUDDY_CLAIM_FAILED");
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("WorkBuddy 每日签到返回异常 ({c}): {msg}"),
+                message: format!("ERR_WORKBUDDY_CLAIM_ERROR|{c} / {msg}"),
             });
         }
 
@@ -2024,7 +2033,7 @@ impl ToolAdapter for WorkBuddyAdapter {
         if code != Some(0) && credit_opt.is_none() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: "WorkBuddy 每日签到响应缺少有效结果字段，请刷新核实状态".into(),
+                message: "ERR_WORKBUDDY_CLAIM_MISSING_RESULT".into(),
             });
         }
         let mut refreshed = self
@@ -2043,8 +2052,8 @@ impl ToolAdapter for WorkBuddyAdapter {
             refreshed.claim_status = ClaimStatus::Claimed;
         }
         let reward_summary = match credit_opt {
-            Some(c) => format!("成功领取 {c} 积分"),
-            None => "每日签到已完成".to_string(),
+            Some(c) => format!("ERR_WORKBUDDY_CLAIM_SUCCESS|{c}"),
+            None => "ERR_CLAIM_COMPLETED".to_string(),
         };
 
         Ok(ClaimResult {
@@ -2128,7 +2137,7 @@ impl ToolAdapter for WorkBuddyAdapter {
                 })?;
         std::fs::create_dir_all(&auth_dir).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("创建 WorkBuddy 配置目录失败: {e}"),
+            message: format!("ERR_WORKBUDDY_CONFIG_DIR_CREATE_FAILED|{e}"),
         })?;
         let target = auth_dir.join(self.edition.auth_filename);
 
@@ -2139,11 +2148,14 @@ impl ToolAdapter for WorkBuddyAdapter {
                         .get(self.edition.auth_filename)
                         .ok_or_else(|| AdapterError::Unified {
                             code: UnifiedErrorCode::InvalidCredential,
-                            message: format!("快照中缺少 {}", self.edition.auth_filename),
+                            message: format!(
+                                "ERR_WORKBUDDY_SNAPSHOT_MISSING_FILE|{}",
+                                self.edition.auth_filename
+                            ),
                         })?;
                 BASE64.decode(b64).map_err(|e| AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: format!("快照解码失败: {e}"),
+                    message: format!("ERR_WORKBUDDY_SNAPSHOT_DECODE_FAILED|{e}"),
                 })?
             }
             CredentialPayload::Token {
@@ -2208,13 +2220,13 @@ impl ToolAdapter for WorkBuddyAdapter {
 
                 serde_json::to_vec_pretty(&root).map_err(|e| AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: format!("序列化 WorkBuddy 会话失败: {e}"),
+                    message: format!("ERR_WORKBUDDY_SESSION_SERIALIZE_FAILED|{e}"),
                 })?
             }
             CredentialPayload::Cookies { .. } => {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::UnsupportedCapability,
-                    message: "WorkBuddy 不支持 Cookie 凭据模式".into(),
+                    message: "ERR_WORKBUDDY_COOKIE_UNSUPPORTED".into(),
                 });
             }
         };

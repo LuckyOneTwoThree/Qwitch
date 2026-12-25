@@ -71,7 +71,7 @@ fn log_switch_failure(
         "failed",
         Some(&code),
         &format!(
-            "{} ({}) 切号失败：{message}",
+            "ERR_SWITCH_FAILED|{} ({}) / {message}",
             summary.label, summary.uid_masked
         ),
         Some("log.msg.operationFailed"),
@@ -215,10 +215,7 @@ pub(crate) async fn perform_switch_core(
         match resolve_client_executable(host.as_ref(), &settings, &summary.tool_id) {
             Some(path) => Some(path),
             None => {
-                let msg = format!(
-                    "未检测到 {} 客户端安装路径，请在设置中配置自定义路径后再切换",
-                    summary.tool_id
-                );
+                let msg = format!("ERR_SWITCH_CLIENT_NOT_FOUND|{}", summary.tool_id);
                 log_switch_failure(db, app, &summary, UnifiedErrorCode::ClientNotFound, &msg);
                 return Err(msg);
             }
@@ -275,14 +272,11 @@ pub(crate) async fn perform_switch_core(
                     let _ = host.launch_client(exe_path, &[]);
                 }
             }
-            let msg = format!(
-                "备份客户端会话失败{}: {e}",
-                if running {
-                    "，已尝试重新拉起原客户端"
-                } else {
-                    "（客户端未做任何改动）"
-                }
-            );
+            let msg = if running {
+                format!("ERR_SWITCH_BACKUP_FAILED_RESTARTED|{e}")
+            } else {
+                format!("ERR_SWITCH_BACKUP_FAILED_UNCHANGED|{e}")
+            };
             log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &msg);
             return Err(msg);
         }
@@ -341,7 +335,10 @@ pub(crate) async fn perform_switch_core(
                                 match db.get_account_credential(master_key, &outgoing_id) {
                                     Ok((_, mut existing_cred)) => {
                                         let is_isolated = match &existing_cred.payload {
-                                            crate::domain::CredentialPayload::Token { extra, .. } => {
+                                            crate::domain::CredentialPayload::Token {
+                                                extra,
+                                                ..
+                                            } => {
                                                 extra.get("codearts_mode").map(String::as_str)
                                                     == Some("isolated_oauth")
                                             }
@@ -363,7 +360,8 @@ pub(crate) async fn perform_switch_core(
                                                     extra: src_extra,
                                                     ..
                                                 },
-                                            ) = (&mut existing_cred.payload, &outgoing_env.payload)
+                                            ) =
+                                                (&mut existing_cred.payload, &outgoing_env.payload)
                                             {
                                                 if let Some(snap) =
                                                     src_extra.get("session_snapshot_b64")
@@ -385,12 +383,12 @@ pub(crate) async fn perform_switch_core(
                                             &updated_cred,
                                         ) {
                                             reclaim_failure(format!(
-                                                "码道切号回吸：最新本机会话写回账号库失败：{e}；下次切回该账号可能需要重新登录"
+                                                "ERR_SWITCH_CODEARTS_RECLAIM_WRITEBACK_FAILED|{e}"
                                             ));
                                         }
                                     }
                                     Err(e) => reclaim_failure(format!(
-                                        "码道切号回吸：读取被切走账号凭据失败：{e}；下次切回该账号可能需要重新登录"
+                                        "ERR_SWITCH_CODEARTS_RECLAIM_READ_FAILED|{e}"
                                     )),
                                 }
                             }
@@ -399,14 +397,12 @@ pub(crate) async fn perform_switch_core(
                             // 本机在登账号不在 Qwitch 库中，无需回吸
                         }
                         Err(e) => reclaim_failure(format!(
-                            "码道切号回吸：查找被切走账号失败：{e}；下次切回该账号可能需要重新登录"
+                            "ERR_SWITCH_CODEARTS_RECLAIM_LOOKUP_FAILED|{e}"
                         )),
                     }
                 }
             }
-            Err(e) => reclaim_failure(format!(
-                "码道切号前回吸本机会话失败（快照读取）：{e}；若该账号 refreshToken 已被客户端轮换，下次切回可能需要重新登录"
-            )),
+            Err(e) => reclaim_failure(format!("ERR_SWITCH_CODEARTS_RECLAIM_SNAPSHOT_FAILED|{e}")),
         }
     } else if matches!(summary.tool_id.as_str(), "trae" | "trae_cn") {
         // Trae 桌面端使用期间可能自动刷新并轮换 refreshToken；切号覆盖前先回吸本机最新会话，
@@ -478,11 +474,11 @@ pub(crate) async fn perform_switch_core(
                                             // 目标账号落库失败不阻断切号：内存里的 cred 仍可用，
                                             // 最坏只是库内凭据滞后，下次保活会重新回吸。
                                             reclaim_failure(format!(
-                                                "Trae 切号回吸：目标账号最新本机会话写回账号库失败：{e}；库内凭据保持原值"
+                                                "ERR_SWITCH_TRAE_RECLAIM_TARGET_WRITEBACK_FAILED|{e}"
                                             ));
                                         } else {
                                             reclaim_failure(format!(
-                                                "Trae 切号回吸：最新本机会话写回账号库失败：{e}；下次切回该账号可能需要重新登录"
+                                                "ERR_SWITCH_TRAE_RECLAIM_WRITEBACK_FAILED|{e}"
                                             ));
                                         }
                                     }
@@ -494,22 +490,20 @@ pub(crate) async fn perform_switch_core(
                                     }
                                 }
                                 Err(e) => reclaim_failure(format!(
-                                    "Trae 切号回吸：读取在登账号凭据失败：{e}；下次切回该账号可能需要重新登录"
+                                    "ERR_SWITCH_TRAE_RECLAIM_READ_FAILED|{e}"
                                 )),
                             }
                         }
                         Ok(None) => {
                             // 本机在登账号不在 Qwitch 库中，无需回吸
                         }
-                        Err(e) => reclaim_failure(format!(
-                            "Trae 切号回吸：查找在登账号失败：{e}；下次切回该账号可能需要重新登录"
-                        )),
+                        Err(e) => {
+                            reclaim_failure(format!("ERR_SWITCH_TRAE_RECLAIM_LOOKUP_FAILED|{e}"))
+                        }
                     }
                 }
             }
-            Err(e) => reclaim_failure(format!(
-                "Trae 切号前回吸本机会话失败（快照读取）：{e}；若该账号 refreshToken 已被客户端轮换，下次切回可能需要重新登录"
-            )),
+            Err(e) => reclaim_failure(format!("ERR_SWITCH_TRAE_RECLAIM_SNAPSHOT_FAILED|{e}")),
         }
     }
 
@@ -580,7 +574,7 @@ pub(crate) async fn perform_switch_core(
                         "switch",
                         "failed",
                         Some(&UnifiedErrorCode::InternalError),
-                        "写盘失败已回滚磁盘会话；预刷新得到的新 RT 已落库，避免账号因旧 RT 失效而永久不可用",
+                        "ERR_SWITCH_ROLLBACK_RT_SAVED",
                         Some("log.msg.switch.rollbackRtSaved"),
                         None,
                     );
@@ -592,11 +586,12 @@ pub(crate) async fn perform_switch_core(
                         "switch",
                         "failed",
                         Some(&UnifiedErrorCode::InternalError),
-                        &format!(
-                            "写盘失败已回滚磁盘会话，且预刷新得到的新 RT 落库失败（账号可能需要重新登录）：{bind_err}"
-                        ),
+                        &format!("ERR_SWITCH_ROLLBACK_RT_BIND_FAILED|{bind_err}"),
                         Some("log.msg.switch.rollbackRtBindFailed"),
-                        Some(&crate::storage::log_params(&[("detail", &bind_err.to_string())])),
+                        Some(&crate::storage::log_params(&[(
+                            "detail",
+                            &bind_err.to_string(),
+                        )])),
                     );
                 }
             }
@@ -631,9 +626,7 @@ pub(crate) async fn perform_switch_core(
                 "switch",
                 "failed",
                 Some(&UnifiedErrorCode::InternalError),
-                &format!(
-                    "预刷新 token 已写入磁盘但写回账号库失败：{e}；库内凭据将滞后于磁盘，下次保活会重新回吸"
-                ),
+                &format!("ERR_SWITCH_RT_PERSIST_FAILED|{e}"),
                 Some("log.msg.switch.rtPersistFailed"),
                 Some(&crate::storage::log_params(&[("detail", &e.to_string())])),
             );
@@ -730,7 +723,7 @@ pub(crate) async fn perform_switch_core(
             "switch",
             "success",
             None,
-            &format!("切号已生效但本地活跃状态落盘失败：{e}"),
+            &format!("ERR_SWITCH_ACTIVE_FLAG_SAVE_FAILED|{e}"),
             Some("log.msg.switch.activeFlagSaveFailed"),
             Some(&crate::storage::log_params(&[("detail", &e.to_string())])),
         );
@@ -742,10 +735,7 @@ pub(crate) async fn perform_switch_core(
     let mut note = if liveness_confirmed {
         None
     } else {
-        Some(
-            "已写入目标账号会话并拉起客户端，但未确认到客户端主进程存活；若客户端未正常打开请手动启动"
-                .to_string(),
-        )
+        Some("ERR_SWITCH_LIVENESS_UNCONFIRMED".to_string())
     };
     if let Some(af) = active_flag_note {
         note = Some(match note {
@@ -760,10 +750,7 @@ pub(crate) async fn perform_switch_core(
         "switch",
         "success",
         None,
-        &format!(
-            "已将本机客户端切换至 {} ({})",
-            summary.label, summary.uid_masked
-        ),
+        &format!("ERR_SWITCH_DONE|{} / {}", summary.label, summary.uid_masked),
         Some("log.msg.switch.done"),
         Some(&crate::storage::log_params(&[
             ("label", &summary.label),

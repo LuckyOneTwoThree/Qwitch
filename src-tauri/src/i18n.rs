@@ -659,7 +659,116 @@ pub fn startup_security_warning_dialog(locale: ResolvedLocale, detail: &str) -> 
     }
 }
 
+fn pick_locale(locale: ResolvedLocale, zh: &str, tw: &str, en: &str) -> String {
+    match locale {
+        ResolvedLocale::ZhCn => zh,
+        ResolvedLocale::ZhTw => tw,
+        ResolvedLocale::En => en,
+    }
+    .to_string()
+}
+
+fn localize_startup_error(locale: ResolvedLocale, err: &str) -> String {
+    let (code, detail) = match err.split_once('|') {
+        Some((c, d)) => (c.trim(), d.trim()),
+        None => (err.trim(), ""),
+    };
+    match code {
+        "ERR_PLATFORM_MASTER_KEY_FINGERPRINT_CONFLICT" => pick_locale(
+            locale,
+            "检测到主密钥可以解密数据库凭据，但与本地 key_id 指纹文件冲突（可能是部分备份恢复遗留了旧 key_id）。已保留全部密钥与数据文件并拒绝启动，请核对后清理错误的 key_id 或恢复一致的备份。",
+            "偵測到主金鑰可以解密資料庫憑證，但與本機 key_id 指紋檔案衝突（可能是部分備份還原遺留了舊 key_id）。已保留全部金鑰與資料檔案並拒絕啟動，請核對後清理錯誤的 key_id 或還原一致的備份。",
+            "The master key can decrypt database credentials but conflicts with the local key_id fingerprint file (a partial backup restore may have left an old key_id). All keys and data files were preserved and startup was refused; verify and remove the wrong key_id or restore a consistent backup.",
+        ),
+        "ERR_PLATFORM_MASTER_KEY_SAMPLE_DECRYPT_FAILED" => pick_locale(
+            locale,
+            "检测到 key_id 指纹与候选主密钥匹配，但无法解密数据库中的抽样凭据（数据库可能与密钥备份来自不同时期或凭据已损坏）。已保留全部文件并拒绝启动，请恢复对应时期的钥匙串条目或 master.key 备份。",
+            "偵測到 key_id 指紋與候選主金鑰相符，但無法解密資料庫中的抽樣憑證（資料庫可能與金鑰備份來自不同時期或憑證已損壞）。已保留全部檔案並拒絕啟動，請還原對應時期的鑰匙圈項目或 master.key 備份。",
+            "The key_id fingerprint matches a candidate master key, but the sampled database credentials cannot be decrypted (the database and key backup may be from different periods, or the credentials are corrupted). All files were preserved and startup was refused; restore the keychain entry or master.key backup from the matching period.",
+        ),
+        "ERR_PLATFORM_MASTER_KEY_MISSING" => pick_locale(
+            locale,
+            "检测到已有 Qwitch 加密数据，但没有可验证匹配的主密钥（系统钥匙串、历史钥匙串及 master.key 均缺失或与数据库不匹配）。已保留全部现有密钥文件并拒绝启动，请恢复正确的钥匙串条目或 master.key 备份后重试。",
+            "偵測到已有 Qwitch 加密資料，但沒有可驗證相符的主金鑰（系統鑰匙圈、歷史鑰匙圈及 master.key 均缺失或與資料庫不符）。已保留全部現有金鑰檔案並拒絕啟動，請還原正確的鑰匙圈項目或 master.key 備份後重試。",
+            "Existing encrypted Qwitch data was found, but no verifiable matching master key is available (the system keychain, legacy keychain, and master.key are all missing or do not match the database). All existing key files were preserved and startup was refused; restore the correct keychain entry or master.key backup and try again.",
+        ),
+        "ERR_PLATFORM_MASTER_KEY_PERSIST_FAILED" => pick_locale(
+            locale,
+            "无法持久化主密钥到钥匙串或数据目录",
+            "無法持久化主金鑰到鑰匙圈或資料目錄",
+            "Could not persist the master key to the keychain or data directory",
+        ),
+        "ERR_STORAGE_SCHEMA_TOO_NEW" => match locale {
+            ResolvedLocale::ZhCn => format!(
+                "数据库由更高版本的 Qwitch 创建（schema v{detail}）。已保留全部数据文件且未做任何修改，请升级应用后再打开。"
+            ),
+            ResolvedLocale::ZhTw => format!(
+                "資料庫由更高版本的 Qwitch 建立（schema v{detail}）。已保留全部資料檔案且未做任何修改，請升級應用程式後再開啟。"
+            ),
+            ResolvedLocale::En => format!(
+                "Database was created by a newer Qwitch (schema v{detail}). All data files were preserved untouched; upgrade the app before opening it."
+            ),
+        },
+        "ERR_STORAGE_KEY_FINGERPRINT_WRITE_FAILED" => match locale {
+            ResolvedLocale::ZhCn => format!("写入密钥指纹临时文件失败: {detail}"),
+            ResolvedLocale::ZhTw => format!("寫入金鑰指紋暫存檔案失敗: {detail}"),
+            ResolvedLocale::En => format!("Failed to write the key fingerprint temp file: {detail}"),
+        },
+        "ERR_STORAGE_KEY_FINGERPRINT_REPLACE_FAILED" => match locale {
+            ResolvedLocale::ZhCn => format!("替换密钥指纹文件失败：{detail}"),
+            ResolvedLocale::ZhTw => format!("替換密鑰指紋檔案失敗：{detail}"),
+            ResolvedLocale::En => format!("Failed to replace the key fingerprint file: {detail}"),
+        },
+        "ERR_STORAGE_KEY_FINGERPRINT_DECRYPT_MISMATCH" => match locale {
+            ResolvedLocale::ZhCn => format!(
+                "key_id 指纹匹配但当前主密钥无法解密任何抽样账号凭据（指纹与数据不一致）。已拒绝启动，请检查 {detail}/key_id、{detail}/master.key 或系统钥匙串后恢复完整备份。"
+            ),
+            ResolvedLocale::ZhTw => format!(
+                "key_id 指紋相符但目前主金鑰無法解密任何抽樣帳號憑證（指紋與資料不符）。已拒絕啟動，請檢查 {detail}/key_id、{detail}/master.key 或系統鑰匙圈後還原完整備份。"
+            ),
+            ResolvedLocale::En => format!(
+                "The key_id fingerprint matches, but the current master key cannot decrypt any sampled account credentials (fingerprint and data disagree). Startup was refused; check {detail}/key_id, {detail}/master.key, or the system keychain and restore a complete backup."
+            ),
+        },
+        "ERR_STORAGE_KEY_FINGERPRINT_CONFLICT" => match locale {
+            ResolvedLocale::ZhCn => format!(
+                "当前主密钥可以解密既有凭据，但与本地指纹文件冲突：{detail}/key_id。已拒绝启动；若刚从备份重建数据库且确认主密钥正确，请清理该 key_id 文件后重试。"
+            ),
+            ResolvedLocale::ZhTw => format!(
+                "目前主金鑰可以解密既有憑證，但與本機指紋檔案衝突：{detail}/key_id。已拒絕啟動；若剛從備份重建資料庫且確認主金鑰正確，請清理該 key_id 檔案後重試。"
+            ),
+            ResolvedLocale::En => format!(
+                "The current master key can decrypt existing credentials but conflicts with the local fingerprint file: {detail}/key_id. Startup was refused; if the database was just rebuilt from a backup and the master key is confirmed correct, remove that key_id file and try again."
+            ),
+        },
+        "ERR_STORAGE_MASTER_KEY_MISMATCH" => match locale {
+            ResolvedLocale::ZhCn => format!(
+                "主密钥与本地密钥指纹 (key_id) 及数据库凭据均不匹配。已拒绝启动，请从系统钥匙串或 {detail}/master.key 备份恢复原密钥。"
+            ),
+            ResolvedLocale::ZhTw => format!(
+                "主金鑰與本機金鑰指紋 (key_id) 及資料庫憑證均不符。已拒絕啟動，請從系統鑰匙圈或 {detail}/master.key 備份還原原金鑰。"
+            ),
+            ResolvedLocale::En => format!(
+                "The master key matches neither the local key fingerprint (key_id) nor the database credentials. Startup was refused; restore the original key from the system keychain or the {detail}/master.key backup."
+            ),
+        },
+        "ERR_STORAGE_MASTER_KEY_NO_FINGERPRINT" => match locale {
+            ResolvedLocale::ZhCn => format!(
+                "主密钥无法解密既有账号凭据且缺少密钥指纹记录。已拒绝启动，请恢复原系统钥匙串条目或 {detail}/master.key 备份。"
+            ),
+            ResolvedLocale::ZhTw => format!(
+                "主金鑰無法解密既有帳號憑證且缺少金鑰指紋記錄。已拒絕啟動，請還原原系統鑰匙圈項目或 {detail}/master.key 備份。"
+            ),
+            ResolvedLocale::En => format!(
+                "The master key cannot decrypt existing account credentials and no key fingerprint record exists. Startup was refused; restore the original system keychain entry or the {detail}/master.key backup."
+            ),
+        },
+        _ => err.to_string(),
+    }
+}
+
 pub fn startup_fatal_dialog(locale: ResolvedLocale, err: &str, is_macos: bool) -> (String, String) {
+    let err = localize_startup_error(locale, err);
     match (locale, is_macos) {
         (ResolvedLocale::ZhCn, true) => (
             "Qwitch 启动失败".to_string(),
@@ -705,47 +814,66 @@ pub fn localize_launch_at_login_warning(
     warning: Option<String>,
 ) -> Option<String> {
     let raw = warning?;
-    if locale == ResolvedLocale::ZhCn {
-        return Some(raw);
-    }
-    let translated = if raw.contains("开发模式运行") {
-        match locale {
-            ResolvedLocale::ZhTw => "目前為開發模式執行，開機自動啟動僅對打包後的 Qwitch.app 生效。",
-            ResolvedLocale::En => "Running in development mode; launch at login only applies to the packaged Qwitch.app.",
-            ResolvedLocale::ZhCn => unreachable!(),
-        }
-    } else if raw.contains("LaunchAgents") {
-        match locale {
-            ResolvedLocale::ZhTw => "找不到 macOS 開機自啟設定（LaunchAgents），建議關閉後重新開啟此開關。",
-            ResolvedLocale::En => "macOS LaunchAgents login item not found. Try toggling Launch at Login off and on again.",
-            ResolvedLocale::ZhCn => unreachable!(),
-        }
-    } else if raw.contains("登录项与扩展") {
-        match locale {
-            ResolvedLocale::ZhTw => "macOS 系統設定已停用 Qwitch 的登入項目，請前往「系統設定 → 一般 → 登入項目與延伸功能」重新允許，或關閉後再開啟此開關。",
-            ResolvedLocale::En => "Qwitch's login item is disabled in macOS System Settings. Re-enable it in System Settings → General → Login Items & Extensions, or toggle this switch.",
-            ResolvedLocale::ZhCn => unreachable!(),
-        }
-    } else if raw.contains("当前应用路径不一致") {
-        match locale {
-            ResolvedLocale::ZhTw => "系統開機自啟設定與目前應用程式路徑不一致，建議關閉後重新開啟此開關以更新。",
-            ResolvedLocale::En => "The login item path does not match the current app location. Toggle Launch at Login off and on again to update it.",
-            ResolvedLocale::ZhCn => unreachable!(),
-        }
-    } else if raw.contains("autostart") {
-        match locale {
-            ResolvedLocale::ZhTw => {
-                "找不到 Linux 開機自啟設定（autostart），建議關閉後重新開啟此開關。"
-            }
-            ResolvedLocale::En => {
-                "Linux autostart entry not found. Try toggling Launch at Login off and on again."
-            }
-            ResolvedLocale::ZhCn => unreachable!(),
-        }
-    } else {
-        return Some(raw);
+    let code = raw.split('|').next().unwrap_or(&raw).trim();
+    let translated = match code {
+        "ERR_PLATFORM_AUTOSTART_DEV_MODE_HINT" => pick_locale(
+            locale,
+            "当前为开发模式运行，开机自启仅对打包后的 Qwitch.app 生效。",
+            "目前為開發模式執行，開機自動啟動僅對打包後的 Qwitch.app 生效。",
+            "Running in development mode; launch at login only applies to the packaged Qwitch.app.",
+        ),
+        "ERR_PLATFORM_MACOS_AUTOSTART_MISSING" => pick_locale(
+            locale,
+            "未找到 macOS 开机自启配置（LaunchAgents），建议关闭后重新开启此开关。",
+            "找不到 macOS 開機自啟設定（LaunchAgents），建議關閉後重新開啟此開關。",
+            "macOS LaunchAgents login item not found. Try toggling Launch at Login off and on again.",
+        ),
+        "ERR_PLATFORM_MACOS_LOGIN_ITEM_DISABLED_HINT" => pick_locale(
+            locale,
+            "macOS 系统设置已禁用 Qwitch 的登录项，请前往「系统设置 → 通用 → 登录项与扩展」重新允许，或关闭后再开启此开关。",
+            "macOS 系統設定已停用 Qwitch 的登入項目，請前往「系統設定 → 一般 → 登入項目與延伸功能」重新允許，或關閉後再開啟此開關。",
+            "Qwitch's login item is disabled in macOS System Settings. Re-enable it in System Settings → General → Login Items & Extensions, or toggle this switch.",
+        ),
+        "ERR_PLATFORM_AUTOSTART_PATH_MISMATCH" => pick_locale(
+            locale,
+            "系统开机自启配置与当前应用路径不一致，建议关闭后重新开启此开关以更新。",
+            "系統開機自啟設定與目前應用程式路徑不一致，建議關閉後重新開啟此開關以更新。",
+            "The login item path does not match the current app location. Toggle Launch at Login off and on again to update it.",
+        ),
+        "ERR_PLATFORM_LINUX_AUTOSTART_MISSING" => pick_locale(
+            locale,
+            "未找到 Linux 开机自启配置（autostart），建议关闭后重新开启此开关。",
+            "找不到 Linux 開機自啟設定（autostart），建議關閉後重新開啟此開關。",
+            "Linux autostart entry not found. Try toggling Launch at Login off and on again.",
+        ),
+        _ if raw.contains("开发模式运行") => match locale {
+            ResolvedLocale::ZhCn => raw.clone(),
+            ResolvedLocale::ZhTw => "目前為開發模式執行，開機自動啟動僅對打包後的 Qwitch.app 生效。".to_string(),
+            ResolvedLocale::En => "Running in development mode; launch at login only applies to the packaged Qwitch.app.".to_string(),
+        },
+        _ if raw.contains("LaunchAgents") => match locale {
+            ResolvedLocale::ZhCn => raw.clone(),
+            ResolvedLocale::ZhTw => "找不到 macOS 開機自啟設定（LaunchAgents），建議關閉後重新開啟此開關。".to_string(),
+            ResolvedLocale::En => "macOS LaunchAgents login item not found. Try toggling Launch at Login off and on again.".to_string(),
+        },
+        _ if raw.contains("登录项与扩展") => match locale {
+            ResolvedLocale::ZhCn => raw.clone(),
+            ResolvedLocale::ZhTw => "macOS 系統設定已停用 Qwitch 的登入項目，請前往「系統設定 → 一般 → 登入項目與延伸功能」重新允許，或關閉後再開啟此開關。".to_string(),
+            ResolvedLocale::En => "Qwitch's login item is disabled in macOS System Settings. Re-enable it in System Settings → General → Login Items & Extensions, or toggle this switch.".to_string(),
+        },
+        _ if raw.contains("当前应用路径不一致") => match locale {
+            ResolvedLocale::ZhCn => raw.clone(),
+            ResolvedLocale::ZhTw => "系統開機自啟設定與目前應用程式路徑不一致，建議關閉後重新開啟此開關以更新。".to_string(),
+            ResolvedLocale::En => "The login item path does not match the current app location. Toggle Launch at Login off and on again to update it.".to_string(),
+        },
+        _ if raw.contains("autostart") => match locale {
+            ResolvedLocale::ZhCn => raw.clone(),
+            ResolvedLocale::ZhTw => "找不到 Linux 開機自啟設定（autostart），建議關閉後重新開啟此開關。".to_string(),
+            ResolvedLocale::En => "Linux autostart entry not found. Try toggling Launch at Login off and on again.".to_string(),
+        },
+        _ => return Some(raw),
     };
-    Some(translated.to_string())
+    Some(translated)
 }
 
 /// 启动安全迁移告警的结构化形态。
@@ -1117,6 +1245,33 @@ mod tests {
                 Some("当前为开发模式运行，开机自启仅对打包后的 Qwitch.app 生效。".into())
             )
             .is_some());
+        }
+    }
+
+    #[test]
+    fn startup_errors_and_autostart_warnings_resolve_error_codes() {
+        for locale in [
+            ResolvedLocale::ZhCn,
+            ResolvedLocale::ZhTw,
+            ResolvedLocale::En,
+        ] {
+            let (_, desc) =
+                startup_fatal_dialog(locale, "ERR_PLATFORM_MASTER_KEY_FINGERPRINT_CONFLICT", true);
+            assert!(!desc.contains("ERR_PLATFORM_MASTER_KEY_FINGERPRINT_CONFLICT"));
+            assert!(desc.contains("key_id"));
+
+            let (_, desc) =
+                startup_fatal_dialog(locale, "ERR_STORAGE_SCHEMA_TOO_NEW|999 > 6", false);
+            assert!(!desc.contains("ERR_STORAGE_SCHEMA_TOO_NEW"));
+            assert!(desc.contains("999 > 6"));
+
+            let warning = localize_launch_at_login_warning(
+                locale,
+                Some("ERR_PLATFORM_MACOS_LOGIN_ITEM_DISABLED_HINT".into()),
+            )
+            .expect("warning");
+            assert!(!warning.contains("ERR_PLATFORM_MACOS_LOGIN_ITEM_DISABLED_HINT"));
+            assert!(!warning.trim().is_empty());
         }
     }
 }

@@ -102,7 +102,7 @@ pub(super) async fn relay_sse_stream(
                     idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
                     total_bytes = total_bytes.saturating_add(chunk.len() as u64);
                     if total_bytes > MAX_UPSTREAM_BODY {
-                        Some("上游流式响应超过大小上限，已中断".to_string())
+                        Some("ERR_GATEWAY_UPSTREAM_STREAM_TOO_LARGE".to_string())
                     } else {
                         pending.extend_from_slice(&chunk);
                         while let Some(frame) = take_sse_frame(&mut pending) {
@@ -143,14 +143,14 @@ pub(super) async fn relay_sse_stream(
                             }
                         }
                         if pending.len() > MAX_SSE_LINE_BUF_BYTES {
-                            Some("上游 SSE 单帧超过大小上限，已中断".to_string())
+                            Some("ERR_GATEWAY_UPSTREAM_FRAME_TOO_LARGE".to_string())
                         } else {
                             None
                         }
                     }
                 }
                 Ok(None) => break,
-                Err(e) => Some(format!("上游流式传输中断：{}", format_reqwest_error_chain(e))),
+                Err(e) => Some(format!("ERR_GATEWAY_UPSTREAM_STREAM_INTERRUPTED|{}", format_reqwest_error_chain(e))),
             }
         };
         if let Some(msg) = interrupted_msg {
@@ -373,7 +373,7 @@ pub(crate) async fn call_standard_http_buffered(
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("上游请求失败: {}", e.without_url()))?;
+        .map_err(|e| format!("ERR_GATEWAY_UPSTREAM_REQUEST_FAILED|{}", e.without_url()))?;
     let code = resp.status().as_u16();
     let text = read_bounded_response_text(resp, "standard_http").await?;
     Ok((code, text))
@@ -420,7 +420,7 @@ pub(crate) async fn call_minimax_buffered(
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("上游请求失败: {}", e.without_url()))?;
+        .map_err(|e| format!("ERR_GATEWAY_UPSTREAM_REQUEST_FAILED|{}", e.without_url()))?;
     let code = resp.status().as_u16();
     let text = read_bounded_response_text(resp, "minimax").await?;
     Ok((code, text))

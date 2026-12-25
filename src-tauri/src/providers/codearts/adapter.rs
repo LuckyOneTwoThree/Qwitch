@@ -131,11 +131,6 @@ fn is_codearts_success_error_code(code_str: &str) -> bool {
 /// 取 60 秒，足以吸收时钟抖动又不放行真正过期的凭据。
 const EXPIRY_HARD_TOLERANCE_MS: i64 = 60 * 1000;
 
-/// 凭据过期时给用户的行动指引。
-const EXPIRED_HINT: &str =
-    "CodeArts 凭据已过期。请打开「码道 CodeArts」客户端，它会自动刷新登录态；\
-     刷新完成后回到 Qwitch 重新导入该账号即可";
-
 /// 把外部时间戳统一成**毫秒**。
 ///
 /// 码道客户端不同版本对 `expiresAt` 的单位并不统一（秒 / 毫秒 / ISO 字符串），
@@ -262,7 +257,7 @@ impl CodeArtsAdapter {
         Self {
             manifest: AdapterManifest {
                 id: "codearts".to_string(),
-                name: "码道 CodeArts".to_string(),
+                name: "CodeArts".to_string(),
                 version: "0.1.0".to_string(),
                 is_builtin: true,
                 capabilities: AdapterCapabilities {
@@ -472,7 +467,8 @@ impl CodeArtsAdapter {
         body: &[u8],
     ) -> Result<Vec<(String, String)>, String> {
         let creds = HuaweiCreds::from_envelope(cred).map_err(|e| e.to_string())?;
-        let parsed = reqwest::Url::parse(url).map_err(|e| format!("码道上游地址非法: {e}"))?;
+        let parsed =
+            reqwest::Url::parse(url).map_err(|e| format!("ERR_CODEARTS_URL_INVALID|{e}"))?;
         let mut headers = Self::sign_headers_with_body(
             method,
             &parsed,
@@ -599,7 +595,7 @@ impl CodeArtsAdapter {
         let canonical_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
         let string_to_sign = format!("{SIGN_ALGORITHM}\n{sdk_date}\n{canonical_hash}");
         let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(creds.secret_key.as_bytes())
-            .expect("HMAC 接受任意长度密钥");
+            .expect("HMAC accepts any key length");
         mac.update(string_to_sign.as_bytes());
         let signature = hex::encode(mac.finalize().into_bytes());
 
@@ -779,7 +775,7 @@ impl CodeArtsAdapter {
         })?;
         let body_bytes = serde_json::to_vec(body).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("{context}: 序列化请求体失败 ({e})"),
+            message: format!("ERR_CODEARTS_REQUEST_SERIALIZE_FAILED|{context} / {e}"),
         })?;
         let headers =
             Self::sign_headers_with_body("POST", &parsed, creds, extra_headers, &body_bytes);
@@ -947,7 +943,7 @@ impl CodeArtsAdapter {
         let mut headers = Self::benefit_extra_headers(creds);
         headers.push(("x-snap-traceid", trace_id.as_str()));
         let delivery = self
-            .signed_get(&url, creds, &headers, "查询码道活动福利")
+            .signed_get(&url, creds, &headers, "ERR_CODEARTS_CTX_QUERY_BENEFITS")
             .await?;
         if std::env::var("CODEARTS_PROBE_DUMP_DELIVERY").as_deref() == Ok("1") {
             let raw = serde_json::to_string_pretty(&delivery).unwrap_or_default();
@@ -976,7 +972,7 @@ impl CodeArtsAdapter {
                     ("X-Security-Token", &creds.security_token),
                     ("Content-Type", "application/json"),
                 ],
-                "查询 CodeArts 额度",
+                "ERR_CODEARTS_CTX_QUERY_QUOTA",
             )
             .await?;
         if let Some(err) = raw.get("error_code").and_then(|v| v.as_str()) {
@@ -984,10 +980,10 @@ impl CodeArtsAdapter {
                 let msg = raw
                     .get("error_msg")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("未知错误");
+                    .unwrap_or("ERR_ADAPTER_UNKNOWN_ERROR");
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::NetworkError,
-                    message: format!("查询 CodeArts 额度: error_code={err}（{msg}）"),
+                    message: format!("ERR_CODEARTS_QUOTA_QUERY_FAILED|{err} / {msg}"),
                 });
             }
         }
@@ -999,10 +995,26 @@ impl CodeArtsAdapter {
         let mut buckets = Vec::new();
         // (JSON 键, 展示名, bucket key)
         let sections = [
-            ("all_credit_package", "总积分", "total"),
-            ("basic_package", "基础套餐积分", "basic"),
-            ("bonus_credit_package", "赠送积分", "bonus"),
-            ("ondemand_credit_package", "按需积分", "ondemand"),
+            (
+                "all_credit_package",
+                "ERR_CODEARTS_BUCKET_TOTAL_CREDITS",
+                "total",
+            ),
+            (
+                "basic_package",
+                "ERR_CODEARTS_BUCKET_BASIC_CREDITS",
+                "basic",
+            ),
+            (
+                "bonus_credit_package",
+                "ERR_CODEARTS_BUCKET_BONUS_CREDITS",
+                "bonus",
+            ),
+            (
+                "ondemand_credit_package",
+                "ERR_CODEARTS_BUCKET_ONDEMAND_CREDITS",
+                "ondemand",
+            ),
         ];
         for (key, label, bucket_key) in sections {
             let Some(section) = data.get(key).filter(|v| !v.is_null()) else {
@@ -1023,7 +1035,7 @@ impl CodeArtsAdapter {
                 used: used.unwrap_or((total - remaining).max(0.0)),
                 total,
                 remaining,
-                unit: "积分".to_string(),
+                unit: "Credits".to_string(),
                 reset_at: None,
                 has_total: true,
             });
@@ -1041,7 +1053,7 @@ impl CodeArtsAdapter {
                 ("X-Security-Token", &creds.security_token),
                 ("Content-Type", "application/json"),
             ],
-            "校验 CodeArts 凭据",
+            "ERR_CODEARTS_CTX_VERIFY_CREDENTIAL",
         )
         .await
     }
@@ -1090,7 +1102,7 @@ impl CodeArtsAdapter {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::AuthExpired,
                 message: format!(
-                    "{EXPIRED_HINT}（本地记录有效期 {}，当前 {}）",
+                    "ERR_CODEARTS_CREDENTIAL_EXPIRED|{} / {}",
                     fmt(expires_at_ms),
                     fmt(now)
                 ),
@@ -1105,7 +1117,7 @@ impl CodeArtsAdapter {
         rng.fill(&mut verifier_raw)
             .map_err(|_| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: "生成 CodeArts PKCE 随机串失败".into(),
+                message: "ERR_CODEARTS_PKCE_RANDOM_FAILED".into(),
             })?;
         let code_verifier = BASE64_URL.encode(verifier_raw);
         let code_challenge = BASE64_URL.encode(Sha256::digest(code_verifier.as_bytes()));
@@ -1113,14 +1125,14 @@ impl CodeArtsAdapter {
         let mut port_raw = [0u8; 2];
         rng.fill(&mut port_raw).map_err(|_| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: "生成 CodeArts 回调端口失败".into(),
+            message: "ERR_CODEARTS_CALLBACK_PORT_FAILED".into(),
         })?;
         let port = 10_000 + (u16::from_be_bytes(port_raw) % 50_000);
 
         let dpop_doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
             .map_err(|_| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: "生成 CodeArts DPoP 密钥对失败".into(),
+                message: "ERR_CODEARTS_DPOP_KEYGEN_FAILED".into(),
             })?;
         let ticket_id = uuid::Uuid::new_v4().to_string();
 
@@ -1142,7 +1154,7 @@ impl CodeArtsAdapter {
         .map(|u| u.to_string())
         .map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("构造 CodeArts 授权地址失败: {e}"),
+            message: format!("ERR_CODEARTS_AUTH_URL_BUILD_FAILED|{e}"),
         })?;
 
         Ok(CodeArtsOAuthFlow {
@@ -1162,13 +1174,13 @@ impl CodeArtsAdapter {
         let key_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8, &rng)
             .map_err(|_| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "CodeArts DPoP 私钥格式无效".into(),
+                message: "ERR_CODEARTS_DPOP_PRIVATE_KEY_INVALID".into(),
             })?;
         let pub_bytes = key_pair.public_key().as_ref();
         if pub_bytes.len() != 65 || pub_bytes[0] != 0x04 {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: "CodeArts DPoP 公钥格式异常".into(),
+                message: "ERR_CODEARTS_DPOP_PUBLIC_KEY_INVALID".into(),
             });
         }
         let x_b64 = BASE64_URL.encode(&pub_bytes[1..33]);
@@ -1187,7 +1199,7 @@ impl CodeArtsAdapter {
         let mut jti_raw = [0u8; 16];
         rng.fill(&mut jti_raw).map_err(|_| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: "生成 DPoP jti 失败".into(),
+            message: "ERR_CODEARTS_DPOP_JTI_FAILED".into(),
         })?;
         let payload = serde_json::json!({
             "htm": htm,
@@ -1216,7 +1228,7 @@ impl CodeArtsAdapter {
                 .sign(&rng, signing_input.as_bytes())
                 .map_err(|_| AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: "CodeArts DPoP 签名失败".into(),
+                    message: "ERR_CODEARTS_DPOP_SIGN_FAILED".into(),
                 })?;
         Ok(format!(
             "{signing_input}.{}",
@@ -1255,13 +1267,13 @@ impl CodeArtsAdapter {
                         .await
                         .map_err(|e| AdapterError::Unified {
                             code: UnifiedErrorCode::NetworkError,
-                            message: format!("请求 CodeArts STS 令牌接口失败: {}", e.without_url()),
+                            message: format!("ERR_CODEARTS_STS_REQUEST_FAILED|{}", e.without_url()),
                         })?
                 } else {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::NetworkError,
                         message: format!(
-                            "请求 CodeArts STS 令牌接口失败: {}",
+                            "ERR_CODEARTS_STS_REQUEST_FAILED|{}",
                             first_err.without_url()
                         ),
                     });
@@ -1290,13 +1302,13 @@ impl CodeArtsAdapter {
             if is_dead {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::AuthExpired,
-                    message: "CodeArts 独立 OAuth 刷新令牌已失效，请重新授权".into(),
+                    message: "ERR_CODEARTS_OAUTH_REFRESH_TOKEN_EXPIRED".into(),
                 });
             }
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
                 message: format!(
-                    "CodeArts STS 令牌交换失败 (HTTP {}): {}",
+                    "ERR_CODEARTS_STS_EXCHANGE_FAILED|{} / {}",
                     status.as_u16(),
                     text.chars().take(160).collect::<String>()
                 ),
@@ -1358,7 +1370,7 @@ impl CodeArtsAdapter {
             .and_then(|v| v.as_object())
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "CodeArts STS 响应缺少 credentials".into(),
+                message: "ERR_CODEARTS_STS_MISSING_CREDENTIALS".into(),
             })?;
         let get_str = |keys: &[&str]| -> Option<String> {
             keys.iter().find_map(|k| {
@@ -1374,20 +1386,20 @@ impl CodeArtsAdapter {
         let access_key = get_str(&["access_key_id", "accessKey", "access"]).ok_or_else(|| {
             AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "CodeArts STS 响应缺少 access_key_id".into(),
+                message: "ERR_CODEARTS_STS_MISSING_ACCESS_KEY_ID".into(),
             }
         })?;
         let secret_key =
             get_str(&["secret_access_key", "secretKey", "secret"]).ok_or_else(|| {
                 AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: "CodeArts STS 响应缺少 secret_access_key".into(),
+                    message: "ERR_CODEARTS_STS_MISSING_SECRET_ACCESS_KEY".into(),
                 }
             })?;
         let security_token =
             get_str(&["security_token", "securityToken"]).ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "CodeArts STS 响应缺少 security_token".into(),
+                message: "ERR_CODEARTS_STS_MISSING_SECURITY_TOKEN".into(),
             })?;
         let refresh_token = get_str(&["refresh_token", "refreshToken"])
             .or_else(|| fallback_refresh_token.map(str::to_string));
@@ -1760,7 +1772,9 @@ fn now_ms() -> i64 {
 /// 生成一个 UUID v4 形式字符串（用于 `x-snap-traceid`），避免引入新依赖。
 fn uuid_like() -> String {
     let mut b = [0u8; 16];
-    SystemRandom::new().fill(&mut b).expect("系统随机源不可用");
+    SystemRandom::new()
+        .fill(&mut b)
+        .expect("system random source unavailable");
     // 版本位/变体位，凑成合法 v4 形态
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
@@ -1800,15 +1814,13 @@ fn patch_session_snapshot_for_switch(
     else {
         return Err(AdapterError::Unified {
             code: UnifiedErrorCode::UnsupportedCapability,
-            message: "码道 CodeArts 暂不支持该凭据形态的本地切号".into(),
+            message: "ERR_CODEARTS_LOCAL_SWITCH_UNSUPPORTED".into(),
         });
     };
     let Some(snapshot_b64) = extra.get(EXTRA_SESSION_SNAPSHOT) else {
         return Err(AdapterError::Unified {
             code: UnifiedErrorCode::UnsupportedCapability,
-            message: "该账号没有本机会话快照（独立 OAuth 授权导入），无法写回客户端。\
-                      请先在码道客户端登录该账号，再用「本机导入」补一次快照"
-                .into(),
+            message: "ERR_CODEARTS_NO_LOCAL_SNAPSHOT".into(),
         });
     };
 
@@ -1816,11 +1828,11 @@ fn patch_session_snapshot_for_switch(
         .decode(snapshot_b64.trim())
         .map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: format!("码道会话快照不是合法 base64: {e}"),
+            message: format!("ERR_CODEARTS_SNAPSHOT_BASE64_INVALID|{e}"),
         })?;
     let mut snapshot: Value = serde_json::from_slice(&raw).map_err(|e| AdapterError::Unified {
         code: UnifiedErrorCode::InvalidCredential,
-        message: format!("码道会话快照结构解析失败: {e}"),
+        message: format!("ERR_CODEARTS_SNAPSHOT_PARSE_FAILED|{e}"),
     })?;
 
     if let Some(session) = snapshot.get_mut("session").and_then(|v| v.as_object_mut()) {
@@ -1876,9 +1888,7 @@ fn patch_session_snapshot_for_switch(
     if final_exp_ms.is_some_and(|exp| exp <= now_ms) && !has_refresh_token {
         return Err(AdapterError::Unified {
             code: UnifiedErrorCode::AuthExpired,
-            message:
-                "该码道账号的本地 STS 凭据已过期且缺少 refreshToken，写回后客户端仍会要求重新登录；请在客户端登录后重新导入"
-                    .into(),
+            message: "ERR_CODEARTS_STS_EXPIRED_NO_REFRESH_TOKEN".into(),
         });
     }
 
@@ -1955,7 +1965,7 @@ impl ToolAdapter for CodeArtsAdapter {
         let (access_key, secret_key, security_token) = if trimmed.starts_with('{') {
             let v: Value = serde_json::from_str(trimmed).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!("CodeArts 凭据 JSON 解析失败: {e}"),
+                message: format!("ERR_CODEARTS_CREDENTIAL_JSON_PARSE_FAILED|{e}"),
             })?;
             (
                 non_empty(&v, "accessKey").or_else(|| non_empty(&v, "access_key")),
@@ -1967,7 +1977,7 @@ impl ToolAdapter for CodeArtsAdapter {
             if parts.len() < 3 {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: "CodeArts 凭据格式应为 AK:SK:STS 或 JSON".into(),
+                    message: "ERR_CODEARTS_CREDENTIAL_FORMAT_INVALID".into(),
                 });
             }
             (
@@ -1979,15 +1989,15 @@ impl ToolAdapter for CodeArtsAdapter {
 
         let access_key = access_key.ok_or_else(|| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: "缺少 accessKey".into(),
+            message: "ERR_CODEARTS_MISSING_ACCESS_KEY".into(),
         })?;
         let secret_key = secret_key.ok_or_else(|| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: "缺少 secretKey".into(),
+            message: "ERR_CODEARTS_MISSING_SECRET_KEY".into(),
         })?;
         let security_token = security_token.ok_or_else(|| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: "缺少 securityToken".into(),
+            message: "ERR_CODEARTS_MISSING_SECURITY_TOKEN".into(),
         })?;
 
         extra.insert(EXTRA_ACCESS_KEY.to_string(), access_key.clone());
@@ -2048,9 +2058,9 @@ impl ToolAdapter for CodeArtsAdapter {
         let overview = self.fetch_package_overview(&creds).await?;
         let buckets = Self::parse_overview(&overview);
         let plan_name = if buckets.iter().any(|b| b.key == "basic") {
-            "基础套餐"
+            "ERR_PLAN_BASIC"
         } else {
-            "免费"
+            "ERR_PLAN_FREE_SHORT"
         };
         // 从活动列表推断每日签到状态，供调度器决定是否领取：
         //   有未领的每日签到 → Available；有但已领 → Claimed；无该活动 → Unsupported。
@@ -2127,9 +2137,9 @@ impl ToolAdapter for CodeArtsAdapter {
                         q.claim_status = ClaimStatus::Claimed;
                         q
                     });
-                ("码道每日签到：今日已领取", quota)
+                ("ERR_CODEARTS_CLAIM_ALREADY_CLAIMED", quota)
             } else {
-                ("码道当前无可领取的每日签到活动", None)
+                ("ERR_CODEARTS_CLAIM_NO_CAMPAIGN", None)
             };
             return Ok(ClaimResult {
                 claimed: false,
@@ -2150,12 +2160,12 @@ impl ToolAdapter for CodeArtsAdapter {
             return Ok(ClaimResult {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
-                reward_summary: "码道每日签到活动缺少 campaignId，已跳过".into(),
+                reward_summary: "ERR_CODEARTS_CLAIM_MISSING_CAMPAIGN_ID".into(),
                 reward: Some(crate::adapter::ClaimReward {
                     kind: crate::adapter::RewardKind::NotSupported,
                     amount: None,
                     unit: None,
-                    raw: "码道每日签到活动缺少 campaignId，已跳过".to_string(),
+                    raw: "ERR_CODEARTS_CLAIM_MISSING_CAMPAIGN_ID".to_string(),
                 }),
                 updated_quota: None,
             });
@@ -2179,7 +2189,7 @@ impl ToolAdapter for CodeArtsAdapter {
                 &creds,
                 &claim_headers,
                 &claim_body,
-                "领取码道每日签到",
+                "ERR_CODEARTS_CTX_CLAIM",
             )
             .await?;
 
@@ -2195,7 +2205,7 @@ impl ToolAdapter for CodeArtsAdapter {
                     &creds,
                     &confirm_headers,
                     &confirm_body,
-                    "确认码道每日签到",
+                    "ERR_CODEARTS_CTX_CONFIRM",
                 )
                 .await
             {
@@ -2206,17 +2216,17 @@ impl ToolAdapter for CodeArtsAdapter {
                 }) => {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::AuthExpired,
-                        message: "码道每日签到领取成功但确认时凭据过期，请稍后重试".into(),
+                        message: "ERR_CODEARTS_CLAIM_CONFIRM_AUTH_EXPIRED".into(),
                     })
                 }
-                Err(e) => confirm_note = format!("（确认阶段异常，可稍后重试：{e}）"),
+                Err(e) => confirm_note = format!("ERR_CODEARTS_CLAIM_CONFIRM_NOTE|{e}"),
             }
         }
 
         let summary = if reward > 0 {
-            format!("码道每日签到成功，领取 {reward} 积分{confirm_note}")
+            format!("ERR_CODEARTS_CLAIM_SUCCESS|{reward} ERR_QUOTA_UNIT_CREDITS{confirm_note}")
         } else {
-            format!("码道每日签到成功{confirm_note}")
+            format!("ERR_CODEARTS_CLAIM_SUCCESS_NO_REWARD|{confirm_note}")
         };
         Ok(ClaimResult {
             claimed: true,
@@ -2261,7 +2271,7 @@ impl ToolAdapter for CodeArtsAdapter {
 
         let patched = serde_json::to_vec(&snapshot).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("码道会话快照序列化失败: {e}"),
+            message: format!("ERR_CODEARTS_SNAPSHOT_SERIALIZE_FAILED|{e}"),
         })?;
 
         let password = Self::macos_safe_storage_password("codearts")?;
@@ -2411,7 +2421,7 @@ mod tests {
         assert_eq!(buckets[1].key, "basic");
         assert_eq!(buckets[2].key, "bonus");
         assert_eq!(buckets[2].total, 4000.0);
-        assert!(buckets.iter().all(|b| b.unit == "积分"));
+        assert!(buckets.iter().all(|b| b.unit == "Credits"));
     }
 
     #[test]
@@ -2476,7 +2486,7 @@ mod tests {
             .expect("inspect");
         assert_eq!(q.claim_status, ClaimStatus::Claimed);
         assert_eq!(q.buckets.len(), 3);
-        assert_eq!(q.plan_name.as_deref(), Some("基础套餐"));
+        assert_eq!(q.plan_name.as_deref(), Some("ERR_PLAN_BASIC"));
 
         // 必须带上签名头（额度请求）
         let reqs = server.received_requests().await.unwrap();
@@ -2655,7 +2665,8 @@ mod tests {
             .expect("ok");
         assert!(!res.claimed);
         assert!(
-            res.reward_summary.contains("已领取"),
+            res.reward_summary
+                .contains("ERR_CODEARTS_CLAIM_ALREADY_CLAIMED"),
             "{}",
             res.reward_summary
         );
@@ -2756,8 +2767,10 @@ mod tests {
         match err {
             AdapterError::Unified { code, message } => {
                 assert_eq!(code, UnifiedErrorCode::AuthExpired);
-                assert!(message.contains("码道 CodeArts"), "{message}");
-                assert!(message.contains("重新导入"), "{message}");
+                assert!(
+                    message.contains("ERR_CODEARTS_CREDENTIAL_EXPIRED"),
+                    "{message}"
+                );
             }
         }
 
@@ -3047,7 +3060,7 @@ mod tests {
         let err = CodeArtsAdapter::ensure_not_expired(&env).expect_err("should be expired");
         let message = format!("{err}");
         assert!(
-            message.contains("本地记录有效期"),
+            message.contains("ERR_CODEARTS_CREDENTIAL_EXPIRED"),
             "报错需带真实有效期: {message}"
         );
     }

@@ -169,7 +169,7 @@ impl DoubaoWorkAdapter {
         Self {
             manifest: AdapterManifest {
                 id: "doubaowork".to_string(),
-                name: "豆包工作".to_string(),
+                name: "Doubao Work".to_string(),
                 version: "0.1.0".to_string(),
                 is_builtin: true,
                 capabilities: AdapterCapabilities {
@@ -214,7 +214,7 @@ impl DoubaoWorkAdapter {
                 &self.web_base,
                 &query_path,
                 &normalized,
-                "校验豆包工作登录态",
+                "ERR_DOUBAOWORK_CTX_VERIFY_LOGIN",
             )
             .await
         {
@@ -227,7 +227,7 @@ impl DoubaoWorkAdapter {
                     &self.accounts_base,
                     &query_path,
                     &normalized,
-                    "校验豆包工作登录态",
+                    "ERR_DOUBAOWORK_CTX_VERIFY_LOGIN",
                 )
                 .await?
             }
@@ -244,7 +244,7 @@ impl DoubaoWorkAdapter {
         if message.as_deref() == Some("error") || passport_err != 0 {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::AuthExpired,
-                message: "豆包工作 Cookie 未登录或已失效，请重新登录或粘贴最新 Cookie".into(),
+                message: "ERR_DOUBAOWORK_COOKIE_NOT_LOGGED_IN".into(),
             });
         }
 
@@ -254,7 +254,7 @@ impl DoubaoWorkAdapter {
             .or_else(|| data.get("user_id").and_then(json_uid_to_string))
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "豆包工作账号响应缺少 user_id，尚未完成登录".into(),
+                message: "ERR_DOUBAOWORK_ACCOUNT_MISSING_USER_ID".into(),
             })?;
 
         let display_name = data
@@ -373,23 +373,21 @@ impl DoubaoWorkAdapter {
         let mut val: Value = match std::fs::read(&state_path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!(
-                    "Local State 结构损坏（{e}），为免覆盖设备标识已中止切号；请在客户端启动一次后重试"
-                ),
+                message: format!("ERR_DOUBAOWORK_LOCAL_STATE_CORRUPTED|{e}"),
             })?,
             // 文件不存在（从未启动过）才允许新建
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
             Err(e) => {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: format!("读取 Local State 失败: {e}"),
+                    message: format!("ERR_DOUBAOWORK_LOCAL_STATE_READ_FAILED|{e}"),
                 })
             }
         };
         if !val.is_object() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "Local State 不是 JSON 对象，已中止切号以免覆盖设备标识".into(),
+                message: "ERR_DOUBAOWORK_LOCAL_STATE_NOT_OBJECT".into(),
             });
         }
         if val.get("profile").map(|v| v.is_object()) != Some(true) {
@@ -398,7 +396,7 @@ impl DoubaoWorkAdapter {
         val["profile"]["last_used"] = Value::String(profile.to_string());
         let bytes = serde_json::to_vec(&val).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("序列化 Local State 失败: {e}"),
+            message: format!("ERR_DOUBAOWORK_LOCAL_STATE_SERIALIZE_FAILED|{e}"),
         })?;
         let original_perms = std::fs::metadata(&state_path).ok().map(|m| m.permissions());
         crate::adapter::write_private_file_atomic(&state_path, &bytes)?;
@@ -536,7 +534,7 @@ impl DoubaoWorkAdapter {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
                 message: format!(
-                    "豆包工作会话快照文件数（{}）超出上限（{MAX_SNAPSHOT_ENTRIES}）",
+                    "ERR_DOUBAOWORK_SNAPSHOT_TOO_MANY_ENTRIES|{} / {MAX_SNAPSHOT_ENTRIES}",
                     rels.len()
                 ),
             });
@@ -556,31 +554,31 @@ impl DoubaoWorkAdapter {
                 }
                 let bytes = std::fs::read(&src).map_err(|e| AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: format!("读取豆包工作会话文件失败 ({rel}): {e}"),
+                    message: format!("ERR_DOUBAOWORK_SESSION_FILE_READ_FAILED|{rel} / {e}"),
                 })?;
                 total_uncompressed = total_uncompressed.saturating_add(bytes.len() as u64);
                 if total_uncompressed > MAX_SNAPSHOT_UNCOMPRESSED_BYTES {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::InternalError,
-                        message: "豆包工作会话快照未压缩体积超出 64 MiB 上限".into(),
+                        message: "ERR_DOUBAOWORK_SNAPSHOT_UNCOMPRESSED_TOO_LARGE".into(),
                     });
                 }
                 writer
                     .start_file(rel, opts)
                     .map_err(|e| AdapterError::Unified {
                         code: UnifiedErrorCode::InternalError,
-                        message: format!("写入会话快照条目失败 ({rel}): {e}"),
+                        message: format!("ERR_DOUBAOWORK_SNAPSHOT_ENTRY_WRITE_FAILED|{rel} / {e}"),
                     })?;
                 writer
                     .write_all(&bytes)
                     .map_err(|e| AdapterError::Unified {
                         code: UnifiedErrorCode::InternalError,
-                        message: format!("压缩会话快照失败 ({rel}): {e}"),
+                        message: format!("ERR_DOUBAOWORK_SNAPSHOT_COMPRESS_FAILED|{rel} / {e}"),
                     })?;
             }
             writer.finish().map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("封包豆包工作会话快照失败: {e}"),
+                message: format!("ERR_DOUBAOWORK_SNAPSHOT_PACKAGE_FAILED|{e}"),
             })?;
         }
         let zip_bytes = cursor.into_inner();
@@ -588,7 +586,7 @@ impl DoubaoWorkAdapter {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
                 message: format!(
-                    "豆包工作会话快照 {:.1} MiB 超出 80 MiB 上限（多账号会包含 sdk_storage 缓存）。请清理客户端缓存后重试",
+                    "ERR_DOUBAOWORK_SNAPSHOT_TOO_LARGE|{:.1}",
                     zip_bytes.len() as f64 / 1024.0 / 1024.0
                 ),
             });
@@ -601,7 +599,7 @@ impl DoubaoWorkAdapter {
             if e.kind() != std::io::ErrorKind::NotFound {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: format!("{context} ({}): {e}", path.display()),
+                    message: format!("{context}|{} / {e}", path.display()),
                 });
             }
         }
@@ -617,7 +615,7 @@ impl DoubaoWorkAdapter {
             if entry.file_name().to_string_lossy() == "LOCK" || !Self::is_real_file(&path) {
                 continue;
             }
-            Self::remove_file_if_present(&path, "清理旧会话缓存文件失败")?;
+            Self::remove_file_if_present(&path, "ERR_DOUBAOWORK_CLEANUP_OLD_CACHE_FAILED")?;
         }
         Ok(())
     }
@@ -634,7 +632,10 @@ impl DoubaoWorkAdapter {
             &profile_root.join(format!("{profile}/saman_shell_persistent_storage_v1")),
         )?;
         for sidecar in fixed_sidecars(profile) {
-            Self::remove_file_if_present(&profile_root.join(&sidecar), "清理旧会话附属文件失败")?;
+            Self::remove_file_if_present(
+                &profile_root.join(&sidecar),
+                "ERR_DOUBAOWORK_CLEANUP_OLD_SIDECAR_FAILED",
+            )?;
         }
         let sdk_dir = profile_root.join("sdk_storage");
         if Self::is_real_dir(&sdk_dir) {
@@ -651,7 +652,7 @@ impl DoubaoWorkAdapter {
                     for wal_name in ["cookie_store.db-wal", "cookie_store.db-shm"] {
                         Self::remove_file_if_present(
                             &path.join(wal_name),
-                            "清理 sdk_storage WAL 失败",
+                            "ERR_DOUBAOWORK_CLEANUP_SDK_WAL_FAILED",
                         )?;
                     }
                 }
@@ -670,7 +671,7 @@ impl DoubaoWorkAdapter {
                     .and_then(|bytes| String::from_utf8(bytes).ok())
                     .ok_or_else(|| AdapterError::Unified {
                         code: UnifiedErrorCode::InvalidCredential,
-                        message: "该豆包工作账号尚未完成在线授权（仅含本地切号快照），请点击「在线授权」补充 Cookie 后查询额度与签到".into(),
+                        message: "ERR_DOUBAOWORK_NOT_AUTHORIZED_ONLINE".into(),
                     })?;
                 normalize_cookie_header(&raw)
             }
@@ -678,7 +679,7 @@ impl DoubaoWorkAdapter {
                 if cookies.is_empty() {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::InvalidCredential,
-                        message: "豆包工作 Cookie 集合为空".into(),
+                        message: "ERR_DOUBAOWORK_COOKIE_SET_EMPTY".into(),
                     });
                 }
                 let joined = cookies
@@ -727,7 +728,10 @@ impl DoubaoWorkAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("{context}失败: {}", e.without_url()),
+                message: format!(
+                    "ERR_DOUBAOWORK_CONTEXT_FAILED|{context} / {}",
+                    e.without_url()
+                ),
             })?;
         let status = resp.status();
         if !status.is_success() {
@@ -744,7 +748,10 @@ impl DoubaoWorkAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("解析{context}响应失败: {}", e.without_url()),
+                message: format!(
+                    "ERR_DOUBAOWORK_PARSE_CONTEXT_FAILED|{context} / {}",
+                    e.without_url()
+                ),
             })?;
         Ok((body, set_cookies))
     }
@@ -772,7 +779,10 @@ impl DoubaoWorkAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("{context}失败: {}", e.without_url()),
+                message: format!(
+                    "ERR_DOUBAOWORK_CONTEXT_FAILED|{context} / {}",
+                    e.without_url()
+                ),
             })?;
         let status = resp.status();
         if !status.is_success() {
@@ -782,7 +792,10 @@ impl DoubaoWorkAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("解析{context}响应失败: {}", e.without_url()),
+                message: format!(
+                    "ERR_DOUBAOWORK_PARSE_CONTEXT_FAILED|{context} / {}",
+                    e.without_url()
+                ),
             })
     }
 
@@ -803,19 +816,19 @@ impl DoubaoWorkAdapter {
             ) {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::AuthExpired,
-                    message: format!("{context}：登录态已失效（业务码 {c}）"),
+                    message: format!("ERR_DOUBAOWORK_AUTH_EXPIRED_CODE|{context} / {c}"),
                 });
             }
             if c == 710022002 {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::RiskTriggered,
-                    message: format!("{context}：触发安全风控（业务码 {c}）"),
+                    message: format!("ERR_DOUBAOWORK_RISK_TRIGGERED_CODE|{context} / {c}"),
                 });
             }
             if c == 710012007 {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::RateLimited,
-                    message: format!("{context}：请求受限，请稍后再试（业务码 {c}）"),
+                    message: format!("ERR_DOUBAOWORK_RATE_LIMITED_CODE|{context} / {c}"),
                 });
             }
             // 710010702 / 710010202 / 710010101 是 AGW 网关侧的通用兜底码：
@@ -826,7 +839,7 @@ impl DoubaoWorkAdapter {
             if matches!(c, 710010702 | 710010202 | 710010101 | 625002002) {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::UnsupportedCapability,
-                    message: format!("{context}：该入口当前不可用（业务码 {c}）"),
+                    message: format!("ERR_DOUBAOWORK_ENTRY_UNAVAILABLE_CODE|{context} / {c}"),
                 });
             }
             if let Some(err) = map_business_code(c, context) {
@@ -838,15 +851,15 @@ impl DoubaoWorkAdapter {
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("未知业务错误");
+                .unwrap_or("ERR_ADAPTER_UNKNOWN_BUSINESS_ERROR");
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("{context}：业务码 {c}（{msg}）"),
+                message: format!("ERR_DOUBAOWORK_BUSINESS_CODE|{context} / {c} / {msg}"),
             });
         }
         Err(AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("{context}：响应缺少业务状态码 code"),
+            message: format!("ERR_DOUBAOWORK_MISSING_BUSINESS_CODE|{context}"),
         })
     }
 
@@ -871,13 +884,12 @@ impl DoubaoWorkAdapter {
         if !cfg!(target_os = "macos") {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::UnsupportedCapability,
-                message: "当前平台无法解密客户端 Cookie（Windows 走 DPAPI），请在客户端登录后重试"
-                    .into(),
+                message: "ERR_DOUBAOWORK_COOKIE_DECRYPT_UNSUPPORTED".into(),
             });
         }
         let db_path = cookie_db_path(profile_dir).ok_or_else(|| AdapterError::Unified {
             code: UnifiedErrorCode::ClientNotFound,
-            message: "未找到豆包工作客户端的 Cookies 库".into(),
+            message: "ERR_DOUBAOWORK_COOKIE_DB_NOT_FOUND".into(),
         })?;
         let password = crate::adapter::safe_storage::macos_safe_storage_password("DoubaoWork")?;
         let conn = rusqlite::Connection::open_with_flags(
@@ -886,7 +898,7 @@ impl DoubaoWorkAdapter {
         )
         .map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("读取豆包工作 Cookies 库失败: {e}"),
+            message: format!("ERR_DOUBAOWORK_COOKIE_DB_READ_FAILED|{e}"),
         })?;
         let _ = conn.busy_timeout(std::time::Duration::from_millis(2000));
 
@@ -897,7 +909,7 @@ impl DoubaoWorkAdapter {
             )
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("查询豆包工作 Cookies 失败: {e}"),
+                message: format!("ERR_DOUBAOWORK_COOKIE_QUERY_FAILED|{e}"),
             })?;
         let rows = stmt
             .query_map([], |r| {
@@ -910,7 +922,7 @@ impl DoubaoWorkAdapter {
             })
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("读取豆包工作 Cookies 行失败: {e}"),
+                message: format!("ERR_DOUBAOWORK_COOKIE_ROW_READ_FAILED|{e}"),
             })?;
 
         let mut cookies: HashMap<String, String> = HashMap::new();
@@ -940,7 +952,7 @@ impl DoubaoWorkAdapter {
         if !has_session {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "客户端 Cookie 中没有可用的登录会话（缺 sessionid / sid_tt）".into(),
+                message: "ERR_DOUBAOWORK_COOKIE_NO_SESSION".into(),
             });
         }
 
@@ -963,7 +975,8 @@ impl DoubaoWorkAdapter {
             encrypted
         };
         let plain =
-            crate::adapter::safe_storage::decrypt_safe_storage(body, password, "豆包工作").ok()?;
+            crate::adapter::safe_storage::decrypt_safe_storage(body, password, "Doubao Work")
+                .ok()?;
         let digest = Sha256::digest(host_key.as_bytes());
         let value = if plain.len() > digest.len() && plain[..digest.len()] == digest[..] {
             &plain[digest.len()..]
@@ -991,10 +1004,10 @@ impl DoubaoWorkAdapter {
                 &path,
                 cookie,
                 &serde_json::json!({ "product_line": "membership" }),
-                "查询豆包工作额度",
+                "ERR_DOUBAOWORK_CTX_QUOTA_QUERY",
             )
             .await?;
-        Self::check_agw_code(&raw, "查询豆包工作额度", false)?;
+        Self::check_agw_code(&raw, "ERR_DOUBAOWORK_CTX_QUOTA_QUERY", false)?;
         Ok(raw.get("data").cloned().unwrap_or(Value::Null))
     }
 
@@ -1010,10 +1023,10 @@ impl DoubaoWorkAdapter {
                 &path,
                 cookie,
                 &serde_json::json!({}),
-                "查询豆包工作签到状态",
+                "ERR_DOUBAOWORK_CTX_CHECKIN_STATUS",
             )
             .await?;
-        Self::check_agw_code(&raw, "查询豆包工作签到状态", true)?;
+        Self::check_agw_code(&raw, "ERR_DOUBAOWORK_CTX_CHECKIN_STATUS", true)?;
         Ok(raw.get("data").cloned().unwrap_or(Value::Null))
     }
 
@@ -1032,10 +1045,10 @@ impl DoubaoWorkAdapter {
                 &path,
                 cookie,
                 &serde_json::json!({ "campaign_group_code": CAMPAIGN_GROUP_CODE }),
-                "查询豆包工作签到状态",
+                "ERR_DOUBAOWORK_CTX_CHECKIN_STATUS",
             )
             .await?;
-        Self::check_agw_code(&raw, "查询豆包工作签到状态", true)?;
+        Self::check_agw_code(&raw, "ERR_DOUBAOWORK_CTX_CHECKIN_STATUS", true)?;
         Ok(raw.get("data").cloned().unwrap_or(Value::Null))
     }
 
@@ -1124,7 +1137,12 @@ impl DoubaoWorkAdapter {
 
         for body in candidates {
             let raw = match self
-                .post_with_cookie(&checkin_path, cookie, &body, "领取豆包工作每日签到额度")
+                .post_with_cookie(
+                    &checkin_path,
+                    cookie,
+                    &body,
+                    "ERR_DOUBAOWORK_CTX_CLAIM_CHECKIN",
+                )
                 .await
             {
                 Ok(v) => v,
@@ -1151,9 +1169,9 @@ impl DoubaoWorkAdapter {
             if matches!(code, Some(0 | 200)) && checked_in {
                 let days = data.get("continuous_days").and_then(int_field).unwrap_or(0);
                 let reward_summary = if days > 0 {
-                    format!("每日签到成功（已连续签到 {days} 天）")
+                    format!("ERR_DOUBAOWORK_CLAIM_SUCCESS_STREAK|{days}")
                 } else {
-                    "每日签到已完成".to_string()
+                    "ERR_CLAIM_COMPLETED".to_string()
                 };
                 return Ok(ClaimResult {
                     claimed: true,
@@ -1181,12 +1199,12 @@ impl DoubaoWorkAdapter {
                 return Ok(ClaimResult {
                     claimed: false,
                     follow_up: crate::adapter::ClaimFollowUp::None,
-                    reward_summary: "今日已签过".into(),
+                    reward_summary: "ERR_CLAIM_ALREADY_CLAIMED".into(),
                     reward: Some(crate::adapter::ClaimReward {
                         kind: crate::adapter::RewardKind::AlreadyClaimed,
                         amount: None,
                         unit: None,
-                        raw: "今日已签过".to_string(),
+                        raw: "ERR_CLAIM_ALREADY_CLAIMED".to_string(),
                     }),
                     updated_quota: finalize_claimed_quota(
                         self.inspect_quota(cred).await.ok(),
@@ -1205,30 +1223,28 @@ impl DoubaoWorkAdapter {
                     .collect();
                 eprintln!("[doubaowork][claim] checkin 响应异常：{dump}");
             }
-            let attempt_err = match Self::check_agw_code(&raw, "领取豆包工作每日签到额度", true)
-            {
-                Ok(()) => AdapterError::Unified {
-                    code: UnifiedErrorCode::NetworkError,
-                    message: if msg.trim().is_empty() {
-                        "豆包工作每日签到未完成".into()
-                    } else {
-                        format!("豆包工作每日签到未完成：{msg}")
+            let attempt_err =
+                match Self::check_agw_code(&raw, "ERR_DOUBAOWORK_CTX_CLAIM_CHECKIN", true) {
+                    Ok(()) => AdapterError::Unified {
+                        code: UnifiedErrorCode::NetworkError,
+                        message: if msg.trim().is_empty() {
+                            "ERR_DOUBAOWORK_CLAIM_NOT_COMPLETED".into()
+                        } else {
+                            format!("ERR_DOUBAOWORK_CLAIM_NOT_COMPLETED_MSG|{msg}")
+                        },
                     },
-                },
-                // 710010702 是服务端发放校验抛异常后的 AGW 兜底码：今天已签过、
-                // 账号未获活动资格、被风控、请求时机不对都会返回它。这里给出可执行
-                // 的原因提示，而不是含糊的「系统错误」。
-                Err(AdapterError::Unified {
-                    code: UnifiedErrorCode::UnsupportedCapability,
-                    message,
-                }) => AdapterError::Unified {
-                    code: UnifiedErrorCode::UnsupportedCapability,
-                    message: format!(
-                        "{message}；若持续失败，可在豆包客户端内确认今日是否已签到，或该账号暂未获得活动资格"
-                    ),
-                },
-                Err(err) => err,
-            };
+                    // 710010702 是服务端发放校验抛异常后的 AGW 兜底码：今天已签过、
+                    // 账号未获活动资格、被风控、请求时机不对都会返回它。这里给出可执行
+                    // 的原因提示，而不是含糊的「系统错误」。
+                    Err(AdapterError::Unified {
+                        code: UnifiedErrorCode::UnsupportedCapability,
+                        message,
+                    }) => AdapterError::Unified {
+                        code: UnifiedErrorCode::UnsupportedCapability,
+                        message: format!("ERR_DOUBAOWORK_CLAIM_HINT|{message}"),
+                    },
+                    Err(err) => err,
+                };
             if is_terminal_claim_error(&attempt_err) {
                 return Err(attempt_err);
             }
@@ -1237,7 +1253,7 @@ impl DoubaoWorkAdapter {
 
         Err(last_err.unwrap_or_else(|| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("豆包工作每日签到未完成（已连续 {current_days} 天）"),
+            message: format!("ERR_DOUBAOWORK_CLAIM_NOT_COMPLETED_STREAK|{current_days}"),
         }))
     }
 
@@ -1348,7 +1364,7 @@ impl DoubaoWorkAdapter {
         // 所以旧逻辑会把「免费体验」误标成「专业版」。以服务端展示名为主，
         // 布尔位只在展示名缺失时兜底。
         let plan_name = if has_enterprise || matches!(member_type, 1 | 2) {
-            "企业版".to_string()
+            "ERR_PLAN_ENTERPRISE".to_string()
         } else if let Some(display) = subscription_display_name(data) {
             display
         } else {
@@ -1357,9 +1373,9 @@ impl DoubaoWorkAdapter {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             if has_personal_paid || sub_status == 3 || active {
-                "专业版".to_string()
+                "ERR_PLAN_PRO".to_string()
             } else {
-                "免费版".to_string()
+                "ERR_PLAN_FREE".to_string()
             }
         };
 
@@ -1517,14 +1533,14 @@ pub(crate) fn normalize_cookie_header(raw: &str) -> Result<String, AdapterError>
     if trimmed.is_empty() {
         return Err(AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: "豆包工作 Cookie 不能为空".into(),
+            message: "ERR_DOUBAOWORK_COOKIE_EMPTY".into(),
         });
     }
 
     let extracted = if trimmed.starts_with('{') {
         let val: Value = serde_json::from_str(trimmed).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: format!("JSON 格式无效: {e}"),
+            message: format!("ERR_ADAPTER_JSON_INVALID|{e}"),
         })?;
         if let Some(s) = val
             .get("cookie")
@@ -1544,7 +1560,7 @@ pub(crate) fn normalize_cookie_header(raw: &str) -> Result<String, AdapterError>
         } else {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "JSON 中未找到 cookie 字段或键值映射".into(),
+                message: "ERR_DOUBAOWORK_JSON_MISSING_COOKIE".into(),
             });
         }
     } else if trimmed.starts_with("curl ")
@@ -1561,7 +1577,7 @@ pub(crate) fn normalize_cookie_header(raw: &str) -> Result<String, AdapterError>
     if clean.chars().any(|c| matches!(c, '\r' | '\n' | '\0')) {
         return Err(AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: "Cookie 包含非法换行或控制字符".into(),
+            message: "ERR_DOUBAOWORK_COOKIE_INVALID_CHARS".into(),
         });
     }
 
@@ -1582,7 +1598,7 @@ pub(crate) fn normalize_cookie_header(raw: &str) -> Result<String, AdapterError>
             if is_session {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: "豆包工作关键会话 Cookie 含非法或非 ASCII 字符".into(),
+                    message: "ERR_DOUBAOWORK_COOKIE_INVALID_SESSION_CHARS".into(),
                 });
             }
             // 跳过含中文/控制字节的辅助 Cookie，避免污染 HTTP 请求头
@@ -1597,7 +1613,7 @@ pub(crate) fn normalize_cookie_header(raw: &str) -> Result<String, AdapterError>
     if !has_session_key || pairs.is_empty() {
         return Err(AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: "豆包工作 Cookie 缺少有效的 sessionid / sid_tt 会话字段".into(),
+            message: "ERR_DOUBAOWORK_COOKIE_MISSING_SESSION".into(),
         });
     }
 
@@ -1605,7 +1621,7 @@ pub(crate) fn normalize_cookie_header(raw: &str) -> Result<String, AdapterError>
     if reqwest::header::HeaderValue::from_str(&joined).is_err() {
         return Err(AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: "豆包工作 Cookie 请求头格式非法".into(),
+            message: "ERR_DOUBAOWORK_COOKIE_INVALID_HEADER".into(),
         });
     }
     Ok(joined)
@@ -1698,14 +1714,14 @@ fn append_balance_usage_buckets(data: &Value, out: &mut Vec<QuotaBucket>) {
         let title = item
             .get("title")
             .and_then(non_empty_str)
-            .unwrap_or_else(|| "额度".to_string());
+            .unwrap_or_else(|| "ERR_QUOTA_BUCKET_QUOTA".to_string());
         out.push(QuotaBucket {
             key: format!("balance_usage_{idx}"),
             label: title,
             used,
             total,
             remaining,
-            unit: "额度".to_string(),
+            unit: "Credits".to_string(),
             reset_at: item
                 .get("end_time")
                 .and_then(int_field)
@@ -1760,16 +1776,18 @@ fn append_section_buckets(section: Option<&Value>, kind_hint: &str, out: &mut Ve
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let base_label = match (kind_hint, window_type) {
-                ("incentive", _) => "活动奖励额度",
-                ("package", _) => "额度包",
-                (_, 1) => "当前时段额度",
-                (_, 2) => "近 7 天额度",
-                (_, 3) => "订阅总额度",
-                (_, 4) => "每月额度",
-                _ => "可用额度",
+                ("incentive", _) => "ERR_DOUBAOWORK_BUCKET_INCENTIVE",
+                ("package", _) => "ERR_DOUBAOWORK_BUCKET_PACKAGE",
+                (_, 1) => "ERR_DOUBAOWORK_BUCKET_CURRENT_WINDOW",
+                (_, 2) => "ERR_DOUBAOWORK_BUCKET_LAST_7_DAYS",
+                (_, 3) => "ERR_DOUBAOWORK_BUCKET_SUBSCRIPTION_TOTAL",
+                (_, 4) => "ERR_DOUBAOWORK_BUCKET_MONTHLY",
+                _ => "ERR_QUOTA_BUCKET_AVAILABLE",
             };
             let label = match &group_name {
-                Some(gn) if !gn.is_empty() && gn != base_label => format!("{base_label} · {gn}"),
+                Some(gn) if !gn.is_empty() && gn != base_label => {
+                    format!("ERR_DOUBAOWORK_BUCKET_WITH_GROUP|{base_label} / {gn}")
+                }
                 _ => base_label.to_string(),
             };
 
@@ -1780,7 +1798,7 @@ fn append_section_buckets(section: Option<&Value>, kind_hint: &str, out: &mut Ve
             ) {
                 (Some(u), Some(t), _) if t > 0.0 => {
                     let rem = (t - u).max(0.0);
-                    (u, t, rem, "额度".to_string())
+                    (u, t, rem, "Credits".to_string())
                 }
                 (_, _, Some(pct)) => {
                     let clamped = if section_exhausted && !unlimited {
@@ -2103,9 +2121,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
         if !profile_dir.join("Preferences").is_file() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::ClientNotFound,
-                message: format!(
-                    "未检测到豆包工作客户端登录数据（profile「{profile}」下没有 Preferences），请先启动并登录客户端"
-                ),
+                message: format!("ERR_DOUBAOWORK_CLIENT_LOGIN_DATA_NOT_FOUND|{profile}"),
             });
         }
         let last_user = Self::read_last_user(&profile_dir);
@@ -2126,24 +2142,20 @@ impl ToolAdapter for DoubaoWorkAdapter {
                     }) => {
                         return Err(AdapterError::Unified {
                             code: UnifiedErrorCode::NetworkError,
-                            message: "已读到客户端 Cookie，但校验身份需要联网；当前网络不可用或接口超时，请稍后重试".into(),
+                            message: "ERR_DOUBAOWORK_COOKIE_VERIFY_OFFLINE".into(),
                         })
                     }
                     Err(e) => {
                         return Err(AdapterError::Unified {
                             code: UnifiedErrorCode::InvalidCredential,
-                            message: format!(
-                                "豆包工作客户端当前没有有效登录态（Preferences 无登录记录，Cookie 校验也失败）：{e}"
-                            ),
+                            message: format!("ERR_DOUBAOWORK_CLIENT_NO_VALID_LOGIN|{e}"),
                         })
                     }
                 },
                 None => {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::InvalidCredential,
-                        message: "豆包工作桌面端尚未登录：客户端 Preferences 没有登录记录，\
-                                  Cookies 库里也没有可用会话；请先在客户端登录一次再关联本机"
-                            .into(),
+                        message: "ERR_DOUBAOWORK_DESKTOP_NOT_LOGGED_IN".into(),
                     });
                 }
             },
@@ -2292,12 +2304,12 @@ impl ToolAdapter for DoubaoWorkAdapter {
                     return Ok(ClaimResult {
                         claimed: false,
                         follow_up: crate::adapter::ClaimFollowUp::None,
-                        reward_summary: "今日已签过".into(),
+                        reward_summary: "ERR_CLAIM_ALREADY_CLAIMED".into(),
                         reward: Some(crate::adapter::ClaimReward {
                             kind: crate::adapter::RewardKind::AlreadyClaimed,
                             amount: None,
                             unit: None,
-                            raw: "今日已签过".to_string(),
+                            raw: "ERR_CLAIM_ALREADY_CLAIMED".to_string(),
                         }),
                         updated_quota: Some(q.clone()),
                     });
@@ -2306,12 +2318,12 @@ impl ToolAdapter for DoubaoWorkAdapter {
                     return Ok(ClaimResult {
                         claimed: false,
                         follow_up: crate::adapter::ClaimFollowUp::NotDelivered,
-                        reward_summary: "当前账号暂不支持每日签到".into(),
+                        reward_summary: "ERR_CLAIM_NOT_SUPPORTED".into(),
                         reward: Some(crate::adapter::ClaimReward {
                             kind: crate::adapter::RewardKind::NotSupported,
                             amount: None,
                             unit: None,
-                            raw: "当前账号暂不支持每日签到".to_string(),
+                            raw: "ERR_CLAIM_NOT_SUPPORTED".to_string(),
                         }),
                         updated_quota: None,
                     });
@@ -2328,12 +2340,12 @@ impl ToolAdapter for DoubaoWorkAdapter {
                     return Ok(ClaimResult {
                         claimed: false,
                         follow_up: crate::adapter::ClaimFollowUp::None,
-                        reward_summary: "今日已签过".into(),
+                        reward_summary: "ERR_CLAIM_ALREADY_CLAIMED".into(),
                         reward: Some(crate::adapter::ClaimReward {
                             kind: crate::adapter::RewardKind::AlreadyClaimed,
                             amount: None,
                             unit: None,
-                            raw: "今日已签过".to_string(),
+                            raw: "ERR_CLAIM_ALREADY_CLAIMED".to_string(),
                         }),
                         updated_quota: finalize_claimed_quota(
                             self.inspect_quota(cred).await.ok(),
@@ -2348,12 +2360,12 @@ impl ToolAdapter for DoubaoWorkAdapter {
                     return Ok(ClaimResult {
                         claimed: false,
                         follow_up: crate::adapter::ClaimFollowUp::NotDelivered,
-                        reward_summary: "当前账号暂不支持每日签到".into(),
+                        reward_summary: "ERR_CLAIM_NOT_SUPPORTED".into(),
                         reward: Some(crate::adapter::ClaimReward {
                             kind: crate::adapter::RewardKind::NotSupported,
                             amount: None,
                             unit: None,
-                            raw: "当前账号暂不支持每日签到".to_string(),
+                            raw: "ERR_CLAIM_NOT_SUPPORTED".to_string(),
                         }),
                         updated_quota: None,
                     });
@@ -2384,12 +2396,12 @@ impl ToolAdapter for DoubaoWorkAdapter {
                     return Ok(ClaimResult {
                         claimed: false,
                         follow_up: crate::adapter::ClaimFollowUp::None,
-                        reward_summary: "今日已签过".into(),
+                        reward_summary: "ERR_CLAIM_ALREADY_CLAIMED".into(),
                         reward: Some(crate::adapter::ClaimReward {
                             kind: crate::adapter::RewardKind::AlreadyClaimed,
                             amount: None,
                             unit: None,
-                            raw: "今日已签过".to_string(),
+                            raw: "ERR_CLAIM_ALREADY_CLAIMED".to_string(),
                         }),
                         updated_quota: finalize_claimed_quota(
                             self.inspect_quota(cred).await.ok(),
@@ -2419,12 +2431,12 @@ impl ToolAdapter for DoubaoWorkAdapter {
                 Ok(ClaimResult {
                     claimed: false,
                     follow_up: crate::adapter::ClaimFollowUp::NeedsClientSignIn,
-                    reward_summary: "服务端未接受本次签到（710010702）。可能是今天已经签过、该账号暂未获得活动资格，或需要在客户端内完成签到；可稍后重试，或在豆包客户端里确认今日状态".into(),
+                    reward_summary: "ERR_DOUBAOWORK_CLAIM_NEEDS_CLIENT|710010702".into(),
                     reward: Some(crate::adapter::ClaimReward {
                         kind: crate::adapter::RewardKind::NeedsClientConfirm,
                         amount: None,
                         unit: None,
-                        raw: "服务端未接受本次签到（710010702）。可能是今天已经签过、该账号暂未获得活动资格，或需要在客户端内完成签到；可稍后重试，或在豆包客户端里确认今日状态".to_string(),
+                        raw: "ERR_DOUBAOWORK_CLAIM_NEEDS_CLIENT|710010702".to_string(),
                     }),
                     updated_quota: None,
                 })
@@ -2450,7 +2462,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
                 &self.web_base,
                 &query_path,
                 &cookie,
-                "保活豆包工作登录态",
+                "ERR_DOUBAOWORK_CTX_KEEPALIVE",
             )
             .await
         {
@@ -2463,7 +2475,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
                     &self.accounts_base,
                     &query_path,
                     &cookie,
-                    "保活豆包工作登录态",
+                    "ERR_DOUBAOWORK_CTX_KEEPALIVE",
                 )
                 .await?
             }
@@ -2479,7 +2491,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
         if message.as_deref() == Some("error") || passport_err != 0 {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::AuthExpired,
-                message: "豆包工作 Cookie 已失效，请重新登录或粘贴最新 Cookie".into(),
+                message: "ERR_DOUBAOWORK_COOKIE_EXPIRED".into(),
             });
         }
 
@@ -2539,7 +2551,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
                 &self.web_base,
                 &query_path,
                 &cookie,
-                "查询豆包工作账号资料",
+                "ERR_DOUBAOWORK_CTX_ACCOUNT_PROFILE",
             )
             .await
         {
@@ -2552,7 +2564,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
                     &self.accounts_base,
                     &query_path,
                     &cookie,
-                    "查询豆包工作账号资料",
+                    "ERR_DOUBAOWORK_CTX_ACCOUNT_PROFILE",
                 )
                 .await
                 .ok()?,
@@ -2584,34 +2596,36 @@ impl ToolAdapter for DoubaoWorkAdapter {
         let CredentialPayload::LocalSnapshot { files } = &cred.payload else {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::UnsupportedCapability,
-                message: "该账号仅包含在线 Cookie 凭据，缺少桌面端切换快照；请先在豆包工作桌面端登录该账号并点「本机导入」补全快照".into(),
+                message: "ERR_DOUBAOWORK_MISSING_DESKTOP_SNAPSHOT".into(),
             });
         };
 
-        let zip_b64 = files.get(SNAPSHOT_ZIP_KEY).ok_or_else(|| AdapterError::Unified {
-            code: UnifiedErrorCode::UnsupportedCapability,
-            message: "该账号仅包含在线 Cookie 凭据，缺少桌面端切换快照；请先在豆包工作桌面端登录该账号并点「本机导入」补全快照".into(),
-        })?;
+        let zip_b64 = files
+            .get(SNAPSHOT_ZIP_KEY)
+            .ok_or_else(|| AdapterError::Unified {
+                code: UnifiedErrorCode::UnsupportedCapability,
+                message: "ERR_DOUBAOWORK_MISSING_DESKTOP_SNAPSHOT".into(),
+            })?;
         let zip_bytes = BASE64.decode(zip_b64).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: format!("豆包工作会话快照解码失败: {e}"),
+            message: format!("ERR_DOUBAOWORK_SNAPSHOT_DECODE_FAILED|{e}"),
         })?;
         if zip_bytes.len() > MAX_SNAPSHOT_ZIP_BYTES {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "豆包工作会话快照体积超出限制，已拒绝写入".into(),
+                message: "ERR_DOUBAOWORK_SNAPSHOT_SIZE_LIMIT".into(),
             });
         }
 
         let mut archive =
             ZipArchive::new(Cursor::new(zip_bytes)).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!("豆包工作会话快照格式无效: {e}"),
+                message: format!("ERR_DOUBAOWORK_SNAPSHOT_FORMAT_INVALID|{e}"),
             })?;
         if archive.len() > MAX_SNAPSHOT_ENTRIES {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "豆包工作会话快照条目数量过多，已拒绝写入".into(),
+                message: "ERR_DOUBAOWORK_SNAPSHOT_TOO_MANY_ENTRIES_WRITE".into(),
             });
         }
 
@@ -2631,7 +2645,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
         for idx in 0..archive.len() {
             let entry = archive.by_index(idx).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!("读取会话快照条目失败: {e}"),
+                message: format!("ERR_DOUBAOWORK_SNAPSHOT_ENTRY_READ_FAILED|{e}"),
             })?;
             if entry.is_dir() || entry.is_symlink() {
                 continue;
@@ -2639,14 +2653,14 @@ impl ToolAdapter for DoubaoWorkAdapter {
             let Some(enclosed) = entry.enclosed_name() else {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: "豆包工作会话快照包含非法路径，已拒绝写入".into(),
+                    message: "ERR_DOUBAOWORK_SNAPSHOT_INVALID_PATH".into(),
                 });
             };
             let rel_str = enclosed.to_string_lossy().replace('\\', "/");
             if !is_allowed_snapshot_rel_path(&rel_str) {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: format!("豆包工作会话快照包含受限外部路径: {rel_str}"),
+                    message: format!("ERR_DOUBAOWORK_SNAPSHOT_RESTRICTED_PATH|{rel_str}"),
                 });
             }
             if rel_str == prefs_rel {
@@ -2656,7 +2670,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
             if declared_total > MAX_SNAPSHOT_UNCOMPRESSED_BYTES {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: "豆包工作会话快照解压总大小超出限制，已拒绝写入".into(),
+                    message: "ERR_DOUBAOWORK_SNAPSHOT_UNCOMPRESSED_LIMIT".into(),
                 });
             }
         }
@@ -2664,9 +2678,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
         if !has_prefs {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!(
-                    "豆包工作会话快照缺少核心 Preferences 文件（{prefs_rel}），已取消写入"
-                ),
+                message: format!("ERR_DOUBAOWORK_SNAPSHOT_MISSING_PREFERENCES|{prefs_rel}"),
             });
         }
 
@@ -2679,7 +2691,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
         for idx in 0..archive.len() {
             let mut entry = archive.by_index(idx).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!("读取会话快照条目失败: {e}"),
+                message: format!("ERR_DOUBAOWORK_SNAPSHOT_ENTRY_READ_FAILED|{e}"),
             })?;
             if entry.is_dir() || entry.is_symlink() {
                 continue;
@@ -2698,7 +2710,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
             if total_bytes > MAX_SNAPSHOT_UNCOMPRESSED_BYTES {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: "豆包工作会话快照解压总大小超出限制，已拒绝写入".into(),
+                    message: "ERR_DOUBAOWORK_SNAPSHOT_UNCOMPRESSED_LIMIT".into(),
                 });
             }
         }
@@ -3186,7 +3198,7 @@ mod tests {
         assert_eq!(buckets.len(), 2);
 
         // 主桶必须是绝对额度，不能是 % 兜底
-        assert_eq!(buckets[0].unit, "额度");
+        assert_eq!(buckets[0].unit, "Credits");
         assert_eq!(buckets[0].total, 2142.0);
         assert_eq!(buckets[0].used, 19.0);
         assert_eq!(buckets[0].remaining, 2123.0);
@@ -3216,7 +3228,7 @@ mod tests {
         assert_eq!(buckets.len(), 1);
         assert_eq!(buckets[0].key, "balance_usage_0");
         assert_eq!(buckets[0].label, "赠送");
-        assert_eq!(buckets[0].unit, "额度");
+        assert_eq!(buckets[0].unit, "Credits");
         assert_eq!(buckets[0].total, 400.0);
         assert_eq!(buckets[0].remaining, 400.0);
     }
@@ -3249,13 +3261,13 @@ mod tests {
         let (_, buckets) = DoubaoWorkAdapter::parse_quota_summary(&data);
         let absolute = buckets
             .iter()
-            .find(|b| b.unit == "额度")
+            .find(|b| b.unit == "Credits")
             .expect("必须补出绝对额度桶");
         assert_eq!(absolute.total, 2142.0);
         assert_eq!(absolute.remaining, 2123.0);
         assert!(absolute.has_total);
         // 绝对额度桶要占主读数位；百分比桶降级为附注且不参与进度条
-        assert_eq!(buckets[0].unit, "额度");
+        assert_eq!(buckets[0].unit, "Credits");
         let percent = buckets
             .iter()
             .find(|b| b.unit == "%")
@@ -3492,7 +3504,7 @@ mod tests {
             .await;
 
         let quota = adapter.inspect_quota(&cred).await.expect("inspect quota");
-        assert_eq!(quota.plan_name.as_deref(), Some("专业版"));
+        assert_eq!(quota.plan_name.as_deref(), Some("ERR_PLAN_PRO"));
         assert_eq!(quota.claim_status, ClaimStatus::Available);
         assert_eq!(quota.buckets.len(), 2);
         assert_eq!(quota.buckets[0].remaining, 880.0);
@@ -3540,7 +3552,9 @@ mod tests {
             .await
             .expect("claim daily");
         assert!(claimed.claimed);
-        assert!(claimed.reward_summary.contains("连续签到 5 天"));
+        assert!(claimed
+            .reward_summary
+            .contains("ERR_DOUBAOWORK_CLAIM_SUCCESS_STREAK"));
         assert_eq!(
             claimed.updated_quota.as_ref().map(|q| &q.claim_status),
             Some(&ClaimStatus::Claimed)
@@ -4065,7 +4079,9 @@ mod tests {
             .await
             .expect("pure-HTTP claim should succeed without switching desktop client");
         assert!(res.claimed);
-        assert!(res.reward_summary.contains("3 天"));
+        assert!(res
+            .reward_summary
+            .contains("ERR_DOUBAOWORK_CLAIM_SUCCESS_STREAK"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

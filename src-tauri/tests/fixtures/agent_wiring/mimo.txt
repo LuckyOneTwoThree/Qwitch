@@ -25,7 +25,7 @@
           "tool_call": true
         }
       },
-      "name": "Qwitch 号池网关",
+      "name": "Qwitch Pool Gateway",
       "npm": "@ai-sdk/openai-compatible",
       "options": {
         "apiKey": "qwitch-bind-phase0-FIXED",

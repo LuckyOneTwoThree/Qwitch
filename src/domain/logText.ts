@@ -1,4 +1,5 @@
 import { t, type MessageKey, type ResolvedLocale } from "../i18n";
+import { localizeBackendError } from "../i18n/backendErrors";
 import { unifiedErrorLabel } from "../i18n/unifiedErrors";
 import type { ActionLogItem } from "../types/qwitch";
 
@@ -19,21 +20,25 @@ export function formatLogMessage(log: ActionLogItem, locale: ResolvedLocale): st
   // 中文界面直接给原文（信息最全，排障友好）；其他语种用「动作 + 错误码摘要」，
   // 原文仍保留在行的 title 属性里可查。
   if (log.messageKey === FAILED_KEY) {
-    if (locale === "zh-CN" || locale === "zh-TW") return log.messageSanitized;
+    if (locale === "zh-CN" || locale === "zh-TW") {
+      return localizeBackendError(log.messageSanitized, 0, locale);
+    }
     const label = parseParams(log.messageParams)?.label;
-    if (!label) return log.messageSanitized;
+    if (!label) return localizeBackendError(log.messageSanitized, 0, locale);
     const summary = t(FAILED_KEY as MessageKey, { label }, locale);
     return log.errorCode ? `${summary} · ${unifiedErrorLabel(log.errorCode, locale)}` : summary;
   }
 
   const key = log.messageKey;
-  if (!key) return log.messageSanitized;
+  if (!key) return localizeBackendError(log.messageSanitized, 0, locale);
 
   const vars = parseParams(log.messageParams);
-  if (vars && !resolveSlugs(vars, locale)) return log.messageSanitized;
+  if (vars && !resolveSlugs(vars, locale)) {
+    return localizeBackendError(log.messageSanitized, 0, locale);
+  }
   const rendered = t(key as MessageKey, vars, locale);
   // t() 对未登记的键会回显键名，用它当「未命中」哨兵
-  return rendered === key ? log.messageSanitized : rendered;
+  return rendered === key ? localizeBackendError(log.messageSanitized, 0, locale) : rendered;
 }
 
 /**

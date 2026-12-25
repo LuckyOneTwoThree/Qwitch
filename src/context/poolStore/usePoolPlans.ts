@@ -296,7 +296,10 @@ export function usePoolPlans({
             rawBindingsRef.current = res.workspace.agentBindings;
             applyWorkspaceState(res.workspace);
           }
-          notify(t("agents.plan.toastCreated", { name: res.pool.name }), "success");
+          notify(
+            t("agents.plan.toastCreated", { name: localizeBackendError(res.pool.name) }),
+            "success"
+          );
           if (opts?.bindToAgentId) {
             bindAgentToPlan(opts.bindToAgentId, res.pool.id);
           }
@@ -775,7 +778,7 @@ export function usePoolPlans({
       setPools(updatedPools);
       setRawBindings(updatedBindings);
 
-      const planName = targetPool.name;
+      const planName = localizeBackendError(targetPool.name);
       notify(
         scope === "all"
           ? t("agents.plan.toastClearedAllConfig", { plan: planName })

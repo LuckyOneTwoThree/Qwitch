@@ -1,0 +1,17 @@
+// {dir}/claude_desktop_config.json
+{
+  "deploymentMode": "3p"
+}
+
+// {dir}/configLibrary/{CLAUDE_CONFIG_UUID}.json
+{
+  "inferenceProvider": "gateway",
+  "inferenceGatewayBaseUrl": "{base_url}",
+  "inferenceGatewayApiKey": "{token}",
+  "inferenceGatewayAuthScheme": "bearer",
+  "disableDeploymentModeChooser": true,
+  "coworkEgressAllowedHosts": ["*"],
+  "toolSearchEnabled": true
+}
+// GET /v1/models 暴露清单:
+{model_lines}

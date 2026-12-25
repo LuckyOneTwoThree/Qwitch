@@ -294,9 +294,13 @@ pub(super) fn trae_part_text(part: &Value) -> Option<String> {
         return Some(text.to_string());
     }
     match part.get("type").and_then(Value::as_str) {
-        Some("image_url") | Some("image") => Some("[图片]".to_string()),
-        Some("input_audio") | Some("audio") => Some("[音频]".to_string()),
-        Some("file") => Some("[附件]".to_string()),
+        Some("image_url") | Some("image") => {
+            Some(include_str!("trae_placeholder_image.txt").to_string())
+        }
+        Some("input_audio") | Some("audio") => {
+            Some(include_str!("trae_placeholder_audio.txt").to_string())
+        }
+        Some("file") => Some(include_str!("trae_placeholder_file.txt").to_string()),
         _ => None,
     }
 }
@@ -953,7 +957,7 @@ pub(super) fn trae_plain_json_error(raw: &str) -> Option<(Option<String>, String
         .pointer("/error/message")
         .and_then(Value::as_str)
         .or_else(|| v.get("message").and_then(Value::as_str))
-        .unwrap_or("Trae 返回错误")
+        .unwrap_or("ERR_TRAE_RETURNED_ERROR")
         .to_string();
     Some((code, msg))
 }
@@ -1013,7 +1017,7 @@ pub(super) fn trae_first_error(status: u16, raw: &str) -> Option<(Option<String>
                     .pointer("/error/message")
                     .and_then(Value::as_str)
                     .or_else(|| v.get("message").and_then(Value::as_str))
-                    .unwrap_or("Trae 返回错误")
+                    .unwrap_or("ERR_TRAE_RETURNED_ERROR")
                     .to_string();
                 return Some((code, msg));
             }
@@ -1237,7 +1241,7 @@ pub(super) fn trae_block_error(block: &str) -> Option<(Option<String>, String)> 
     let msg = v
         .get("message")
         .and_then(Value::as_str)
-        .unwrap_or("Trae 返回错误")
+        .unwrap_or("ERR_TRAE_RETURNED_ERROR")
         .to_string();
     Some((code, msg))
 }

@@ -169,7 +169,9 @@ export function CockpitActionBanner({ initialSnapshot }: { initialSnapshot?: Coc
       ))}
 
       {snapshot.activeAlerts.map((alert) => {
-        const bucketPart = alert.bucketLabel ? ` [${alert.bucketLabel}]` : "";
+        const bucketPart = alert.bucketLabel
+          ? ` [${localizeBackendError(alert.bucketLabel)}]`
+          : "";
         const fetchedTime = formatShortTime(alert.fetchedAt);
         const resetTime = formatShortTime(alert.resetAt);
         const headline =

@@ -7,7 +7,7 @@
     "qwitch": {
       "enabled": true,
       "kind": "anthropic",
-      "name": "Qwitch 号池网关",
+      "name": "Qwitch Pool Gateway",
       "options": {
         "apiKey": "qwitch-bind-phase0-FIXED",
         "baseURL": "http://127.0.0.1:18425"

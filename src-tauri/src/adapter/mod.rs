@@ -336,7 +336,7 @@ pub fn write_private_file_atomic_from_reader<R: std::io::Read>(
     Err(AdapterError::Unified {
         code: UnifiedErrorCode::InternalError,
         message: format!(
-            "替换会话文件失败 {}: {err}（若客户端仍在运行，请先完全退出后重试）",
+            "ERR_SWITCH_SESSION_REPLACE_FAILED|{} / {err}",
             path.display()
         ),
     })
@@ -417,7 +417,7 @@ pub fn restore_files(backup: &SessionBackup) -> Result<(), AdapterError> {
     for (path, entry, base) in sidecars {
         if failed_bases.contains(&base) {
             errors.push(format!(
-                "主库恢复失败，已保留附属日志 {} 以防数据库损坏",
+                "ERR_SWITCH_SESSION_PRIMARY_RESTORE_FAILED|{}",
                 path.display()
             ));
             continue;

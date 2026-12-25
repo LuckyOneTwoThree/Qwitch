@@ -168,11 +168,11 @@ impl BuiltinAgentLogic for ClaudeDesktopPlugin {
     }
 
     fn display_name(&self) -> &'static str {
-        "Claude 桌面版"
+        "Claude Desktop"
     }
 
     fn subtitle(&self) -> &'static str {
-        "官方 3p 网关模式 · 同时挂载多号池，下拉框直选具体模型"
+        "Official 3p gateway mode · mount multiple pools and pick models from the dropdown"
     }
 
     fn protocol(&self) -> WireProtocolKind {
@@ -210,7 +210,7 @@ impl BuiltinAgentLogic for ClaudeDesktopPlugin {
             "~/Library/Application Support/Claude-3p"
         };
         let model_lines = if exposed.is_empty() {
-            "//   （当前未挂载号池）".to_string()
+            include_str!("snippets/claude_models_empty.txt").to_string()
         } else {
             exposed
                 .iter()
@@ -228,9 +228,12 @@ impl BuiltinAgentLogic for ClaudeDesktopPlugin {
         };
         let before =
             format!("// {dir}/claude_desktop_config.json\n{{\n  \"deploymentMode\": \"1p\"\n}}");
-        let after = format!(
-            "// {dir}/claude_desktop_config.json\n{{\n  \"deploymentMode\": \"3p\"\n}}\n\n// {dir}/configLibrary/{CLAUDE_CONFIG_UUID}.json\n{{\n  \"inferenceProvider\": \"gateway\",\n  \"inferenceGatewayBaseUrl\": \"{base_url}\",\n  \"inferenceGatewayApiKey\": \"{token}\",\n  \"inferenceGatewayAuthScheme\": \"bearer\",\n  \"disableDeploymentModeChooser\": true,\n  \"coworkEgressAllowedHosts\": [\"*\"],\n  \"toolSearchEnabled\": true\n}}\n// GET /v1/models 暴露清单:\n{model_lines}"
-        );
+        let after = include_str!("snippets/claude_after.txt")
+            .replace("{dir}", dir)
+            .replace("{CLAUDE_CONFIG_UUID}", CLAUDE_CONFIG_UUID)
+            .replace("{base_url}", base_url)
+            .replace("{token}", token)
+            .replace("{model_lines}", &model_lines);
         (before, after)
     }
 

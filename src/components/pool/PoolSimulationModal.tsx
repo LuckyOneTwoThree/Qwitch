@@ -31,6 +31,7 @@ import type {
 } from "../../types/pool";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../AgentBrandIcon";
 import { localizeRoutingText } from "../../domain/routingText";
+import { localizeBackendError } from "../../i18n/backendErrors";
 import { getAgentDisplayName } from "../../domain/toolRegistry";
 import { useI18n, type MessageKey } from "../../i18n";
 
@@ -250,8 +251,8 @@ export function PoolSimulationModal({
                   return (
                     <option key={p.id} value={p.id}>
                       {resolvedLocale === "en"
-                        ? `${p.name} (${stratLabel})`
-                        : `${p.name}（${stratLabel}）`}
+                        ? `${localizeBackendError(p.name)} (${stratLabel})`
+                        : `${localizeBackendError(p.name)}（${stratLabel}）`}
                     </option>
                   );
                 })}
@@ -479,7 +480,7 @@ export function PoolSimulationModal({
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5 text-xs">
                         <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                          {att.accountLabel}
+                          {localizeRoutingText(att.accountLabel)}
                         </span>
                         {att.tier && (
                           <span className={`badge ${MEMBER_TIER_META[att.tier]?.badgeClass ?? "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"}`}>

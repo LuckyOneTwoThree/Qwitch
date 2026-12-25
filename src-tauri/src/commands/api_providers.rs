@@ -266,10 +266,7 @@ pub async fn test_api_provider_cmd(
             inference_verified: false,
             credential_rejected: false,
             http_status: None,
-            error: Some(
-                "已修改 Base URL 且未填写 Key：为避免把已有 Key 发往新地址，请先填入该地址使用的 Key 再测试"
-                    .into(),
-            ),
+            error: Some("ERR_API_PROVIDER_KEY_REQUIRED_FOR_NEW_URL".into()),
         });
     }
 

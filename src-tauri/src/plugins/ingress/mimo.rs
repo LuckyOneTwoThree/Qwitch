@@ -67,7 +67,7 @@ impl BuiltinAgentLogic for MimoPlugin {
     }
 
     fn subtitle(&self) -> &'static str {
-        "小米 MiMo / MiMo Code · OpenCode 兼容 provider，直连本地网关"
+        "Xiaomi MiMo / MiMo Code · OpenCode-compatible provider connecting directly to the local gateway"
     }
 
     fn protocol(&self) -> WireProtocolKind {

@@ -2672,15 +2672,11 @@ impl NativePlatformHost {
         }
 
         let message = if any_decrypts && expectation.fingerprint.is_some() {
-            "检测到主密钥可以解密数据库凭据，但与本地 key_id 指纹文件冲突（可能是部分备份恢复遗留了旧 key_id）。\
-             已保留全部密钥与数据文件并拒绝启动，请核对后清理错误的 key_id 或恢复一致的备份。"
+            "ERR_PLATFORM_MASTER_KEY_FINGERPRINT_CONFLICT"
         } else if any_fp_match && !expectation.sample_blobs.is_empty() {
-            "检测到 key_id 指纹与候选主密钥匹配，但无法解密数据库中的抽样凭据（数据库可能与密钥备份来自不同时期或凭据已损坏）。\
-             已保留全部文件并拒绝启动，请恢复对应时期的钥匙串条目或 master.key 备份。"
+            "ERR_PLATFORM_MASTER_KEY_SAMPLE_DECRYPT_FAILED"
         } else {
-            "检测到已有 Qwitch 加密数据，但没有可验证匹配的主密钥\
-             （系统钥匙串、历史钥匙串及 master.key 均缺失或与数据库不匹配）。\
-             已保留全部现有密钥文件并拒绝启动，请恢复正确的钥匙串条目或 master.key 备份后重试。"
+            "ERR_PLATFORM_MASTER_KEY_MISSING"
         };
         Err(HostError::Keyring(message.into()))
     }
@@ -2860,7 +2856,7 @@ impl NativePlatformHost {
                     keep_backup_copy(&hex_key);
                 } else if write_key_file(&key_file, &hex_key).is_err() {
                     return Err(HostError::Keyring(
-                        "历史钥匙串密钥迁移落盘失败，为避免重启后密钥不可用已中止启动".into(),
+                        "ERR_PLATFORM_LEGACY_KEY_MIGRATION_WRITE_FAILED".into(),
                     ));
                 }
             }
@@ -2885,7 +2881,7 @@ impl NativePlatformHost {
                     keep_backup_copy(&hex_key);
                 } else if write_key_file(&key_file, &hex_key).is_err() {
                     return Err(HostError::Keyring(
-                        "无法持久化主密钥到钥匙串或数据目录".into(),
+                        "ERR_PLATFORM_MASTER_KEY_PERSIST_FAILED".into(),
                     ));
                 }
             }
@@ -3359,7 +3355,7 @@ impl PlatformHost for NativePlatformHost {
             return Ok(());
         }
         Err(HostError::OperationFailed(format!(
-            "无法关闭正在运行的 {tool_id} 客户端，请手动退出后重试"
+            "ERR_PLATFORM_CLIENT_STOP_FAILED|{tool_id}"
         )))
     }
 
@@ -3384,8 +3380,7 @@ impl PlatformHost for NativePlatformHost {
                 let status = cmd.status()?;
                 if !status.success() {
                     return Err(HostError::OperationFailed(format!(
-                        "启动客户端失败 (open exit {}): {}",
-                        status,
+                        "ERR_PLATFORM_CLIENT_LAUNCH_FAILED|{status}: {}",
                         executable.display()
                     )));
                 }
@@ -3410,7 +3405,7 @@ impl PlatformHost for NativePlatformHost {
     ) -> Result<[u8; 32], HostError> {
         let data_dir = self
             .qwitch_data_dir()
-            .map_err(|e| HostError::Keyring(format!("无法解析数据目录，不能托管主密钥: {e}")))?;
+            .map_err(|e| HostError::Keyring(format!("ERR_PLATFORM_DATA_DIR_RESOLVE_FAILED|{e}")))?;
         Self::get_or_create_master_key_with_expectation(
             &data_dir,
             Self::keyring_persistence_ok(),
@@ -3424,10 +3419,10 @@ impl PlatformHost for NativePlatformHost {
             let plist_path = macos_launch_agent_plist_path()?;
             let agents_dir = plist_path
                 .parent()
-                .ok_or_else(|| "无法定位 LaunchAgents 目录".to_string())?;
+                .ok_or_else(|| "ERR_PLATFORM_LAUNCH_AGENTS_DIR_NOT_FOUND".to_string())?;
             if enabled {
-                let exe =
-                    std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("ERR_PLATFORM_CURRENT_EXE_FAILED|{e}"))?;
                 // 仅 .app 包支持真正的开机自启；开发模式(裸二进制、需 Vite)会拉起坏实例，
                 // 直接拒绝并清理可能遗留的坏自启。
                 if macos_app_bundle(&exe).is_none() {
@@ -3435,16 +3430,13 @@ impl PlatformHost for NativePlatformHost {
                         macos_bootout_and_wait(&uid);
                     }
                     let _ = std::fs::remove_file(&plist_path);
-                    return Err(
-                        "当前为开发模式（非 .app 包），不支持开机自启；请用打包后的 Qwitch.app 开启"
-                            .to_string(),
-                    );
+                    return Err("ERR_PLATFORM_AUTOSTART_DEV_MODE_BLOCKED".to_string());
                 }
                 std::fs::create_dir_all(agents_dir)
-                    .map_err(|e| format!("创建 LaunchAgents 目录失败: {e}"))?;
+                    .map_err(|e| format!("ERR_PLATFORM_LAUNCH_AGENTS_DIR_CREATE_FAILED|{e}"))?;
                 let plist = render_macos_launch_agent_plist(&exe);
                 std::fs::write(&plist_path, plist.as_bytes())
-                    .map_err(|e| format!("写入开机自启配置失败: {e}"))?;
+                    .map_err(|e| format!("ERR_PLATFORM_AUTOSTART_WRITE_FAILED|{e}"))?;
                 // 先确认旧 job 完全卸载，再带退避重试 bootstrap，避免 launchd 异步竞态
                 // 返回 exit code 5 / 37，同时把 BTM 禁用等系统拦截当场暴露为明确错误。
                 if let Some(uid) = macos_current_uid() {
@@ -3458,7 +3450,7 @@ impl PlatformHost for NativePlatformHost {
                 }
                 if plist_path.exists() {
                     std::fs::remove_file(&plist_path)
-                        .map_err(|e| format!("移除开机自启配置失败: {e}"))?;
+                        .map_err(|e| format!("ERR_PLATFORM_AUTOSTART_REMOVE_FAILED|{e}"))?;
                 }
                 Ok(())
             }
@@ -3468,8 +3460,8 @@ impl PlatformHost for NativePlatformHost {
         {
             const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
             if enabled {
-                let exe =
-                    std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("ERR_PLATFORM_CURRENT_EXE_FAILED|{e}"))?;
                 let value = format!("\"{}\" --autostart", exe.to_string_lossy());
                 let mut cmd = Command::new("reg");
                 hide_console_std(&mut cmd);
@@ -3479,10 +3471,10 @@ impl PlatformHost for NativePlatformHost {
                 // 注册表操作被安全软件拦截时有概率长时间无响应；这里限时，
                 // 超时按失败上报，避免设置页永久卡住。
                 let output = run_command_with_timeout(cmd, Duration::from_secs(10))
-                    .map_err(|e| format!("执行 reg add 失败: {e}"))?;
+                    .map_err(|e| format!("ERR_PLATFORM_REG_ADD_FAILED|{e}"))?;
                 if !output.status.success() {
                     return Err(format!(
-                        "写入 Windows 开机自启注册表失败: {}",
+                        "ERR_PLATFORM_WINDOWS_AUTOSTART_REG_FAILED|{}",
                         String::from_utf8_lossy(&output.stderr).trim()
                     ));
                 }
@@ -3500,18 +3492,18 @@ impl PlatformHost for NativePlatformHost {
             let desktop_path = linux_autostart_desktop_path()?;
             let autostart_dir = desktop_path
                 .parent()
-                .ok_or_else(|| "无法定位 autostart 目录".to_string())?;
+                .ok_or_else(|| "ERR_PLATFORM_AUTOSTART_DIR_NOT_FOUND".to_string())?;
             if enabled {
-                let exe =
-                    std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("ERR_PLATFORM_CURRENT_EXE_FAILED|{e}"))?;
                 std::fs::create_dir_all(autostart_dir)
-                    .map_err(|e| format!("创建 autostart 目录失败: {e}"))?;
+                    .map_err(|e| format!("ERR_PLATFORM_AUTOSTART_DIR_CREATE_FAILED|{e}"))?;
                 let content = render_linux_autostart_desktop(&exe);
                 std::fs::write(&desktop_path, content.as_bytes())
-                    .map_err(|e| format!("写入开机自启配置失败: {e}"))?;
+                    .map_err(|e| format!("ERR_PLATFORM_AUTOSTART_WRITE_FAILED|{e}"))?;
             } else if desktop_path.exists() {
                 std::fs::remove_file(&desktop_path)
-                    .map_err(|e| format!("移除开机自启配置失败: {e}"))?;
+                    .map_err(|e| format!("ERR_PLATFORM_AUTOSTART_REMOVE_FAILED|{e}"))?;
             }
             Ok(())
         }
@@ -3529,7 +3521,8 @@ impl PlatformHost for NativePlatformHost {
         }
         #[cfg(target_os = "macos")]
         {
-            let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("ERR_PLATFORM_CURRENT_EXE_FAILED|{e}"))?;
             // 开发模式运行 cargo tauri dev 时，不要误删用户已安装 Qwitch.app 的自启配置
             if macos_app_bundle(&exe).is_none() {
                 return Ok(());
@@ -3543,7 +3536,8 @@ impl PlatformHost for NativePlatformHost {
         }
         #[cfg(target_os = "linux")]
         {
-            let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("ERR_PLATFORM_CURRENT_EXE_FAILED|{e}"))?;
             let desktop_path = linux_autostart_desktop_path()?;
             let expected = render_linux_autostart_desktop(&exe);
             if std::fs::read_to_string(&desktop_path).ok().as_deref() == Some(expected.as_str()) {
@@ -3583,34 +3577,23 @@ impl PlatformHost for NativePlatformHost {
                 Err(_) => return None,
             };
             if macos_app_bundle(&exe).is_none() {
-                return Some(
-                    "当前为开发模式运行，开机自启仅对打包后的 Qwitch.app 生效。".to_string(),
-                );
+                return Some("ERR_PLATFORM_AUTOSTART_DEV_MODE_HINT".to_string());
             }
             let plist_path = match macos_launch_agent_plist_path() {
                 Ok(p) => p,
                 Err(_) => return None,
             };
             if !plist_path.exists() {
-                return Some(
-                    "未找到 macOS 开机自启配置（LaunchAgents），建议关闭后重新开启此开关。"
-                        .to_string(),
-                );
+                return Some("ERR_PLATFORM_MACOS_AUTOSTART_MISSING".to_string());
             }
             if let Some(uid) = macos_current_uid() {
                 if macos_is_service_disabled(&uid, "dev.qwitch.app") {
-                    return Some(
-                        "macOS 系统设置已禁用 Qwitch 的登录项，请前往「系统设置 → 通用 → 登录项与扩展」重新允许，或关闭后再开启此开关。"
-                            .to_string(),
-                    );
+                    return Some("ERR_PLATFORM_MACOS_LOGIN_ITEM_DISABLED_HINT".to_string());
                 }
             }
             let expected = render_macos_launch_agent_plist(&exe);
             if std::fs::read_to_string(&plist_path).ok().as_deref() != Some(expected.as_str()) {
-                return Some(
-                    "系统开机自启配置与当前应用路径不一致，建议关闭后重新开启此开关以更新。"
-                        .to_string(),
-                );
+                return Some("ERR_PLATFORM_AUTOSTART_PATH_MISMATCH".to_string());
             }
             None
         }
@@ -3621,10 +3604,7 @@ impl PlatformHost for NativePlatformHost {
                 Err(_) => return None,
             };
             if !desktop_path.exists() {
-                return Some(
-                    "未找到 Linux 开机自启配置（autostart），建议关闭后重新开启此开关。"
-                        .to_string(),
-                );
+                return Some("ERR_PLATFORM_LINUX_AUTOSTART_MISSING".to_string());
             }
             None
         }
@@ -3683,7 +3663,7 @@ pub fn render_macos_launch_agent_plist(exe_path: &Path) -> String {
 fn macos_launch_agent_plist_path() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
-        .ok_or_else(|| "无法读取 HOME 目录，不能配置 macOS 开机自启".to_string())?;
+        .ok_or_else(|| "ERR_PLATFORM_HOME_DIR_NOT_FOUND".to_string())?;
     Ok(home
         .join("Library")
         .join("LaunchAgents")
@@ -3695,7 +3675,7 @@ fn linux_autostart_desktop_path() -> Result<PathBuf, String> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .ok_or_else(|| "无法定位用户配置目录，不能配置 Linux 开机自启".to_string())?;
+        .ok_or_else(|| "ERR_PLATFORM_LINUX_CONFIG_DIR_NOT_FOUND".to_string())?;
     Ok(base.join("autostart").join("dev.qwitch.app.desktop"))
 }
 
@@ -3778,14 +3758,14 @@ fn macos_bootstrap_with_retry(uid: &str, plist_path: &Path) -> Result<(), String
         let mut cmd = Command::new("launchctl");
         cmd.args(["bootstrap", &domain, &plist_str]);
         let out = run_command_with_timeout(cmd, Duration::from_secs(10))
-            .map_err(|e| format!("执行 launchctl bootstrap 失败: {e}"))?;
+            .map_err(|e| format!("ERR_PLATFORM_LAUNCHCTL_BOOTSTRAP_FAILED|{e}"))?;
         if out.status.success() {
             return Ok(());
         }
         let code = out.status.code().unwrap_or(-1);
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         last_detail = if stderr.is_empty() {
-            format!("launchctl 退出码 {code}")
+            format!("ERR_PLATFORM_LAUNCHCTL_EXIT_CODE|{code}")
         } else {
             stderr.clone()
         };
@@ -3799,13 +3779,10 @@ fn macos_bootstrap_with_retry(uid: &str, plist_path: &Path) -> Result<(), String
         break;
     }
     if macos_is_service_disabled(uid, "dev.qwitch.app") {
-        return Err(
-            "macOS 系统已禁用 Qwitch 登录项，请前往「系统设置 → 通用 → 登录项与扩展」启用 Qwitch 后再重试"
-                .to_string(),
-        );
+        return Err("ERR_PLATFORM_MACOS_LOGIN_ITEM_DISABLED".to_string());
     }
     Err(format!(
-        "注册开机自启失败（{last_detail}）。请到「系统设置 → 通用 → 登录项与扩展」检查 Qwitch 是否被禁用，或在弹出的系统确认里选择允许"
+        "ERR_PLATFORM_AUTOSTART_REGISTER_FAILED|{last_detail}"
     ))
 }
 

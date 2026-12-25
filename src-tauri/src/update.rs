@@ -81,7 +81,7 @@ fn build_download_client() -> Result<reqwest::Client, String> {
         .user_agent(format!("Qwitch/{}", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 5 {
-                attempt.error("更新下载重定向次数过多")
+                attempt.error("ERR_UPDATE_REDIRECT_LIMIT")
             } else if let Err(msg) = validate_github_url(attempt.url().as_str()) {
                 attempt.error(msg)
             } else {
@@ -170,7 +170,7 @@ fn platform_label() -> &'static str {
     } else if cfg!(target_os = "windows") {
         "Windows x64"
     } else {
-        "当前平台"
+        "Current platform"
     }
 }
 
@@ -371,12 +371,10 @@ fn validate_update_target(
         ));
     }
 
-    let expected_name = latest.asset_name.as_deref().ok_or_else(|| {
-        format!(
-            "最新版本 {} 没有适用于本平台的安装包",
-            latest.latest_version
-        )
-    })?;
+    let expected_name = latest
+        .asset_name
+        .as_deref()
+        .ok_or_else(|| format!("ERR_UPDATE_NO_ASSET_FOR_PLATFORM|{}", latest.latest_version))?;
     if expected_name != asset_name {
         return Err(format!(
             "ERR_UPDATE_ASSET_MISMATCH|{asset_name} ≠ {expected_name}"
@@ -421,12 +419,7 @@ async fn fetch_release_via_redirect(client: &reqwest::Client) -> Result<AppUpdat
         .headers()
         .get(reqwest::header::LOCATION)
         .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| {
-            format!(
-                "备用检查失败：GitHub 返回 HTTP {} 且缺少跳转地址",
-                status.as_u16()
-            )
-        })?;
+        .ok_or_else(|| format!("ERR_UPDATE_FALLBACK_MISSING_LOCATION|{}", status.as_u16()))?;
 
     let release_url = validate_official_repo_url(location)?;
     if !release_url.path().contains("/releases/tag/") {

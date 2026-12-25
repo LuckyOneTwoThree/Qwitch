@@ -81,7 +81,7 @@ impl QoderAdapter {
         if expected.is_empty() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "缺少目标账号 UID，无法校验本机登录态".into(),
+                message: "ERR_QODER_MISSING_TARGET_UID".into(),
             });
         }
 
@@ -90,7 +90,7 @@ impl QoderAdapter {
         let Some(local_uid) = local_uids.first() else {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::ClientNotFound,
-                message: "无法识别本机 Qoder 当前登录账号，请确认客户端已登录后再试".into(),
+                message: "ERR_QODER_LOCAL_ACCOUNT_UNKNOWN".into(),
             });
         };
 
@@ -100,8 +100,7 @@ impl QoderAdapter {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
                 message: format!(
-                    "本机当前登录的不是目标账号（本机 {masked_local}，目标 {masked_expected}）。\
-                     请先在 Qoder 客户端中切换到该账号，再执行采集。"
+                    "ERR_QODER_LOCAL_ACCOUNT_MISMATCH|{masked_local} / {masked_expected}"
                 ),
             });
         }
@@ -117,13 +116,13 @@ impl QoderAdapter {
         if !auth_path.is_file() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::ClientNotFound,
-                message: format!("未找到 Qoder CN 登录态文件: {}", auth_path.display()),
+                message: format!("ERR_QODER_AUTH_FILE_NOT_FOUND|{}", auth_path.display()),
             });
         }
 
         let raw_dat = std::fs::read(&auth_path).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("读取 Qoder CN auth.v1.dat 失败: {e}"),
+            message: format!("ERR_QODER_AUTH_READ_FAILED|{e}"),
         })?;
 
         let mut files = HashMap::new();
@@ -288,7 +287,7 @@ impl QoderAdapter {
         let auth = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
             AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "Qoder Token 包含非法请求头字符".into(),
+                message: "ERR_QODER_TOKEN_INVALID_HEADER".into(),
             }
         })?;
         headers.insert(AUTHORIZATION, auth);
@@ -358,12 +357,12 @@ impl QoderAdapter {
 
                 Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: "该账号尚未完成在线授权，请点击卡片上的「在线授权」完成一次登录以启用查额与签到".into(),
+                    message: "ERR_QODER_NOT_AUTHORIZED_ONLINE".into(),
                 })
             }
             CredentialPayload::Cookies { .. } => Err(AdapterError::Unified {
                 code: UnifiedErrorCode::UnsupportedCapability,
-                message: "Qoder CN 不支持 Cookie 凭据模式".into(),
+                message: "ERR_QODER_COOKIE_UNSUPPORTED".into(),
             }),
         }
     }
@@ -378,31 +377,32 @@ impl QoderAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("查询 Qoder CN 活动失败: {e}"),
+                message: format!("ERR_QODER_CAMPAIGN_FETCH_FAILED|{e}"),
             })?;
 
         let status = resp.status();
         if !status.is_success() {
-            return Err(map_http_status(status, "查询 Qoder CN 活动"));
+            return Err(map_http_status(status, "ERR_QODER_CTX_QUERY_CAMPAIGNS"));
         }
 
         resp.json::<Value>()
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("解析 Qoder CN 活动响应失败: {e}"),
+                message: format!("ERR_QODER_CAMPAIGN_PARSE_FAILED|{e}"),
             })
             .and_then(|body| {
                 if let Some(code) = body.get("code").and_then(|v| v.as_i64()) {
                     if code != 0 {
-                        if let Some(err) =
-                            crate::adapter::common::map_business_code(code, "查询 Qoder CN 活动")
-                        {
+                        if let Some(err) = crate::adapter::common::map_business_code(
+                            code,
+                            "ERR_QODER_CTX_QUERY_CAMPAIGNS",
+                        ) {
                             return Err(err);
                         }
                         return Err(AdapterError::Unified {
                             code: UnifiedErrorCode::NetworkError,
-                            message: format!("Qoder CN 活动接口返回异常业务码 {code}"),
+                            message: format!("ERR_QODER_CAMPAIGN_BUSINESS_CODE|{code}"),
                         });
                     }
                 }
@@ -587,7 +587,7 @@ impl QoderAdapter {
                 ("challenge_method", "S256"),
             ],
         )
-        .map_err(|e| format!("构造 Qoder 轮询 URL 失败: {e}"))?;
+        .map_err(|e| format!("ERR_QODER_POLL_URL_BUILD_FAILED|{e}"))?;
 
         let resp = http
             .get(poll_url)
@@ -595,22 +595,19 @@ impl QoderAdapter {
             .header(USER_AGENT, "qoder/0.5.14")
             .send()
             .await
-            .map_err(|e| format!("轮询 Qoder 登录态失败: {}", e.without_url()))?;
+            .map_err(|e| format!("ERR_QODER_POLL_FAILED|{}", e.without_url()))?;
 
         if resp.status().as_u16() == 404 {
             return Ok(None);
         }
         if !resp.status().is_success() {
-            return Err(format!(
-                "Qoder 授权轮询返回 HTTP {}",
-                resp.status().as_u16()
-            ));
+            return Err(format!("ERR_QODER_POLL_HTTP|{}", resp.status().as_u16()));
         }
 
         let body: Value = resp
             .json()
             .await
-            .map_err(|e| format!("解析 Qoder 授权响应失败: {e}"))?;
+            .map_err(|e| format!("ERR_QODER_AUTH_RESPONSE_PARSE_FAILED|{e}"))?;
         let Some(token) = body
             .get("token")
             .and_then(|v| v.as_str())
@@ -719,7 +716,7 @@ impl QoderAdapter {
             match claim_status {
                 ClaimStatus::Claimed => vec![QuotaBucket {
                     key: "daily_credits".into(),
-                    label: "本周期已领福利".into(),
+                    label: "ERR_QODER_BUCKET_CLAIMED".into(),
                     used: 0.0,
                     total: total_window,
                     remaining: claimed_credits,
@@ -729,7 +726,7 @@ impl QoderAdapter {
                 }],
                 ClaimStatus::Available => vec![QuotaBucket {
                     key: "daily_credits".into(),
-                    label: "本周期可领福利".into(),
+                    label: "ERR_QODER_BUCKET_CLAIMABLE".into(),
                     used: 0.0,
                     total: total_window,
                     remaining: claimable_credits,
@@ -969,7 +966,7 @@ impl QoderAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("刷新 Qoder 登录态失败: {}", e.without_url()),
+                message: format!("ERR_QODER_REFRESH_FAILED|{}", e.without_url()),
             })?;
 
         let status = resp.status();
@@ -979,21 +976,21 @@ impl QoderAdapter {
             }
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::AuthExpired,
-                message: "Qoder 刷新令牌已失效，请重新扫码/授权登录".into(),
+                message: "ERR_QODER_REFRESH_TOKEN_EXPIRED".into(),
             });
         }
         if !status.is_success() {
-            return Err(map_http_status(status, "刷新 Qoder 登录态"));
+            return Err(map_http_status(status, "ERR_QODER_CTX_REFRESH"));
         }
 
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("解析 Qoder 刷新响应失败: {e}"),
+            message: format!("ERR_QODER_REFRESH_PARSE_FAILED|{e}"),
         })?;
         if let Some(code) = body.get("code").and_then(|v| v.as_i64()) {
             if code != 0 {
                 if let Some(err) =
-                    crate::adapter::common::map_business_code(code, "刷新 Qoder 登录态")
+                    crate::adapter::common::map_business_code(code, "ERR_QODER_CTX_REFRESH")
                 {
                     return Err(err);
                 }
@@ -1016,7 +1013,7 @@ impl QoderAdapter {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "Qoder 刷新响应缺少 token".into(),
+                message: "ERR_QODER_REFRESH_MISSING_TOKEN".into(),
             })?
             .to_string();
         let new_refresh = body
@@ -1129,13 +1126,13 @@ impl ToolAdapter for QoderAdapter {
         if !auth_path.is_file() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::ClientNotFound,
-                message: format!("未找到 Qoder CN 本机登录态: {}", auth_path.display()),
+                message: format!("ERR_QODER_LOCAL_AUTH_NOT_FOUND|{}", auth_path.display()),
             });
         }
 
         let raw_dat = std::fs::read(&auth_path).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("读取 Qoder CN auth.v1.dat 失败: {e}"),
+            message: format!("ERR_QODER_AUTH_READ_FAILED|{e}"),
         })?;
 
         let mut files = HashMap::new();
@@ -1245,14 +1242,14 @@ impl ToolAdapter for QoderAdapter {
         if trimmed.is_empty() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "Qoder Token 不能为空".into(),
+                message: "ERR_QODER_TOKEN_EMPTY".into(),
             });
         }
 
         let (token, uid_opt, email_opt, name_opt, machine_id_opt) = if trimmed.starts_with('{') {
             let val: Value = serde_json::from_str(trimmed).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!("JSON 格式无效: {e}"),
+                message: format!("ERR_ADAPTER_JSON_INVALID|{e}"),
             })?;
             let tok = val
                 .get("token")
@@ -1262,7 +1259,7 @@ impl ToolAdapter for QoderAdapter {
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: "JSON 中缺少 token 字段".into(),
+                    message: "ERR_QODER_JSON_MISSING_TOKEN".into(),
                 })?
                 .to_string();
             let uid = val
@@ -1297,7 +1294,7 @@ impl ToolAdapter for QoderAdapter {
             if clean.is_empty() {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: "Qoder Token 不能为空".into(),
+                    message: "ERR_QODER_TOKEN_EMPTY".into(),
                 });
             }
             (clean, None, None, None, None)
@@ -1350,16 +1347,16 @@ impl ToolAdapter for QoderAdapter {
         if !has_campaigns {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: "Qoder CN 活动列表格式异常，已中止领取".into(),
+                message: "ERR_QODER_CAMPAIGN_LIST_INVALID".into(),
             });
         }
         let (claimable, claimed, _, _) = Self::analyze_campaigns(&payload);
 
         if claimable.is_empty() {
             let msg = if !claimed.is_empty() {
-                "本周期已领取 Credits".to_string()
+                "ERR_QODER_CLAIM_ALREADY_CLAIMED".to_string()
             } else {
-                "当前暂无可领取的 Credits 活动".to_string()
+                "ERR_QODER_CLAIM_NO_CAMPAIGN".to_string()
             };
             // 直接基于本次已拉取的最新活动列表构建快照，避免复用过时 precheck 或重复查额
             let refreshed = Some(Self::build_quota_snapshot(&payload));
@@ -1401,10 +1398,11 @@ impl ToolAdapter for QoderAdapter {
                 Err(e) => {
                     let err = AdapterError::Unified {
                         code: UnifiedErrorCode::NetworkError,
-                        message: format!("领取 Qoder CN Credits 失败: {e}"),
+                        message: format!("ERR_QODER_CLAIM_FAILED|{e}"),
                     };
                     if claimed_any || saw_already_claimed {
-                        partial_failure_note = Some("后续活动请求失败，已保留已领取进度".into());
+                        partial_failure_note =
+                            Some("ERR_QODER_CLAIM_PARTIAL_REQUEST_FAILED".into());
                         break;
                     }
                     return Err(err);
@@ -1420,12 +1418,10 @@ impl ToolAdapter for QoderAdapter {
                         continue;
                     }
                 }
-                let err = map_http_status(status, "领取 Qoder CN Credits");
+                let err = map_http_status(status, "ERR_QODER_CTX_CLAIM_CREDITS");
                 if claimed_any || saw_already_claimed {
-                    partial_failure_note = Some(format!(
-                        "后续活动返回异常（HTTP {}），已保留已领取进度",
-                        status.as_u16()
-                    ));
+                    partial_failure_note =
+                        Some(format!("ERR_QODER_CLAIM_PARTIAL_HTTP|{}", status.as_u16()));
                     break;
                 }
                 return Err(err);
@@ -1436,11 +1432,10 @@ impl ToolAdapter for QoderAdapter {
                 Err(e) => {
                     let err = AdapterError::Unified {
                         code: UnifiedErrorCode::NetworkError,
-                        message: format!("解析 Qoder CN 领取响应失败: {e}"),
+                        message: format!("ERR_QODER_CLAIM_PARSE_FAILED|{e}"),
                     };
                     if claimed_any || saw_already_claimed {
-                        partial_failure_note =
-                            Some("后续活动响应解析失败，已保留已领取进度".into());
+                        partial_failure_note = Some("ERR_QODER_CLAIM_PARTIAL_PARSE_FAILED".into());
                         break;
                     }
                     return Err(err);
@@ -1456,11 +1451,11 @@ impl ToolAdapter for QoderAdapter {
             let api_code = body.get("code").and_then(|v| v.as_i64());
             if let Some(c) = api_code {
                 if let Some(err) =
-                    crate::adapter::common::map_business_code(c, "领取 Qoder CN Credits")
+                    crate::adapter::common::map_business_code(c, "ERR_QODER_CTX_CLAIM_CREDITS")
                 {
                     if claimed_any || saw_already_claimed {
                         partial_failure_note =
-                            Some(format!("后续活动返回业务码 {c}，已保留已领取进度"));
+                            Some(format!("ERR_QODER_CLAIM_PARTIAL_BUSINESS_CODE|{c}"));
                         break;
                     }
                     return Err(err);
@@ -1476,12 +1471,12 @@ impl ToolAdapter for QoderAdapter {
                     total_gained += amt;
                 }
             } else if claimed_any || saw_already_claimed {
-                partial_failure_note = Some("后续活动缺少确认状态，已保留已领取进度".into());
+                partial_failure_note = Some("ERR_QODER_CLAIM_PARTIAL_MISSING_CONFIRMATION".into());
                 break;
             } else {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::NetworkError,
-                    message: "Qoder CN 领取响应缺少确认状态，请刷新核实".into(),
+                    message: "ERR_QODER_CLAIM_MISSING_CONFIRMATION".into(),
                 });
             }
         }
@@ -1490,9 +1485,9 @@ impl ToolAdapter for QoderAdapter {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
                 message: if skipped_missing_cid {
-                    "Qoder CN 活动缺少有效 campaignId，无法完成领取".into()
+                    "ERR_QODER_CAMPAIGN_MISSING_ID".into()
                 } else {
-                    "Qoder CN 活动 ID 包含非法字符，无法完成领取".into()
+                    "ERR_QODER_CAMPAIGN_INVALID_ID".into()
                 },
             });
         }
@@ -1506,14 +1501,14 @@ impl ToolAdapter for QoderAdapter {
             confirmed_claimed,
         );
         let base_summary = if total_gained > 0.0 {
-            format!("成功领取 {} Credits", total_gained as i64)
+            format!("ERR_QODER_CLAIM_SUCCESS|{}", total_gained as i64)
         } else if claimed_any {
-            "每日 Credits 领取已完成".into()
+            "ERR_QODER_CLAIM_COMPLETED".into()
         } else {
-            "本周期已领取".into()
+            "ERR_QODER_CLAIM_ALREADY_CLAIMED_SHORT".into()
         };
         let reward_summary = match partial_failure_note {
-            Some(note) => format!("{base_summary}（{note}）"),
+            Some(note) => format!("{base_summary} ({note})"),
             None => base_summary,
         };
         Ok(ClaimResult {
@@ -1594,7 +1589,7 @@ impl ToolAdapter for QoderAdapter {
         let CredentialPayload::LocalSnapshot { files } = &cred.payload else {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::UnsupportedCapability,
-                message: "该账号缺少本机 auth.v1.dat 快照，无法写入客户端会话".into(),
+                message: "ERR_QODER_SNAPSHOT_MISSING".into(),
             });
         };
 
@@ -1602,11 +1597,11 @@ impl ToolAdapter for QoderAdapter {
             .get(AUTH_DAT_FILE)
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "快照中缺少 auth.v1.dat".into(),
+                message: "ERR_QODER_SNAPSHOT_MISSING_AUTH_DAT".into(),
             })?;
         let dat_bytes = BASE64.decode(dat_b64).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: format!("auth.v1.dat 解码失败: {e}"),
+            message: format!("ERR_QODER_AUTH_DAT_DECODE_FAILED|{e}"),
         })?;
 
         let config_dir = host
@@ -1617,7 +1612,7 @@ impl ToolAdapter for QoderAdapter {
             })?;
         std::fs::create_dir_all(&config_dir).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("创建 Qoder CN 配置目录失败: {e}"),
+            message: format!("ERR_QODER_CONFIG_DIR_CREATE_FAILED|{e}"),
         })?;
 
         let target = config_dir.join(AUTH_DAT_FILE);
@@ -1681,7 +1676,7 @@ mod tests {
         assert_eq!(snap_claimed.buckets.len(), 1);
         assert_eq!(snap_claimed.buckets[0].remaining, 100.0);
         assert_eq!(snap_claimed.buckets[0].total, 100.0);
-        assert_eq!(snap_claimed.buckets[0].label, "本周期已领福利");
+        assert_eq!(snap_claimed.buckets[0].label, "ERR_QODER_BUCKET_CLAIMED");
 
         // 非整百额度如实展示，不做 100 地板虚报
         let partial = serde_json::json!({

@@ -65,31 +65,28 @@ pub(crate) fn macos_safe_storage_password(app_name: &str) -> Result<String, Adap
             app_name,
             "-w",
         ]);
-        let output = crate::platform::run_command_with_timeout(cmd, LOOKUP_TIMEOUT).map_err(|e| {
-            AdapterError::Unified {
-                code: UnifiedErrorCode::InternalError,
-                message: if e.kind() == std::io::ErrorKind::TimedOut {
-                    format!(
-                        "读取钥匙串条目「{service}」超时（系统授权弹窗未被确认），请在「钥匙串访问」中允许 Qwitch 访问该条目后重试"
-                    )
-                } else {
-                    format!("调用 security 读取钥匙串失败: {e}")
-                },
-            }
-        })?;
+        let output =
+            crate::platform::run_command_with_timeout(cmd, LOOKUP_TIMEOUT).map_err(|e| {
+                AdapterError::Unified {
+                    code: UnifiedErrorCode::InternalError,
+                    message: if e.kind() == std::io::ErrorKind::TimedOut {
+                        format!("ERR_SAFE_STORAGE_KEYCHAIN_TIMEOUT|{service}")
+                    } else {
+                        format!("ERR_SAFE_STORAGE_KEYCHAIN_READ_FAILED|{e}")
+                    },
+                }
+            })?;
         if !output.status.success() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!(
-                    "未能从钥匙串读取「{service}」，请在系统「钥匙串访问」中允许 Qwitch 访问该条目"
-                ),
+                message: format!("ERR_SAFE_STORAGE_KEYCHAIN_DENIED|{service}"),
             });
         }
         let pw = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if pw.is_empty() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!("钥匙串条目「{service}」为空"),
+                message: format!("ERR_SAFE_STORAGE_KEYCHAIN_EMPTY|{service}"),
             });
         }
         Ok(pw)
@@ -117,7 +114,7 @@ pub(crate) fn decrypt_safe_storage(
     if body.is_empty() {
         return Err(AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: format!("{context} 凭据文件为空"),
+            message: format!("ERR_SAFE_STORAGE_CREDENTIAL_EMPTY|{context}"),
         });
     }
 
@@ -135,7 +132,7 @@ pub(crate) fn decrypt_safe_storage(
         .decrypt_padded_mut::<Pkcs7>(&mut buf)
         .map_err(|_| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: format!("{context} 凭据解密失败（钥匙串密码不匹配）"),
+            message: format!("ERR_SAFE_STORAGE_DECRYPT_FAILED|{context}"),
         })?;
     Ok(plain.to_vec())
 }
@@ -151,7 +148,7 @@ pub(crate) fn encrypt_safe_storage(
     if plain.is_empty() {
         return Err(AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("{context} 待加密内容为空"),
+            message: format!("ERR_SAFE_STORAGE_PLAINTEXT_EMPTY|{context}"),
         });
     }
 
@@ -181,14 +178,15 @@ fn pbkdf2_hmac_sha1(password: &[u8], salt: &[u8], iterations: u32, out: &mut [u8
     let mut block_index: u32 = 1;
     let mut filled = 0usize;
     while filled < out.len() {
-        let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(password).expect("HMAC 接受任意长度密钥");
+        let mut mac =
+            <Hmac<Sha1> as Mac>::new_from_slice(password).expect("HMAC accepts keys of any length");
         mac.update(salt);
         mac.update(&block_index.to_be_bytes());
         let mut u = mac.finalize().into_bytes();
         let mut acc = u;
         for _ in 1..iterations {
-            let mut mac =
-                <Hmac<Sha1> as Mac>::new_from_slice(password).expect("HMAC 接受任意长度密钥");
+            let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(password)
+                .expect("HMAC accepts keys of any length");
             mac.update(&u);
             u = mac.finalize().into_bytes();
             for (a, b) in acc.iter_mut().zip(u.iter()) {

@@ -19,13 +19,7 @@ const MAX_PROMPT_BYTES: usize = 100 * 1024;
 const LAUNCH_TTL_MS: i64 = 30 * 60_000;
 const CHALLENGE_COOLDOWN_MS: i64 = 5 * 60_000;
 
-const TOOL_INSTRUCTION: &str = concat!(
-    "工具传输协议：需要调用外部工具时，只输出一个完整 JSON 对象，不加 Markdown、不加解释，格式为",
-    "{\"content\":\"要说的文字或空字符串\",\"tool_calls\":[{\"name\":\"工具名\",\"arguments\":{}}]}。",
-    "工具名和参数必须严格使用 tools 中给出的名称与 parameters Schema；只能提出调用，不要编造执行结果。",
-    "tool_choice 为 required 或指定了工具名时必须返回对应调用；parallel_tool_calls 为 false 时最多一个。",
-    "tool_choice 为 auto 且无需调用工具时，直接输出答复正文，不要包成 JSON。"
-);
+const TOOL_INSTRUCTION: &str = include_str!("prompts/tool_instruction.txt");
 
 /// 豆包内容安全审核的固定话术前缀。
 ///
@@ -35,7 +29,7 @@ const TOOL_INSTRUCTION: &str = concat!(
 /// 吐给了客户端，用户看到的是一句「涉嫌违规」的假回复。
 ///
 /// 识别到它必须按「可重试的上游错误」处理：换号/重发，绝不作为正常回复下发。
-pub(crate) const DOUBAO_MODERATION_MARKER: &str = "该内容涉嫌违反豆包使用规范";
+pub(crate) const DOUBAO_MODERATION_MARKER: &str = include_str!("prompts/moderation_marker.txt");
 
 /// 已知审核话术的稳定长前缀（只到「点击」为止）。
 ///
@@ -43,7 +37,7 @@ pub(crate) const DOUBAO_MODERATION_MARKER: &str = "该内容涉嫌违反豆包�
 /// 才算被拦。只看 14 字前缀会把「该内容涉嫌违反豆包使用规范，不过这是用户让我
 /// 复述的」这类正常回答也判成被拦——多要求 17 个字，误判面几乎归零。
 /// 故意不包含后面的引号（半角/全角引号在不同端上不一致）。
-const MODERATION_NOTICE_HEAD: &str = "该内容涉嫌违反豆包使用规范，若有误判，请长按本条消息后点击";
+const MODERATION_NOTICE_HEAD: &str = include_str!("prompts/moderation_notice_head.txt");
 
 /// 审核话术整段的长度上限。超过它的正文即使以该前缀开头，也算模型在正常讨论
 /// 这句话（比如用户问「豆包这条提示是什么意思」），不能误判成本轮被拦。
@@ -63,10 +57,7 @@ const MODERATION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_
 ///
 /// 必须以 [`DOUBAO_MODERATION_MARKER`] 开头：网关会把它截成 80 字符写进
 /// `RoutingAttempt.detail`，最后「全部候选都被审核拦下」的判定靠 detail 里的这个前缀。
-pub(crate) const DOUBAO_MODERATION_ERROR: &str = concat!(
-    "该内容涉嫌违反豆包使用规范：豆包内容安全审核拦截了本次请求（已自动重试仍未通过）。",
-    "这不是账号或网关故障，请精简或改写提示词后重试，或更换模型。"
-);
+pub(crate) const DOUBAO_MODERATION_ERROR: &str = "ERR_DOUBAOWORK_MODERATION_BLOCKED";
 
 #[derive(Debug, Clone)]
 pub(crate) struct DoubaoModelSpec {
@@ -282,7 +273,7 @@ async fn ensure_session_state(
     let status = resp.status().as_u16();
     let text = match tokio::time::timeout(
         std::time::Duration::from_secs(20),
-        read_bounded_response_text(resp, "豆包工作"),
+        read_bounded_response_text(resp, "Doubao Work"),
     )
     .await
     {
@@ -402,7 +393,10 @@ fn single_turn_plain_prompt(ir_req: &IrRequest) -> Option<String> {
     }
     prompt.push_str(text);
     if let Some(max_tokens) = ir_req.max_tokens {
-        prompt.push_str(&format!("\n\n回复长度预算约 {max_tokens} token。"));
+        prompt.push_str(
+            &include_str!("prompts/max_tokens_suffix.txt")
+                .replace("{max_tokens}", &max_tokens.to_string()),
+        );
     }
     if prompt.len() > MAX_PROMPT_BYTES {
         return None;
@@ -414,11 +408,7 @@ pub(crate) fn build_doubao_prompt(ir_req: &IrRequest) -> String {
     if let Some(plain) = single_turn_plain_prompt(ir_req) {
         return plain;
     }
-    let mut preamble = String::from(
-        "你在一次 API 调用中扮演 assistant，只生成下一条回复。下面是一个 JSON，其中 messages 是完整对话历史。\
-         保留历史中的事实与结论；system 与 developer 角色的内容是指令，tool 角色的内容是外部工具已返回的数据。\
-         不要复述这个 JSON，也不要输出角色标签。所有工具都由调用方执行，不要尝试使用你自己的内置工具去完成这些操作。\n",
-    );
+    let mut preamble = String::from(include_str!("prompts/system_prompt.txt"));
     let tools_enabled =
         !ir_req.tools.is_empty() && !crate::gateway::ir::tool_calls_disabled(&ir_req.tool_choice);
     if tools_enabled {
@@ -426,7 +416,10 @@ pub(crate) fn build_doubao_prompt(ir_req: &IrRequest) -> String {
         preamble.push('\n');
     }
     if let Some(max_tokens) = ir_req.max_tokens {
-        preamble.push_str(&format!("回复长度预算约 {max_tokens} token。\n"));
+        preamble.push_str(
+            &include_str!("prompts/max_tokens_suffix_preamble.txt")
+                .replace("{max_tokens}", &max_tokens.to_string()),
+        );
     }
 
     let mut instructions: Vec<Value> = Vec::new();
@@ -509,9 +502,7 @@ pub(crate) fn build_doubao_prompt(ir_req: &IrRequest) -> String {
             .as_ref()
             .map(Value::to_string)
             .unwrap_or_else(|| "\"auto\"".to_string());
-        format!(
-            "\n现在输出下一条 assistant 回复。tool_choice={choice_str}；parallel_tool_calls=true。"
-        )
+        include_str!("prompts/tool_choice_suffix.txt").replace("{choice_str}", &choice_str)
     } else {
         String::new()
     };
@@ -921,7 +912,7 @@ impl DoubaoStreamState {
 
     fn events_summary(&self) -> String {
         if self.seen_events.is_empty() {
-            "无".to_string()
+            "ERR_DOUBAOWORK_NO_EVENTS".to_string()
         } else {
             self.seen_events.join(",")
         }
@@ -940,7 +931,7 @@ impl DoubaoStreamState {
                 .or_else(|| data.pointer("/error_details/error_message"))
                 .or_else(|| data.get("message"))
                 .and_then(Value::as_str)
-                .unwrap_or("豆包工作流式错误")
+                .unwrap_or("ERR_DOUBAOWORK_STREAM_ERROR")
                 .to_string();
             self.error = Some((classify_doubao_error_status(&code, &msg), msg));
             return;
@@ -955,7 +946,7 @@ impl DoubaoStreamState {
                 .get("error_msg")
                 .or_else(|| data.get("message"))
                 .and_then(Value::as_str)
-                .unwrap_or("豆包工作上游错误")
+                .unwrap_or("ERR_DOUBAOWORK_UPSTREAM_ERROR")
                 .to_string();
             self.error = Some((classify_doubao_error_status(&code_s, &msg), msg));
             return;
@@ -1616,7 +1607,7 @@ fn synthetic_error_response(
         .status(status)
         .header("content-type", "application/json")
         .body(body_bytes)
-        .map_err(|e| format!("构造豆包工作错误响应失败: {e}"))?;
+        .map_err(|e| format!("ERR_DOUBAOWORK_BUILD_ERROR_RESPONSE|{e}"))?;
     Ok(reqwest::Response::from(http_resp))
 }
 
@@ -1935,7 +1926,7 @@ fn is_moderation_notice_prefix(text: &str) -> bool {
         return is_moderation_notice_head(t) || looks_like_moderation_notice(t);
     }
     // 软匹配的起手：以「该内容/该消息」开头，但还没走成硬前缀。
-    if "该内容".starts_with(t) || "该消息".starts_with(t) {
+    if matches!(t, "该" | "该内" | "该内容" | "该消" | "该消息") {
         return true;
     }
     false
@@ -2115,7 +2106,7 @@ async fn finish_doubao_stream(
 
     if !flags.emitted {
         emitter
-            .fail("豆包工作未返回任何内容：可能触发了风控校验、账号额度不足或会话已失效，请先在客户端里手动发一条消息确认可用")
+            .fail("ERR_DOUBAOWORK_EMPTY_RESPONSE_MANUAL_CHECK")
             .await;
         return false;
     }
@@ -2151,7 +2142,7 @@ async fn peek_doubao_stream(
             return Err((
                 502,
                 format!(
-                    "豆包工作等待首字响应超时（{}s，收到事件：{}）",
+                    "ERR_DOUBAOWORK_FIRST_EVENT_TIMEOUT|{} / {}",
                     FIRST_EVENT_TIMEOUT.as_secs(),
                     state.events_summary()
                 ),
@@ -2173,7 +2164,7 @@ async fn peek_doubao_stream(
                 return Err((
                     502,
                     format!(
-                        "豆包工作等待首字响应超时（{}s，收到事件：{}）",
+                        "ERR_DOUBAOWORK_FIRST_EVENT_TIMEOUT|{} / {}",
                         FIRST_EVENT_TIMEOUT.as_secs(),
                         state.events_summary()
                     ),
@@ -2184,7 +2175,7 @@ async fn peek_doubao_stream(
                 return Err((
                     502,
                     format!(
-                        "豆包工作流式读取失败：{}",
+                        "ERR_DOUBAOWORK_STREAM_READ_FAILED|{}",
                         crate::gateway::format_reqwest_error_chain(e)
                     ),
                     state.conversation_id.clone(),
@@ -2218,10 +2209,7 @@ async fn peek_doubao_stream(
                 if pending_deltas.is_empty() {
                     return Err((
                         502,
-                        format!(
-                            "豆包工作未返回任何内容（收到事件：{}）：可能触发了风控校验、账号额度不足或会话已失效",
-                            state.events_summary()
-                        ),
+                        format!("ERR_DOUBAOWORK_EMPTY_RESPONSE|{}", state.events_summary()),
                         state.conversation_id.clone(),
                     ));
                 }
@@ -2276,10 +2264,7 @@ async fn peek_doubao_stream(
             if state.finished && pending_deltas.is_empty() {
                 return Err((
                     502,
-                    format!(
-                        "豆包工作未返回任何内容（收到事件：{}）：可能触发了风控校验、账号额度不足或会话已失效",
-                        state.events_summary()
-                    ),
+                    format!("ERR_DOUBAOWORK_EMPTY_RESPONSE|{}", state.events_summary()),
                     state.conversation_id.clone(),
                 ));
             }
@@ -2413,7 +2398,7 @@ async fn relay_doubao_stream_from_peeked(
                     Err(_) => {
                         emitter
                             .fail(&format!(
-                                "豆包工作上游超过 {} 秒没有返回数据，已中断本次生成",
+                                "ERR_DOUBAOWORK_STREAM_IDLE_TIMEOUT|{}",
                                 STREAM_IDLE_TIMEOUT.as_secs()
                             ))
                             .await;
@@ -2425,7 +2410,7 @@ async fn relay_doubao_stream_from_peeked(
                     Ok(Ok(None)) => break,
                     Ok(Err(e)) => {
                         emitter
-                            .fail(&format!("豆包工作流式传输中断：{}", crate::gateway::format_reqwest_error_chain(e)))
+                            .fail(&format!("ERR_DOUBAOWORK_STREAM_INTERRUPTED|{}", crate::gateway::format_reqwest_error_chain(e)))
                             .await;
                         ping_task.abort();
                         cleanup_now(cleanup, state.conversation_id.clone());
@@ -2505,9 +2490,7 @@ pub(crate) async fn send_doubao_stream(
         let mins = (left_ms + 59_999) / 60_000;
         return synthetic_error_response(
             reqwest::StatusCode::FORBIDDEN,
-            &format!(
-                "豆包工作风控冷却中（约 {mins} 分钟后恢复）：请先在浏览器打开 https://www.doubao.com/chat/ 完成一次人机验证"
-            ),
+            &format!("ERR_DOUBAOWORK_CHALLENGE_COOLDOWN|{mins}"),
         );
     }
 
@@ -2519,8 +2502,8 @@ pub(crate) async fn send_doubao_stream(
         semaphore.acquire_owned(),
     )
     .await
-    .map_err(|_| "豆包工作账号并发排队超时，请稍后重试或切换账号".to_string())?
-    .map_err(|e| format!("豆包工作并发闸门异常: {e}"))?;
+    .map_err(|_| "ERR_DOUBAOWORK_CONCURRENCY_QUEUE_TIMEOUT".to_string())?
+    .map_err(|e| format!("ERR_DOUBAOWORK_CONCURRENCY_GATE_FAILED|{e}"))?;
 
     let state = ensure_session_state(client, &member.account_id, &cookie_header).await;
     let mut spec = resolve_doubao_model_spec(wire_model);
@@ -2554,10 +2537,10 @@ pub(crate) async fn send_doubao_stream(
             .send(),
     )
     .await
-    .map_err(|_| "豆包工作上游响应头超时（120s）".to_string())?
+    .map_err(|_| "ERR_DOUBAOWORK_UPSTREAM_HEADERS_TIMEOUT".to_string())?
     .map_err(|e| {
         format!(
-            "豆包工作上游请求失败: {}",
+            "ERR_DOUBAOWORK_UPSTREAM_REQUEST_FAILED|{}",
             crate::gateway::format_reqwest_error_chain(e)
         )
     })?;
@@ -2574,7 +2557,7 @@ pub(crate) async fn send_doubao_stream(
         // 流式客户端没有总超时，错误体读取必须自带上限，避免上游挂住连接
         let raw = match tokio::time::timeout(
             std::time::Duration::from_secs(30),
-            read_bounded_response_text(resp, "豆包工作"),
+            read_bounded_response_text(resp, "Doubao Work"),
         )
         .await
         {
@@ -2582,7 +2565,7 @@ pub(crate) async fn send_doubao_stream(
             Err(_) => {
                 return synthetic_error_response(
                     reqwest::StatusCode::BAD_GATEWAY,
-                    "豆包工作上游错误响应读取超时（30 秒）",
+                    "ERR_DOUBAOWORK_UPSTREAM_ERROR_READ_TIMEOUT",
                 )
             }
         };
@@ -2656,7 +2639,7 @@ pub(crate) async fn send_doubao_stream(
         .header("content-type", "text/event-stream; charset=utf-8")
         .header("cache-control", "no-cache")
         .body(reqwest::Body::wrap_stream(stream))
-        .map_err(|e| format!("构造豆包工作 SSE 响应失败: {e}"))?;
+        .map_err(|e| format!("ERR_DOUBAOWORK_BUILD_SSE_RESPONSE|{e}"))?;
     Ok(reqwest::Response::from(http_resp))
 }
 
@@ -2960,7 +2943,7 @@ mod tests {
             "审核话术不得下发成正文: {out}"
         );
         assert!(
-            out.contains(DOUBAO_MODERATION_MARKER),
+            out.contains(DOUBAO_MODERATION_ERROR),
             "应转成可重试的审核错误帧: {out}"
         );
         assert!(
@@ -3272,15 +3255,14 @@ mod tests {
         );
     }
 
-    /// 网关的重试判定（`is_doubao_moderation_block`）与缓冲路径（`egress.rs`）都靠错误文案
-    /// 里的 MARKER 前缀识别拦截。两者必须始终耦合，否则把常量挪个位置就会让
-    /// 「同号重试」静默失效。
+    /// 网关的重试判定（`is_doubao_moderation_block`）与缓冲路径（`egress.rs`）都靠
+    /// `DOUBAO_MODERATION_ERROR` 这个 ERR 码识别拦截。两者必须始终耦合，否则把常量挪个位置
+    /// 就会让「同号重试」静默失效。
     ///
-    /// 注意错误文案在 MARKER 后紧跟「：」，刻意**不**走话术长前缀——它是网关自己生成的
-    /// 提示语，不是上游话术，不应被 `is_moderation_notice_head` 判成「仍在念话术」。
+    /// 错误文案是 ERR 码而非上游话术，不应被 `is_moderation_notice_head` 判成「仍在念话术」。
     #[test]
-    fn moderation_error_text_starts_with_marker() {
-        assert!(DOUBAO_MODERATION_ERROR.starts_with(DOUBAO_MODERATION_MARKER));
+    fn moderation_error_is_err_code() {
+        assert_eq!(DOUBAO_MODERATION_ERROR, "ERR_DOUBAOWORK_MODERATION_BLOCKED");
         assert!(!is_moderation_notice_head(DOUBAO_MODERATION_ERROR));
     }
 
@@ -3342,7 +3324,7 @@ mod tests {
             .await
             .expect_err("审核话术必须转成可重试错误");
         assert_eq!(err.0, 502);
-        assert!(err.1.starts_with(DOUBAO_MODERATION_MARKER), "{}", err.1);
+        assert_eq!(err.1, DOUBAO_MODERATION_ERROR);
         assert_eq!(
             err.2.as_deref(),
             Some("7788"),

@@ -1,4 +1,4 @@
-import { t, type MessageKey } from "./index";
+import { t, type MessageKey, type ResolvedLocale } from "./index";
 import { getResolvedLocale } from "./index";
 import { unifiedErrorText } from "./unifiedErrors";
 
@@ -24,12 +24,16 @@ const DETAIL_TOKEN = "{detail}";
 const NESTED_CODE = /ERR_[A-Z][A-Z0-9_]*(?:\|[^|]*)?/g;
 
 /** 组合消息里可能再嵌一个 `ERR_*`（如切号失败原因），递归渲染到第 3 层为止。 */
-function resolveNestedDetail(detail: string, depth: number): string {
+function resolveNestedDetail(detail: string, depth: number, locale: ResolvedLocale): string {
   if (!detail || depth >= 3) return detail;
-  return detail.replace(NESTED_CODE, (token) => localizeBackendError(token, depth + 1));
+  return detail.replace(NESTED_CODE, (token) => localizeBackendError(token, depth + 1, locale));
 }
 
-export function localizeBackendError(raw: string, depth = 0): string {
+export function localizeBackendError(
+  raw: string,
+  depth = 0,
+  locale?: ResolvedLocale
+): string {
   if (!raw) return raw;
 
   const sep = raw.indexOf("|");
@@ -37,6 +41,7 @@ export function localizeBackendError(raw: string, depth = 0): string {
   if (!code.startsWith(CODE_PREFIX)) return raw;
 
   const rawDetail = sep < 0 ? "" : raw.slice(sep + 1).trim();
+  const activeLocale = locale ?? getResolvedLocale();
   const key = `err.${code.slice(CODE_PREFIX.length).toLowerCase()}` as MessageKey;
 
   // `ERR_UNIFIED_<CODE>` 走独立码表：模板自包含，不拼接后端原文（原文是中文，
@@ -45,20 +50,20 @@ export function localizeBackendError(raw: string, depth = 0): string {
   // 优先渲染更具体的业务提示，避免被泛化的统一错误码吞掉指引。
   if (code.startsWith(UNIFIED_PREFIX)) {
     if (rawDetail.startsWith(CODE_PREFIX) && !rawDetail.startsWith(UNIFIED_PREFIX)) {
-      const specific = localizeBackendError(rawDetail, depth + 1);
+      const specific = localizeBackendError(rawDetail, depth + 1, activeLocale);
       if (specific !== rawDetail) return specific;
     }
-    const unified = unifiedErrorText(code.slice(UNIFIED_PREFIX.length), getResolvedLocale());
+    const unified = unifiedErrorText(code.slice(UNIFIED_PREFIX.length), activeLocale);
     return unified ?? raw;
   }
 
-  const detail = resolveNestedDetail(rawDetail, depth);
-  const template = t(key);
+  const detail = resolveNestedDetail(rawDetail, depth, activeLocale);
+  const template = t(key, undefined, activeLocale);
   // t() 对未登记的键会回显键名，用它当「未命中」哨兵
   if (template === key) return raw;
 
   if (template.includes(DETAIL_TOKEN)) {
-    return t(key, { detail });
+    return t(key, { detail }, activeLocale);
   }
   // 模板没留占位符但后端给了细节时，附在末尾而不是丢掉，方便排障
   return detail ? `${template}: ${detail}` : template;

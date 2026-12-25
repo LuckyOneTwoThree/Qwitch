@@ -157,7 +157,7 @@ fn parse_rpc_frame(frame: Value) -> Result<Value, PluginRpcError> {
         let message = err
             .get("message")
             .and_then(Value::as_str)
-            .unwrap_or("插件返回错误")
+            .unwrap_or("ERR_PLUGIN_RETURNED_ERROR")
             .to_string();
         return Err(PluginRpcError { code, message });
     }
@@ -194,7 +194,7 @@ fn credential_from_value(
         return Err(AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
             message: format!(
-                "插件返回的凭据 tool_id ({}) 与当前插件 ({}) 不匹配",
+                "ERR_PLUGIN_CREDENTIAL_TOOL_ID_MISMATCH|{} / {}",
                 cred.tool_id, expected_tool_id
             ),
         });
@@ -429,15 +429,15 @@ impl DaemonPool {
         let mut child = host
             .spawn_command()
             .spawn()
-            .map_err(|e| format!("启动插件 {} daemon 失败: {e}", host.manifest.id))?;
+            .map_err(|e| format!("ERR_PLUGIN_DAEMON_START_FAILED|{} / {e}", host.manifest.id))?;
         let mut stdin = child
             .stdin
             .take()
-            .ok_or_else(|| format!("插件 {} daemon 缺少 stdin", host.manifest.id))?;
+            .ok_or_else(|| format!("ERR_PLUGIN_DAEMON_MISSING_STDIN|{}", host.manifest.id))?;
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| format!("插件 {} daemon 缺少 stdout", host.manifest.id))?;
+            .ok_or_else(|| format!("ERR_PLUGIN_DAEMON_MISSING_STDOUT|{}", host.manifest.id))?;
 
         let pending: Arc<std::sync::Mutex<HashMap<String, PendingDaemonCall>>> =
             Arc::new(std::sync::Mutex::new(HashMap::new()));
@@ -463,7 +463,7 @@ impl DaemonPool {
                 for (_, entry) in map.drain() {
                     let _ = entry.tx.try_send(json!({
                         "event": "error",
-                        "message": "插件 daemon 写入失败或已关闭"
+                        "message": "ERR_PLUGIN_DAEMON_WRITE_FAILED"
                     }));
                 }
             }
@@ -557,7 +557,7 @@ impl DaemonPool {
                 for (_, entry) in map.drain() {
                     let _ = entry.tx.try_send(json!({
                         "event": "error",
-                        "message": "插件 daemon 进程已退出"
+                        "message": "ERR_PLUGIN_DAEMON_PROCESS_EXITED"
                     }));
                 }
             }
@@ -583,7 +583,7 @@ impl DaemonPool {
         )
         .await
         .map_err(|_| "ERR_PLUGIN_DAEMON_ACQUIRE_TIMEOUT".to_string())?
-        .map_err(|_| "daemon 并发信号量已关闭".to_string())?;
+        .map_err(|_| "ERR_PLUGIN_DAEMON_SEMAPHORE_CLOSED".to_string())?;
         let mut slot = self.slot.lock().await;
         if let Some(process) = slot.as_ref() {
             let in_flight = process.in_flight.load(Ordering::SeqCst);
@@ -648,12 +648,12 @@ impl DaemonCall {
                 if self.overflowed.load(Ordering::SeqCst) {
                     Err("ERR_PLUGIN_DAEMON_BACKPRESSURE".to_string())
                 } else {
-                    Err("插件 daemon 未返回响应".to_string())
+                    Err("ERR_PLUGIN_DAEMON_NO_RESPONSE".to_string())
                 }
             }
             Err(_) => {
                 self.process.send_abort(&self.id);
-                Err("插件 daemon 响应超时".to_string())
+                Err("ERR_PLUGIN_DAEMON_RESPONSE_TIMEOUT".to_string())
             }
         }
     }
@@ -696,7 +696,7 @@ async fn open_daemon_call(
     let id = request
         .get("id")
         .and_then(Value::as_str)
-        .ok_or_else(|| "daemon 请求缺少 id".to_string())?
+        .ok_or_else(|| "ERR_PLUGIN_DAEMON_REQUEST_MISSING_ID".to_string())?
         .to_string();
     let (tx, rx) = mpsc::channel(MAX_DAEMON_PENDING_FRAMES);
     let overflowed = Arc::new(AtomicBool::new(false));
@@ -705,10 +705,10 @@ async fn open_daemon_call(
         let mut map = process
             .pending
             .lock()
-            .map_err(|_| "插件 daemon 锁异常".to_string())?;
+            .map_err(|_| "ERR_PLUGIN_DAEMON_LOCK_POISONED".to_string())?;
         // 在锁内二次确认进程仍存活，消除 acquire() 与插入 pending 之间的 TOCTOU 竞态。
         if !process.is_alive() {
-            return Err("插件 daemon 已退出".to_string());
+            return Err("ERR_PLUGIN_DAEMON_EXITED".to_string());
         }
         map.insert(
             id.clone(),
@@ -731,7 +731,7 @@ async fn open_daemon_call(
         finished: false,
     };
     if call.process.stdin_tx.send(request.to_string()).is_err() {
-        return Err("插件 daemon 写入请求失败".to_string());
+        return Err("ERR_PLUGIN_DAEMON_WRITE_REQUEST_FAILED".to_string());
     }
     Ok(call)
 }
@@ -775,7 +775,7 @@ impl SubprocessPluginHost {
         let entry = manifest
             .entry
             .clone()
-            .ok_or_else(|| format!("subprocess 插件 {} 缺少 entry", manifest.id))?;
+            .ok_or_else(|| format!("ERR_PLUGIN_SUBPROCESS_ENTRY_MISSING|{}", manifest.id))?;
         let adapter_manifest = adapter_manifest_from_plugin(&manifest);
         Ok(Self {
             manifest,
@@ -816,19 +816,19 @@ impl SubprocessPluginHost {
             if !is_valid_entry_command(&plugin_dir, &entry.command)
                 || !is_valid_entry_args(&plugin_dir, &entry.command, &entry.args)
             {
-                return Err(format!("外部插件 {plugin_id} 入口校验失败，已拒绝执行"));
+                return Err(format!(
+                    "ERR_EXTERNAL_ADAPTER_ENTRY_CHECK_FAILED|{plugin_id}"
+                ));
             }
             let actual_hash = adapter_content_hash(&plugin_dir)
-                .map_err(|e| format!("外部插件 {plugin_id} 完整性校验失败: {e}"))?;
+                .map_err(|e| format!("ERR_PLUGIN_INTEGRITY_CHECK_FAILED|{plugin_id} / {e}"))?;
             if !actual_hash.eq_ignore_ascii_case(&pinned_hash) {
-                return Err(format!(
-                    "外部插件 {plugin_id} 内容哈希不一致（已被修改），已拒绝执行"
-                ));
+                return Err(format!("ERR_PLUGIN_HASH_MISMATCH|{plugin_id}"));
             }
             Ok(())
         })
         .await
-        .map_err(|e| format!("插件完整性校验任务失败: {e}"))?;
+        .map_err(|e| format!("ERR_PLUGIN_INTEGRITY_TASK_FAILED|{e}"))?;
         self.store_integrity(&result);
         result
     }
@@ -842,17 +842,18 @@ impl SubprocessPluginHost {
                 || !is_valid_entry_args(&self.plugin_dir, &self.entry.command, &self.entry.args)
             {
                 return Err(format!(
-                    "外部插件 {} 入口校验失败，已拒绝执行",
+                    "ERR_EXTERNAL_ADAPTER_ENTRY_CHECK_FAILED|{}",
                     self.manifest.id
                 ));
             }
-            let actual_hash = adapter_content_hash(&self.plugin_dir)
-                .map_err(|e| format!("外部插件 {} 完整性校验失败: {e}", self.manifest.id))?;
-            if !actual_hash.eq_ignore_ascii_case(&self.pinned_hash) {
-                return Err(format!(
-                    "外部插件 {} 内容哈希不一致（已被修改），已拒绝执行",
+            let actual_hash = adapter_content_hash(&self.plugin_dir).map_err(|e| {
+                format!(
+                    "ERR_PLUGIN_INTEGRITY_CHECK_FAILED|{} / {e}",
                     self.manifest.id
-                ));
+                )
+            })?;
+            if !actual_hash.eq_ignore_ascii_case(&self.pinned_hash) {
+                return Err(format!("ERR_PLUGIN_HASH_MISMATCH|{}", self.manifest.id));
             }
             Ok(())
         })();
@@ -925,10 +926,12 @@ impl SubprocessPluginHost {
             "method": method,
             "params": params,
         });
-        let mut child = self
-            .spawn_command()
-            .spawn()
-            .map_err(|e| PluginRpcError::new(format!("启动插件 {} 失败: {e}", self.manifest.id)))?;
+        let mut child = self.spawn_command().spawn().map_err(|e| {
+            PluginRpcError::new(format!(
+                "ERR_PLUGIN_START_FAILED|{} / {e}",
+                self.manifest.id
+            ))
+        })?;
         let timeout = self.rpc_timeout();
         let mut stdin = child.stdin.take();
         let stdout = child.stdout.take();
@@ -944,7 +947,7 @@ impl SubprocessPluginHost {
                 });
             }
             let Some(out) = stdout else {
-                return Err(PluginRpcError::new("插件无标准输出"));
+                return Err(PluginRpcError::new("ERR_PLUGIN_NO_STDOUT"));
             };
             let mut reader = BufReader::new(out);
             while let Some(line) = read_bounded_line(&mut reader, MAX_SUBPROCESS_LINE_BYTES)
@@ -955,15 +958,16 @@ impl SubprocessPluginHost {
                 if trimmed.is_empty() {
                     continue;
                 }
-                let parsed: Value = serde_json::from_str(trimmed)
-                    .map_err(|e| PluginRpcError::new(format!("解析插件响应失败: {e}")))?;
+                let parsed: Value = serde_json::from_str(trimmed).map_err(|e| {
+                    PluginRpcError::new(format!("ERR_PLUGIN_RESPONSE_PARSE_FAILED|{e}"))
+                })?;
                 if parsed.get("id").and_then(Value::as_str) != Some(req_id.as_str()) {
                     continue;
                 }
                 return parse_rpc_frame(parsed);
             }
             Err(PluginRpcError::new(format!(
-                "插件 {} 未返回 {method} 响应",
+                "ERR_PLUGIN_NO_RESPONSE_FOR_METHOD|{} / {method}",
                 self.manifest.id
             )))
         })
@@ -975,7 +979,7 @@ impl SubprocessPluginHost {
         match result {
             Ok(inner) => inner,
             Err(_) => Err(PluginRpcError::new(format!(
-                "插件 {} {method} 超时",
+                "ERR_PLUGIN_RPC_TIMEOUT|{} / {method}",
                 self.manifest.id
             ))),
         }
@@ -1005,9 +1009,9 @@ impl SubprocessPluginHost {
             let message = frame
                 .get("message")
                 .and_then(Value::as_str)
-                .unwrap_or("未提供错误信息");
+                .unwrap_or("ERR_PLUGIN_NO_ERROR_MESSAGE");
             return Err(PluginRpcError::new(format!(
-                "插件 {method} 返回了非账号响应事件 {event}: {message}"
+                "ERR_PLUGIN_UNEXPECTED_EVENT|{method} / {event} / {message}"
             )));
         }
         parse_rpc_frame(frame)
@@ -1023,7 +1027,8 @@ impl SubprocessPluginHost {
                 .call_account_rpc("discover_models", json!({ "credential": cred }))
                 .await
                 .map_err(|e| e.message)?;
-            return serde_json::from_value(value).map_err(|e| format!("解析模型列表失败: {e}"));
+            return serde_json::from_value(value)
+                .map_err(|e| format!("ERR_PLUGIN_MODEL_LIST_PARSE_FAILED|{e}"));
         }
         self.verify_integrity_async().await?;
         let req_id = Uuid::new_v4().to_string();
@@ -1036,7 +1041,7 @@ impl SubprocessPluginHost {
         let mut child = self
             .spawn_command()
             .spawn()
-            .map_err(|e| format!("启动插件 {} 失败: {e}", self.manifest.id))?;
+            .map_err(|e| format!("ERR_PLUGIN_START_FAILED|{} / {e}", self.manifest.id))?;
 
         let timeout = Duration::from_millis(
             self.entry
@@ -1056,7 +1061,7 @@ impl SubprocessPluginHost {
                 });
             }
             let Some(out) = stdout else {
-                return Err("插件无标准输出".to_string());
+                return Err("ERR_PLUGIN_NO_STDOUT".to_string());
             };
             let mut reader = BufReader::new(out);
             while let Some(line) = read_bounded_line(&mut reader, MAX_SUBPROCESS_LINE_BYTES).await?
@@ -1065,8 +1070,8 @@ impl SubprocessPluginHost {
                 if trimmed.is_empty() {
                     continue;
                 }
-                let parsed: Value =
-                    serde_json::from_str(trimmed).map_err(|e| format!("解析插件响应失败: {e}"))?;
+                let parsed: Value = serde_json::from_str(trimmed)
+                    .map_err(|e| format!("ERR_PLUGIN_RESPONSE_PARSE_FAILED|{e}"))?;
                 if parsed.get("id").and_then(Value::as_str) != Some(req_id.as_str()) {
                     continue;
                 }
@@ -1074,7 +1079,7 @@ impl SubprocessPluginHost {
                     let msg = err
                         .get("message")
                         .and_then(Value::as_str)
-                        .unwrap_or("插件返回错误");
+                        .unwrap_or("ERR_PLUGIN_RETURNED_ERROR");
                     return Err(msg.to_string());
                 }
                 let models_val = parsed
@@ -1082,11 +1087,11 @@ impl SubprocessPluginHost {
                     .cloned()
                     .unwrap_or(Value::Array(vec![]));
                 let models: Vec<UpstreamModelOption> = serde_json::from_value(models_val)
-                    .map_err(|e| format!("解析模型列表失败: {e}"))?;
+                    .map_err(|e| format!("ERR_PLUGIN_MODEL_LIST_PARSE_FAILED|{e}"))?;
                 return Ok(models);
             }
             Err(format!(
-                "插件 {} 未返回 discover_models 响应",
+                "ERR_PLUGIN_DISCOVER_MODELS_NO_RESPONSE|{}",
                 self.manifest.id
             ))
         })
@@ -1105,7 +1110,10 @@ impl SubprocessPluginHost {
                 // 插件不退出时 wait 永久阻塞，kill 永远不会执行（请求挂死）。
                 let _ = child.start_kill();
                 let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-                Err(format!("插件 {} discover_models 超时", self.manifest.id))
+                Err(format!(
+                    "ERR_PLUGIN_DISCOVER_MODELS_TIMEOUT|{}",
+                    self.manifest.id
+                ))
             }
         }
     }
@@ -1199,7 +1207,7 @@ impl SubprocessPluginHost {
         let mut child = self
             .spawn_command()
             .spawn()
-            .map_err(|e| format!("启动插件 {} 失败: {e}", self.manifest.id))?;
+            .map_err(|e| format!("ERR_PLUGIN_START_FAILED|{} / {e}", self.manifest.id))?;
         let head_timeout = Duration::from_millis(
             self.entry
                 .timeout_ms
@@ -1208,7 +1216,7 @@ impl SubprocessPluginHost {
         let mut stdin = child.stdin.take();
         let Some(stdout) = child.stdout.take() else {
             let _ = child.start_kill();
-            return Err("插件无标准输出".to_string());
+            return Err("ERR_PLUGIN_NO_STDOUT".to_string());
         };
 
         let head = tokio::time::timeout(head_timeout, async {
@@ -1230,7 +1238,10 @@ impl SubprocessPluginHost {
             loop {
                 let Some(line) = read_bounded_line(&mut reader, MAX_SUBPROCESS_LINE_BYTES).await?
                 else {
-                    return Err(format!("外部插件 {} 未发送 head 即退出", self.manifest.id));
+                    return Err(format!(
+                        "ERR_PLUGIN_EXITED_BEFORE_HEAD|{}",
+                        self.manifest.id
+                    ));
                 };
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
@@ -1269,10 +1280,10 @@ impl SubprocessPluginHost {
                         if let Some(b64) = ev.get("dataBase64").and_then(Value::as_str) {
                             let bytes = BASE64
                                 .decode(b64)
-                                .map_err(|e| format!("解码插件 chunk 失败: {e}"))?;
+                                .map_err(|e| format!("ERR_PLUGIN_CHUNK_DECODE_FAILED|{e}"))?;
                             pending_bytes = pending_bytes.saturating_add(bytes.len());
                             if pending_bytes > MAX_SUBPROCESS_STREAM_BODY {
-                                return Err("外部插件流式输出超过 64MB 上限".to_string());
+                                return Err("ERR_PLUGIN_STREAM_OUTPUT_TOO_LARGE".to_string());
                             }
                             pending.push(bytes);
                         }
@@ -1281,7 +1292,7 @@ impl SubprocessPluginHost {
                         let msg = ev
                             .get("message")
                             .and_then(Value::as_str)
-                            .unwrap_or("外部插件推理失败");
+                            .unwrap_or("ERR_PLUGIN_INFERENCE_FAILED");
                         return Err(msg.to_string());
                     }
                     // 插件可能直接以 done 收尾（例如空回复），此时没有 head，按默认 200 处理
@@ -1302,7 +1313,7 @@ impl SubprocessPluginHost {
             Err(_) => {
                 let _ = child.start_kill();
                 let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-                return Err(format!("外部插件 {} 执行超时", self.manifest.id));
+                return Err(format!("ERR_PLUGIN_EXECUTION_TIMEOUT|{}", self.manifest.id));
             }
         };
 
@@ -1316,7 +1327,9 @@ impl SubprocessPluginHost {
                 sent_bytes = sent_bytes.saturating_add(bytes.len());
                 if sent_bytes > MAX_SUBPROCESS_STREAM_BODY {
                     let _ = tx
-                        .send(Err(std::io::Error::other("外部插件流式输出超过 64MB 上限")))
+                        .send(Err(std::io::Error::other(
+                            "ERR_PLUGIN_STREAM_OUTPUT_TOO_LARGE",
+                        )))
                         .await;
                     let _ = child.start_kill();
                     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
@@ -1351,7 +1364,7 @@ impl SubprocessPluginHost {
                             let _ = tx
                                 .send(Err(std::io::Error::new(
                                     std::io::ErrorKind::TimedOut,
-                                    "外部插件流式输出空闲超时",
+                                    "ERR_PLUGIN_STREAM_IDLE_TIMEOUT",
                                 )))
                                 .await;
                             break;
@@ -1385,7 +1398,7 @@ impl SubprocessPluginHost {
                                         let _ = tx
                                             .send(Err(std::io::Error::new(
                                                 std::io::ErrorKind::InvalidData,
-                                                format!("解码插件 chunk 失败: {e}"),
+                                                format!("ERR_PLUGIN_CHUNK_DECODE_FAILED|{e}"),
                                             )))
                                             .await;
                                         break;
@@ -1395,7 +1408,7 @@ impl SubprocessPluginHost {
                                 if sent_bytes > MAX_SUBPROCESS_STREAM_BODY {
                                     let _ = tx
                                         .send(Err(std::io::Error::other(
-                                            "外部插件流式输出超过 64MB 上限",
+                                            "ERR_PLUGIN_STREAM_OUTPUT_TOO_LARGE",
                                         )))
                                         .await;
                                     break;
@@ -1408,7 +1421,7 @@ impl SubprocessPluginHost {
                                 let msg = ev
                                     .get("message")
                                     .and_then(Value::as_str)
-                                    .unwrap_or("外部插件推理失败")
+                                    .unwrap_or("ERR_PLUGIN_INFERENCE_FAILED")
                                     .to_string();
                                 let _ = tx.send(Err(std::io::Error::other(msg))).await;
                                 break;
@@ -1451,7 +1464,7 @@ impl SubprocessPluginHost {
             .header(http::header::CONTENT_TYPE, ct_header)
             .header("cache-control", "no-cache")
             .body(reqwest::Body::wrap_stream(body_stream))
-            .map_err(|e| format!("构造插件流式响应失败: {e}"))?;
+            .map_err(|e| format!("ERR_PLUGIN_BUILD_STREAM_RESPONSE_FAILED|{e}"))?;
         Ok((status, headers, reqwest::Response::from(http_resp)))
     }
 
@@ -1469,7 +1482,7 @@ impl SubprocessPluginHost {
         let mut child = self
             .spawn_command()
             .spawn()
-            .map_err(|e| format!("启动插件 {} 失败: {e}", self.manifest.id))?;
+            .map_err(|e| format!("ERR_PLUGIN_START_FAILED|{} / {e}", self.manifest.id))?;
 
         let timeout = Duration::from_millis(
             self.entry
@@ -1489,7 +1502,7 @@ impl SubprocessPluginHost {
                 });
             }
             let Some(out) = stdout else {
-                return Err("插件无标准输出".to_string());
+                return Err("ERR_PLUGIN_NO_STDOUT".to_string());
             };
             let mut status: u16 = 200;
             let mut headers: HashMap<String, String> = HashMap::new();
@@ -1528,9 +1541,9 @@ impl SubprocessPluginHost {
                         if let Some(b64) = ev.get("dataBase64").and_then(Value::as_str) {
                             let bytes = BASE64
                                 .decode(b64)
-                                .map_err(|e| format!("解码插件 chunk 失败: {e}"))?;
+                                .map_err(|e| format!("ERR_PLUGIN_CHUNK_DECODE_FAILED|{e}"))?;
                             if acc_body.len() + bytes.len() > MAX_SUBPROCESS_STREAM_BODY {
-                                return Err("外部插件流式输出超过 64MB 上限".into());
+                                return Err("ERR_PLUGIN_STREAM_OUTPUT_TOO_LARGE".into());
                             }
                             acc_body.extend_from_slice(&bytes);
                         }
@@ -1544,7 +1557,7 @@ impl SubprocessPluginHost {
                         let msg = ev
                             .get("message")
                             .and_then(Value::as_str)
-                            .unwrap_or("外部插件推理失败");
+                            .unwrap_or("ERR_PLUGIN_INFERENCE_FAILED");
                         return Err(msg.to_string());
                     }
                     Some("done") => {
@@ -1558,7 +1571,10 @@ impl SubprocessPluginHost {
                     _ => {}
                 }
             }
-            Err(format!("外部插件 {} 未发送 done 结束帧", self.manifest.id))
+            Err(format!(
+                "ERR_PLUGIN_MISSING_DONE_FRAME|{}",
+                self.manifest.id
+            ))
         })
         .await;
 
@@ -1573,7 +1589,7 @@ impl SubprocessPluginHost {
                 // 超时：先 start_kill 再 wait，防止插件不退出导致请求挂死。
                 let _ = child.start_kill();
                 let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-                Err(format!("外部插件 {} 执行超时", self.manifest.id))
+                Err(format!("ERR_PLUGIN_EXECUTION_TIMEOUT|{}", self.manifest.id))
             }
         }
     }
@@ -1636,7 +1652,7 @@ impl SubprocessPluginHost {
                 let msg = err
                     .get("message")
                     .and_then(Value::as_str)
-                    .unwrap_or("插件 daemon 返回错误");
+                    .unwrap_or("ERR_PLUGIN_DAEMON_RETURNED_ERROR");
                 call.finish();
                 return Err(msg.to_string());
             }
@@ -1663,12 +1679,12 @@ impl SubprocessPluginHost {
                     if let Some(b64) = frame.get("dataBase64").and_then(Value::as_str) {
                         let bytes = BASE64.decode(b64).map_err(|e| {
                             call.finish();
-                            format!("解码插件 chunk 失败: {e}")
+                            format!("ERR_PLUGIN_CHUNK_DECODE_FAILED|{e}")
                         })?;
                         pre_head_bytes = pre_head_bytes.saturating_add(bytes.len());
                         if pre_head_bytes > MAX_SUBPROCESS_STREAM_BODY {
                             call.finish();
-                            return Err("插件流式响应超过大小上限".to_string());
+                            return Err("ERR_PLUGIN_STREAM_RESPONSE_TOO_LARGE".to_string());
                         }
                         pre_head_chunks.push_back(bytes);
                     }
@@ -1682,14 +1698,14 @@ impl SubprocessPluginHost {
                 }
                 Some("done") => {
                     call.finish();
-                    return Err("插件 daemon 在返回 head 前结束".to_string());
+                    return Err("ERR_PLUGIN_DAEMON_ENDED_BEFORE_HEAD".to_string());
                 }
                 Some("error") => {
                     call.finish();
                     let msg = frame
                         .get("message")
                         .and_then(Value::as_str)
-                        .unwrap_or("插件 daemon 返回错误")
+                        .unwrap_or("ERR_PLUGIN_DAEMON_RETURNED_ERROR")
                         .to_string();
                     return Err(msg);
                 }
@@ -1725,7 +1741,7 @@ impl SubprocessPluginHost {
                             let msg = err
                                 .get("message")
                                 .and_then(Value::as_str)
-                                .unwrap_or("插件 daemon 返回错误")
+                                .unwrap_or("ERR_PLUGIN_DAEMON_RETURNED_ERROR")
                                 .to_string();
                             return Some((Err(std::io::Error::other(msg)), None));
                         }
@@ -1749,7 +1765,7 @@ impl SubprocessPluginHost {
                                             call.finish();
                                             return Some((
                                                 Err(std::io::Error::other(
-                                                    "外部插件流式输出超过 64MB 上限",
+                                                    "ERR_PLUGIN_STREAM_OUTPUT_TOO_LARGE",
                                                 )),
                                                 None,
                                             ));
@@ -1764,7 +1780,7 @@ impl SubprocessPluginHost {
                                         return Some((
                                             Err(std::io::Error::new(
                                                 std::io::ErrorKind::InvalidData,
-                                                format!("解码插件 chunk 失败: {e}"),
+                                                format!("ERR_PLUGIN_CHUNK_DECODE_FAILED|{e}"),
                                             )),
                                             None,
                                         ));
@@ -1776,7 +1792,7 @@ impl SubprocessPluginHost {
                                 let msg = frame
                                     .get("message")
                                     .and_then(Value::as_str)
-                                    .unwrap_or("外部插件推理失败")
+                                    .unwrap_or("ERR_PLUGIN_INFERENCE_FAILED")
                                     .to_string();
                                 return Some((Err(std::io::Error::other(msg)), None));
                             }
@@ -1808,7 +1824,7 @@ impl SubprocessPluginHost {
             .header("content-type", content_type)
             .header("cache-control", "no-cache")
             .body(reqwest::Body::wrap_stream(body_stream))
-            .map_err(|e| format!("构造插件 daemon 流式响应失败: {e}"))?;
+            .map_err(|e| format!("ERR_PLUGIN_BUILD_DAEMON_STREAM_RESPONSE_FAILED|{e}"))?;
         Ok(reqwest::Response::from(http_resp))
     }
 
@@ -1845,7 +1861,7 @@ impl SubprocessPluginHost {
                 let msg = err
                     .get("message")
                     .and_then(Value::as_str)
-                    .unwrap_or("插件 daemon 返回错误");
+                    .unwrap_or("ERR_PLUGIN_DAEMON_RETURNED_ERROR");
                 return Err(msg.to_string());
             }
             match frame.get("event").and_then(Value::as_str) {
@@ -1872,10 +1888,10 @@ impl SubprocessPluginHost {
                     };
                     let bytes = BASE64
                         .decode(b64)
-                        .map_err(|e| format!("解码插件 chunk 失败: {e}"))?;
+                        .map_err(|e| format!("ERR_PLUGIN_CHUNK_DECODE_FAILED|{e}"))?;
                     if body_bytes.len().saturating_add(bytes.len()) > MAX_SUBPROCESS_STREAM_BODY {
                         call.finish();
-                        return Err("外部插件输出超过 64MB 上限".to_string());
+                        return Err("ERR_PLUGIN_OUTPUT_TOO_LARGE".to_string());
                     }
                     body_bytes.extend_from_slice(&bytes);
                 }
@@ -1884,7 +1900,7 @@ impl SubprocessPluginHost {
                     let msg = frame
                         .get("message")
                         .and_then(Value::as_str)
-                        .unwrap_or("外部插件推理失败");
+                        .unwrap_or("ERR_PLUGIN_INFERENCE_FAILED");
                     return Err(msg.to_string());
                 }
                 Some("done") => {
@@ -1900,7 +1916,7 @@ impl SubprocessPluginHost {
                         if body_bytes.len().saturating_add(text.len()) > MAX_SUBPROCESS_STREAM_BODY
                         {
                             call.finish();
-                            return Err("外部插件输出超过 64MB 上限".to_string());
+                            return Err("ERR_PLUGIN_OUTPUT_TOO_LARGE".to_string());
                         }
                         body_bytes.extend_from_slice(text.as_bytes());
                     }
@@ -1913,7 +1929,7 @@ impl SubprocessPluginHost {
                             > MAX_SUBPROCESS_STREAM_BODY
                         {
                             call.finish();
-                            return Err("外部插件输出超过 64MB 上限".to_string());
+                            return Err("ERR_PLUGIN_OUTPUT_TOO_LARGE".to_string());
                         }
                         body_bytes.extend_from_slice(serialized.as_bytes());
                         break;
@@ -2114,7 +2130,7 @@ impl ToolAdapter for SubprocessPluginHost {
             .map_err(PluginRpcError::into_adapter_error)?;
         serde_json::from_value(value).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("解析插件返回的额度失败: {e}"),
+            message: format!("ERR_PLUGIN_QUOTA_PARSE_FAILED|{e}"),
         })
     }
 
@@ -2140,7 +2156,7 @@ impl ToolAdapter for SubprocessPluginHost {
             .map_err(PluginRpcError::into_adapter_error)?;
         serde_json::from_value(value).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("解析插件返回的签到结果失败: {e}"),
+            message: format!("ERR_PLUGIN_CLAIM_PARSE_FAILED|{e}"),
         })
     }
 
@@ -2406,7 +2422,7 @@ rl.on('line', (line) => {
         std::fs::write(dir.join("plugin.mjs"), "console.log('pwned');").unwrap();
         let reloaded = SubprocessPluginHost::new(manifest, dir.clone(), hash).unwrap();
         let tampered_err = reloaded.discover_models(&cred).await.unwrap_err();
-        assert!(tampered_err.contains("哈希不一致"));
+        assert!(tampered_err.contains("ERR_PLUGIN_HASH_MISMATCH"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

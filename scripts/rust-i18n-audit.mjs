@@ -157,12 +157,17 @@ function scan(source) {
   return { masked: masked.join(""), literals };
 }
 
-/** 计算 #[cfg(test)] 覆盖的区间（从属性起到该项结束）。 */
+/** 计算 #[cfg(test)] / #[cfg(all(test, ...))] 覆盖的区间（从属性起到该项结束）。 */
 function testRegions(masked) {
   const regions = [];
-  const re = /#\[cfg\(test\)\]/g;
+  const re = /#\[cfg\(([^\]]*?)\)\]/g;
   let m = re.exec(masked);
   while (m) {
+    const predicate = m[1];
+    if (!/\btest\b/.test(predicate) || /not\s*\(\s*test\s*\)/.test(predicate)) {
+      m = re.exec(masked);
+      continue;
+    }
     let i = m.index + m[0].length;
     let end = masked.length;
     while (i < masked.length) {

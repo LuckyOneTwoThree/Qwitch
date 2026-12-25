@@ -203,7 +203,7 @@ pub(super) fn sse_error_frame_message(v: &Value) -> Option<String> {
             v.pointer("/response/error/code"),
         ])
     });
-    let message = message.unwrap_or_else(|| "上游返回错误帧".to_string());
+    let message = message.unwrap_or_else(|| "ERR_GATEWAY_UPSTREAM_ERROR_FRAME".to_string());
     // 错误描述同样可能回显请求凭据，进 trace 前先脱敏
     Some(redact_secrets(&message))
 }

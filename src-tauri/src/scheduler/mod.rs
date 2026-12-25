@@ -222,20 +222,20 @@ fn remember_device_claim_limit(db: &QwitchDatabase, marker_key: &str) {
 /// 缺本机快照的拦截不在此处：它只对「需要冷切」的账号有意义，而是否需要冷切
 /// 由调用方结合 already_active 判断（在登账号无需快照即可领取）。
 struct ClaimSkipReason {
-    text: String,
+    code: &'static str,
     key: &'static str,
 }
 
 fn claim_switch_skip_reason(summary: &crate::domain::AccountSummary) -> Option<ClaimSkipReason> {
     if summary.status != AccountStatus::Active {
         return Some(ClaimSkipReason {
-            text: "状态非激活，已跳过签到".to_string(),
+            code: "ERR_SCHEDULER_SKIP_INACTIVE",
             key: "log.msg.claim.skippedInactive",
         });
     }
     if !summary.has_api_token {
         return Some(ClaimSkipReason {
-            text: "尚未完成在线授权，已自动跳过签到".to_string(),
+            code: "ERR_SCHEDULER_SKIP_NOT_AUTHORIZED",
             key: "log.msg.claim.skippedNotAuthorized",
         });
     }
@@ -606,7 +606,7 @@ impl AntiRiskScheduler {
                                         "failed",
                                         Some(&UnifiedErrorCode::InternalError),
                                         &format!(
-                                            "{} 刷新后的凭据落盘失败（后续操作仍将继续）：{e}",
+                                            "ERR_SCHEDULER_REFRESH_PERSIST_FAILED|{} / {e}",
                                             summary.label
                                         ),
                                         Some("log.msg.refreshRebindFailed"),
@@ -680,7 +680,7 @@ impl AntiRiskScheduler {
             current_label: None,
             phase: "checking".into(),
             jitter_seconds: None,
-            summary_text: Some("正在初始化批量队列…".into()),
+            summary_text: Some("ERR_SCHEDULER_INITIALIZING_QUEUE".into()),
             summary: BatchSummary::stage("initializing"),
             outcome: None,
         });
@@ -708,8 +708,10 @@ impl AntiRiskScheduler {
                         Err(_) => ("unknown".to_string(), None),
                     };
                     let msg = match acc_label {
-                        Some(lbl) => format!("{lbl} 读取账号凭据失败: {e}"),
-                        None => format!("读取账号凭据失败: {e}"),
+                        Some(lbl) => {
+                            format!("ERR_SCHEDULER_CREDENTIAL_READ_FAILED_LABEL|{lbl} / {e}")
+                        }
+                        None => format!("ERR_SCHEDULER_CREDENTIAL_READ_FAILED|{e}"),
                     };
                     let _ = adb
                         .append_action_log_keyed(
@@ -749,7 +751,7 @@ impl AntiRiskScheduler {
                         "claim",
                         "skipped",
                         None,
-                        &format!("{} 尚未完成在线授权，已自动跳过签到", summary.label),
+                        &format!("ERR_SCHEDULER_SKIP_NOT_AUTHORIZED|{}", summary.label),
                         Some("log.msg.claim.skippedNotAuthorized"),
                         Some(&crate::storage::log_params(&[("label", &summary.label)])),
                     )
@@ -777,7 +779,7 @@ impl AntiRiskScheduler {
                         "claim",
                         "skipped",
                         None,
-                        &format!("{} 所属工具已触发风控熔断，本批次自动跳过", summary.label),
+                        &format!("ERR_SCHEDULER_SKIP_RISK_BREAKER|{}", summary.label),
                         Some("log.msg.claim.skippedRiskBreaker"),
                         Some(&crate::storage::log_params(&[("label", &summary.label)])),
                     )
@@ -833,7 +835,7 @@ impl AntiRiskScheduler {
                                     "failed",
                                     Some(&UnifiedErrorCode::InternalError),
                                     &format!(
-                                        "{} 刷新后的凭据落盘失败（后续操作仍将继续）：{e}",
+                                        "ERR_SCHEDULER_REFRESH_PERSIST_FAILED|{} / {e}",
                                         summary.label
                                     ),
                                     Some("log.msg.refreshRebindFailed"),
@@ -918,7 +920,7 @@ impl AntiRiskScheduler {
                         current_label: Some(summary.label.clone()),
                         phase: "jitter_wait".into(),
                         jitter_seconds: Some((extra_ms as f64) / 1000.0),
-                        summary_text: Some("切换设备身份，冷却中…".into()),
+                        summary_text: Some("ERR_SCHEDULER_SWITCHING_DEVICE_COOLDOWN".into()),
                         summary: BatchSummary::stage("switch_cooldown"),
                         outcome: None,
                     });
@@ -995,7 +997,7 @@ impl AntiRiskScheduler {
                                 "claim",
                                 "skipped",
                                 None,
-                                &format!("{} 今日已领取，幂等校验自动跳过", summary.label),
+                                &format!("ERR_SCHEDULER_SKIP_ALREADY_CLAIMED|{}", summary.label),
                                 Some("log.msg.claim.skippedAlreadyClaimed"),
                                 Some(&crate::storage::log_params(&[("label", &summary.label)])),
                             )
@@ -1010,7 +1012,7 @@ impl AntiRiskScheduler {
                                 "claim",
                                 "skipped",
                                 None,
-                                &format!("{} 当前无可用签到活动，已自动跳过", summary.label),
+                                &format!("ERR_SCHEDULER_SKIP_NO_ACTIVITY|{}", summary.label),
                                 Some("log.msg.claim.skippedNoCampaign"),
                                 Some(&crate::storage::log_params(&[("label", &summary.label)])),
                             )
@@ -1025,7 +1027,7 @@ impl AntiRiskScheduler {
                                 "claim",
                                 "skipped",
                                 None,
-                                &format!("{} 签到状态未知，为防重复请求已跳过", summary.label),
+                                &format!("ERR_SCHEDULER_SKIP_UNKNOWN_STATUS|{}", summary.label),
                                 Some("log.msg.claim.skippedUnknownStatus"),
                                 Some(&crate::storage::log_params(&[("label", &summary.label)])),
                             )
@@ -1227,16 +1229,24 @@ impl AntiRiskScheduler {
         let breaker_note = if risk_broken_tools.is_empty() {
             String::new()
         } else {
-            format!("，{} 个工具因风控熔断中止", risk_broken_tools.len())
+            format!("ERR_SCHEDULER_NOTE_BREAKER|{}", risk_broken_tools.len())
         };
         let device_limit_note = if device_limit_skipped_count == 0 {
             String::new()
         } else {
-            format!("，设备日额度限制跳过 {device_limit_skipped_count} 个账号")
+            format!("ERR_SCHEDULER_NOTE_DEVICE_LIMIT|{device_limit_skipped_count}")
         };
-        let summary_text = format!(
-            "串行领取完成：成功 {claimed_count} 个，跳过 {skipped_count} 个，异常 {failed_count} 个{breaker_note}{device_limit_note}"
-        );
+        let notes = [breaker_note, device_limit_note]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let detail = if notes.is_empty() {
+            format!("{claimed_count} / {skipped_count} / {failed_count}")
+        } else {
+            format!("{claimed_count} / {skipped_count} / {failed_count} {notes}")
+        };
+        let summary_text = format!("ERR_SCHEDULER_CLAIM_DONE|{detail}");
         sink.emit_batch_progress(BatchProgressEvent {
             action: "claim".into(),
             running: false,
@@ -1321,7 +1331,7 @@ impl AntiRiskScheduler {
             current_label: None,
             phase: "checking".into(),
             jitter_seconds: None,
-            summary_text: Some("正在准备串行冷切领取…".into()),
+            summary_text: Some("ERR_SCHEDULER_PREPARING_COLD_SWITCH".into()),
             summary: BatchSummary::stage("cold_switch_prep"),
             outcome: None,
         });
@@ -1346,7 +1356,7 @@ impl AntiRiskScheduler {
                             "claim",
                             "failed",
                             Some(&UnifiedErrorCode::InternalError),
-                            &format!("读取账号凭据失败: {e}"),
+                            &format!("ERR_SCHEDULER_CREDENTIAL_READ_FAILED|{e}"),
                             Some("log.msg.credentialReadFailed"),
                             Some(&crate::storage::log_params(&[("detail", &e.to_string())])),
                         )
@@ -1371,7 +1381,7 @@ impl AntiRiskScheduler {
                         "claim",
                         "skipped",
                         None,
-                        "同工具本批次已触发熔断，已自动跳过冷切领取",
+                        "ERR_SCHEDULER_SKIP_RISK_BREAKER_COLD_SWITCH",
                         Some("log.msg.claim.skippedRiskBreaker"),
                         Some(&crate::storage::log_params(&[("label", &summary.label)])),
                     )
@@ -1387,11 +1397,10 @@ impl AntiRiskScheduler {
                 .as_deref()
                 == Some(summary.id.as_str());
 
-            let skip = claim_switch_skip_reason(&summary).or_else(|| {
+            let skip = claim_switch_skip_reason(&summary).or({
                 if !already_active && !summary.has_local_snapshot {
                     Some(ClaimSkipReason {
-                        text: "缺少本机快照，无法冷切领取，请先在账号卡片「补快照」或重新导入本机"
-                            .to_string(),
+                        code: "ERR_SCHEDULER_SKIP_NO_SNAPSHOT",
                         key: "log.msg.claim.skippedNoSnapshot",
                     })
                 } else {
@@ -1403,7 +1412,7 @@ impl AntiRiskScheduler {
                 (Some(r), _) => (Some(r), adapter),
                 (None, None) => (
                     Some(ClaimSkipReason {
-                        text: "适配器尚未注册".to_string(),
+                        code: "ERR_SCHEDULER_SKIP_NO_ADAPTER",
                         key: "log.msg.claim.skippedNoAdapter",
                     }),
                     None,
@@ -1420,7 +1429,7 @@ impl AntiRiskScheduler {
                             "claim",
                             "skipped",
                             None,
-                            &format!("{} {}", summary.label, r.text),
+                            &format!("{}|{}", r.code, summary.label),
                             Some(r.key),
                             Some(&crate::storage::log_params(&[("label", &summary.label)])),
                         )
@@ -1438,7 +1447,7 @@ impl AntiRiskScheduler {
                         "claim",
                         "skipped",
                         None,
-                        &format!("{} {}", summary.label, r.text),
+                        &format!("{}|{}", r.code, summary.label),
                         Some(r.key),
                         Some(&crate::storage::log_params(&[("label", &summary.label)])),
                     )
@@ -1473,10 +1482,7 @@ impl AntiRiskScheduler {
                         "claim",
                         "skipped",
                         None,
-                        &format!(
-                            "{} 所属设备今天已完成签到（该活动按设备每日限领），已跳过",
-                            summary.label
-                        ),
+                        &format!("ERR_SCHEDULER_SKIP_DEVICE_LIMIT|{}", summary.label),
                         Some("log.msg.claim.skippedDeviceDaily"),
                         Some(&crate::storage::log_params(&[("label", &summary.label)])),
                     )
@@ -1496,7 +1502,10 @@ impl AntiRiskScheduler {
                     current_label: Some(summary.label.clone()),
                     phase: "switching".into(),
                     jitter_seconds: None,
-                    summary_text: Some(format!("正在切换桌面端到 {}…", summary.label)),
+                    summary_text: Some(format!(
+                        "ERR_SCHEDULER_SWITCHING_DESKTOP|{}",
+                        summary.label
+                    )),
                     summary: Some(BatchSummary {
                         kind: "switching".to_string(),
                         label: Some(summary.label.clone()),
@@ -1519,7 +1528,7 @@ impl AntiRiskScheduler {
                             "claim",
                             "failed",
                             Some(&UnifiedErrorCode::InternalError),
-                            &format!("{} 冷切号失败，已跳过领取：{e}", summary.label),
+                            &format!("ERR_SCHEDULER_COLD_SWITCH_FAILED|{} / {e}", summary.label),
                             Some("log.msg.claim.coldSwitchFailed"),
                             Some(&crate::storage::log_params(&[
                                 ("label", &summary.label),
@@ -1721,7 +1730,7 @@ impl AntiRiskScheduler {
                         current_label: None,
                         phase: "restoring".into(),
                         jitter_seconds: None,
-                        summary_text: Some("正在切回原桌面端账号…".into()),
+                        summary_text: Some("ERR_SCHEDULER_RESTORING_DESKTOP".into()),
                         summary: BatchSummary::stage("restoring"),
                         outcome: None,
                     });
@@ -1734,16 +1743,24 @@ impl AntiRiskScheduler {
         let switch_note = if switch_failed.is_empty() {
             String::new()
         } else {
-            format!("（{} 个账号冷切失败）", switch_failed.len())
+            format!("ERR_SCHEDULER_NOTE_SWITCH_FAILED|{}", switch_failed.len())
         };
         let device_note = if device_limit_skipped_count > 0 {
-            format!("，设备日额度限制跳过 {device_limit_skipped_count} 个账号")
+            format!("ERR_SCHEDULER_NOTE_DEVICE_LIMIT|{device_limit_skipped_count}")
         } else {
             String::new()
         };
-        let summary_text = format!(
-            "冷切领取完成：成功 {claimed_count} 个，跳过 {skipped_count} 个，异常 {failed_count} 个{switch_note}{device_note}"
-        );
+        let notes = [switch_note, device_note]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let detail = if notes.is_empty() {
+            format!("{claimed_count} / {skipped_count} / {failed_count}")
+        } else {
+            format!("{claimed_count} / {skipped_count} / {failed_count} {notes}")
+        };
+        let summary_text = format!("ERR_SCHEDULER_COLD_SWITCH_CLAIM_DONE|{detail}");
         sink.emit_batch_progress(BatchProgressEvent {
             action: "claim".into(),
             running: false,
@@ -1813,7 +1830,7 @@ impl AntiRiskScheduler {
             current_label: None,
             phase: "checking".into(),
             jitter_seconds: None,
-            summary_text: Some("正在初始化批量队列…".into()),
+            summary_text: Some("ERR_SCHEDULER_INITIALIZING_QUEUE".into()),
             summary: BatchSummary::stage("initializing"),
             outcome: None,
         });
@@ -1834,8 +1851,10 @@ impl AntiRiskScheduler {
                         Err(_) => ("unknown".to_string(), None),
                     };
                     let msg = match acc_label {
-                        Some(lbl) => format!("{lbl} 读取账号凭据失败: {e}"),
-                        None => format!("读取账号凭据失败: {e}"),
+                        Some(lbl) => {
+                            format!("ERR_SCHEDULER_CREDENTIAL_READ_FAILED_LABEL|{lbl} / {e}")
+                        }
+                        None => format!("ERR_SCHEDULER_CREDENTIAL_READ_FAILED|{e}"),
                     };
                     let _ = adb
                         .append_action_log_keyed(
@@ -1884,7 +1903,7 @@ impl AntiRiskScheduler {
                         "query",
                         "skipped",
                         None,
-                        &format!("{} 所属工具已触发风控熔断，本批次自动跳过", summary.label),
+                        &format!("ERR_SCHEDULER_SKIP_RISK_BREAKER|{}", summary.label),
                         Some("log.msg.claim.skippedRiskBreaker"),
                         Some(&crate::storage::log_params(&[("label", &summary.label)])),
                     )
@@ -1940,7 +1959,7 @@ impl AntiRiskScheduler {
                                     "failed",
                                     Some(&UnifiedErrorCode::InternalError),
                                     &format!(
-                                        "{} 刷新后的凭据落盘失败（后续操作仍将继续）：{e}",
+                                        "ERR_SCHEDULER_REFRESH_PERSIST_FAILED|{} / {e}",
                                         summary.label
                                     ),
                                     Some("log.msg.refreshRebindFailed"),
@@ -2018,7 +2037,7 @@ impl AntiRiskScheduler {
                             "success",
                             None,
                             &format!(
-                                "已刷新 {} ({}) 的最新额度",
+                                "ERR_SCHEDULER_QUOTA_REFRESHED|{} / {}",
                                 summary.label, summary.uid_masked
                             ),
                             Some("log.msg.query.refreshed"),
@@ -2082,11 +2101,14 @@ impl AntiRiskScheduler {
         let breaker_note = if risk_broken_tools.is_empty() {
             String::new()
         } else {
-            format!("，{} 个工具因风控熔断中止", risk_broken_tools.len())
+            format!("ERR_SCHEDULER_NOTE_BREAKER|{}", risk_broken_tools.len())
         };
-        let summary_text = format!(
-            "额度刷新完成：成功 {refreshed_count} 个，跳过 {skipped_count} 个，异常 {failed_count} 个{breaker_note}"
-        );
+        let detail = if breaker_note.is_empty() {
+            format!("{refreshed_count} / {skipped_count} / {failed_count}")
+        } else {
+            format!("{refreshed_count} / {skipped_count} / {failed_count} {breaker_note}")
+        };
+        let summary_text = format!("ERR_SCHEDULER_REFRESH_DONE|{detail}");
         sink.emit_batch_progress(BatchProgressEvent {
             action: "refresh".into(),
             running: false,
@@ -2203,7 +2225,7 @@ fn handle_adapter_failure(
         action_type,
         "failed",
         Some(&code),
-        &format!("{label} 操作中止：{message}"),
+        &format!("ERR_SCHEDULER_OPERATION_ABORTED|{label} / {message}"),
         Some("log.msg.operationFailed"),
         // 失败行的原文是后端中文，只作为中文界面与工具的展示来源；
         // 其他语种按 errorCode 出摘要（见 src/domain/logText.ts）。
@@ -2600,7 +2622,7 @@ mod tests {
             .summary_text
             .as_deref()
             .unwrap()
-            .contains("成功 1 个，跳过 5 个，异常 0 个"));
+            .contains("ERR_SCHEDULER_CLAIM_DONE|1 / 5 / 0"));
         assert!(sink.logs_updates.load(Ordering::SeqCst) >= 1);
 
         let _ = std::fs::remove_file(&db_path);
@@ -2794,7 +2816,7 @@ mod tests {
             e.phase == "jitter_wait"
                 && e.summary_text
                     .as_deref()
-                    .is_some_and(|s| s.contains("切换设备身份，冷却中"))
+                    .is_some_and(|s| s == "ERR_SCHEDULER_SWITCHING_DEVICE_COOLDOWN")
         }));
 
         let _ = std::fs::remove_file(&db_path);
@@ -3282,8 +3304,15 @@ mod tests {
         let done = events.last().expect("done event");
         assert!(!done.running);
         assert!(
-            done.summary_text.as_deref().unwrap().contains("成功 1 个")
-                && done.summary_text.as_deref().unwrap().contains("异常 1 个"),
+            done.summary_text
+                .as_deref()
+                .unwrap()
+                .contains("ERR_SCHEDULER_COLD_SWITCH_CLAIM_DONE|1 / 0 / 1")
+                && done
+                    .summary_text
+                    .as_deref()
+                    .unwrap()
+                    .contains("ERR_SCHEDULER_NOTE_SWITCH_FAILED|1"),
             "summary: {:?}",
             done.summary_text
         );
@@ -3330,10 +3359,12 @@ mod tests {
         let mut unauth = base();
         unauth.has_api_token = false;
         unauth.has_local_snapshot = false;
-        assert!(claim_switch_skip_reason(&unauth)
-            .expect("未授权应跳过")
-            .text
-            .contains("在线授权"));
+        assert_eq!(
+            claim_switch_skip_reason(&unauth)
+                .expect("未授权应跳过")
+                .code,
+            "ERR_SCHEDULER_SKIP_NOT_AUTHORIZED"
+        );
     }
 
     #[test]

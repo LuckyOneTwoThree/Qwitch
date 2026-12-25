@@ -881,7 +881,7 @@ pub fn run() {
                                                         "keepalive",
                                                         "success",
                                                         None,
-                                                        &format!("后台已自动续期 {} 的登录态", lbl_l),
+                                                        &format!("ERR_BACKGROUND_RENEWED|{lbl_l}"),
                                                         Some("log.msg.keepalive.renewed"),
                                                         Some(&crate::storage::log_params(&[(
                                                             "label", &lbl_l,
@@ -929,8 +929,7 @@ pub fn run() {
                                                             &domain::UnifiedErrorCode::InternalError,
                                                         ),
                                                         &format!(
-                                                            "{} 后台续期后的凭据落库失败（重启后会回退旧令牌）：{e}",
-                                                            lbl_l
+                                                            "ERR_BACKGROUND_RENEW_PERSIST_FAILED|{lbl_l} / {e}"
                                                         ),
                                                         Some("log.msg.keepalive.rebindFailed"),
                                                         Some(&crate::storage::log_params(&[
@@ -971,8 +970,7 @@ pub fn run() {
                                                     "failed",
                                                     Some(&domain::UnifiedErrorCode::AuthExpired),
                                                     &format!(
-                                                        "{} 后台保活检测到凭据已失效：{message}",
-                                                        lbl_l
+                                                        "ERR_BACKGROUND_KEEPALIVE_CREDENTIAL_EXPIRED|{lbl_l} / {message}"
                                                     ),
                                                     Some("log.msg.operationFailed"),
                                                     Some(&crate::storage::log_params(&[(
@@ -1008,7 +1006,7 @@ pub fn run() {
                                                 "failed",
                                                 Some(&code),
                                                 &format!(
-                                                    "{} 后台保活续期失败（{message}），已安排稍后重试",
+                                                    "ERR_BACKGROUND_KEEPALIVE_RENEW_FAILED|{} / {message}",
                                                     summary.label
                                                 ),
                                                 Some("log.msg.operationFailed"),

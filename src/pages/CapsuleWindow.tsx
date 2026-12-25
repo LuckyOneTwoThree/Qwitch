@@ -1708,7 +1708,9 @@ export function CapsuleWindow({
                       ? t("cockpit.banner.alertUpstreamError", { account: alert.accountLabel })
                       : t("cockpit.banner.alertLowQuota", {
                           account: alert.accountLabel,
-                          bucket: alert.bucketLabel ? ` [${alert.bucketLabel}]` : "",
+                          bucket: alert.bucketLabel
+                            ? ` [${localizeBackendError(alert.bucketLabel)}]`
+                            : "",
                           quota: alert.quotaText,
                         });
                 return (
@@ -1985,7 +1987,7 @@ export function CapsuleWindow({
                           </div>
                           {heroBottleneck.bucketLabel && (
                             <div className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
-                              {heroBottleneck.bucketLabel}
+                              {localizeBackendError(heroBottleneck.bucketLabel)}
                             </div>
                           )}
                         </div>

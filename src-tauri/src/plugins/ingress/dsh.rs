@@ -301,7 +301,7 @@ impl BuiltinAgentLogic for DshPlugin {
     }
 
     fn subtitle(&self) -> &'static str {
-        "dsh 桌面端与 Web 代理 · 写入 llm-pi-ai 自定义路由"
+        "dsh Desktop & Web proxy · writes llm-pi-ai custom routing"
     }
 
     fn protocol(&self) -> WireProtocolKind {
@@ -340,7 +340,7 @@ impl BuiltinAgentLogic for DshPlugin {
         is_drifted: bool,
     ) -> (String, String) {
         let before_creds = if is_drifted {
-            "# ~/.dsh/.credentials.yaml  [⚠️ 检测缺失 QWITCH_GATEWAY_KEY]\nrefs:\n  DEEPSEEK_API_KEY: \"sk-orig-***\""
+            include_str!("snippets/dsh_before_creds_drifted.txt")
         } else {
             "# ~/.dsh/.credentials.yaml\nrefs:\n  DEEPSEEK_API_KEY: \"sk-orig-***\""
         };

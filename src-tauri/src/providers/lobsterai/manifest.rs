@@ -8,7 +8,7 @@ pub fn manifest() -> PluginManifest {
     egress_manifest(
         "lobsterai",
         "LobsterAI",
-        "网易有道桌面 AI Agent",
+        "NetEase Youdao desktop AI Agent",
         "/icons/lobsterai.png",
         "#f43f5e",
         EgressProfile {

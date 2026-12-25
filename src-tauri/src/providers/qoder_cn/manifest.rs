@@ -8,7 +8,7 @@ pub fn manifest() -> PluginManifest {
     egress_manifest(
         "qoder_cn",
         "Qoder CN",
-        "智能 Agent 编程工作台",
+        "Intelligent Agent coding workbench",
         "/icons/qoder-cn.svg",
         "#f59e0b",
         EgressProfile {

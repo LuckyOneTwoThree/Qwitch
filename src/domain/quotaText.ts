@@ -1,4 +1,5 @@
 import type { MessageKey } from "../i18n";
+import { localizeBackendError } from "../i18n/backendErrors";
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
@@ -11,6 +12,8 @@ export function localizedQuotaText(
     return t(item.quotaTextKey as MessageKey, item.quotaTextParams ?? {});
   }
   const text = item.quotaText.trim();
+  const localized = localizeBackendError(text);
+  if (localized !== text) return localized;
   if (text === "API 密钥") return t("pool.quota.apiKey");
   if (text === "尚未刷新额度") return t("pool.quota.notRefreshed");
 

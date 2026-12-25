@@ -399,7 +399,7 @@ impl IngressPlugin for MiniMaxCodePlugin {
         let token = agent_token_for_id(AGENT_ID);
         let exposed = Self::exposed_models(mounted_pool_ids, default_model_key, all_pools);
         let default_model = Self::default_wire_model(&exposed);
-        let before = "# ~/.minimax/config.yaml\n# 未写入 Qwitch custom_provider".to_string();
+        let before = include_str!("snippets/minimax_before.txt").to_string();
         let after = Self::patch_minimax_config_yaml(
             "",
             &exposed,

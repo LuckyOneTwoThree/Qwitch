@@ -32,6 +32,7 @@ import {
   type LedgerSortKey,
 } from "../components/ledger/ledgerModel";
 import { useI18n, type LocalePreference } from "../i18n";
+import { localizeBackendError } from "../i18n/backendErrors";
 import { accountDisplayLabel } from "../domain/accountLabel";
 import { formatLogMessage } from "../domain/logText";
 import { BatchClaimBanner } from "../components/BatchClaimBanner";
@@ -720,7 +721,7 @@ export function Dashboard({
         acc.accountName ?? "",
         acc.uidMasked,
         acc.emailMasked ?? "",
-        acc.latestQuota?.planName ?? "",
+        localizeBackendError(acc.latestQuota?.planName ?? ""),
         getToolBrandMeta(acc.toolId, adapters).name,
       ]
         .join(" ")

@@ -287,12 +287,15 @@ fn detect_bridge_runtime_uncached() -> (String, String) {
         if let Ok(out) = crate::platform::run_command_with_timeout(cmd, PROBE_TIMEOUT) {
             if out.status.success() {
                 let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                return ("node_ready".into(), format!("Node {ver} (回退)"));
+                return (
+                    "node_ready".into(),
+                    format!("ERR_INGRESS_RUNTIME_NODE_FALLBACK|{ver}"),
+                );
             }
         }
     }
 
-    ("missing".into(), "未检测到 Bun/Node".into())
+    ("missing".into(), "ERR_INGRESS_RUNTIME_MISSING".into())
 }
 
 pub fn detect_global_proxy_active() -> bool {
@@ -423,7 +426,7 @@ pub(crate) trait BuiltinAgentLogic: Send + Sync {
     fn requires_restart_on_gateway_change(&self) -> bool;
     fn restart_on_apply(&self) -> bool;
     fn restart_hint(&self) -> &'static str {
-        "配置已更新，重启后生效"
+        "ERR_INGRESS_RESTART_HINT"
     }
     fn proxy_warning(&self, _global_proxy: bool) -> Option<String> {
         None
@@ -517,7 +520,7 @@ pub(crate) fn exposed_model_vendor(m: &AgentExposedModel) -> Option<&str> {
 pub(crate) fn exposed_model_vendor_label(vendor: Option<&str>) -> String {
     match vendor {
         Some(tid) => crate::domain::tool_display_name(tid),
-        None => "Qwitch 号池网关".to_string(),
+        None => "Qwitch Pool Gateway".to_string(),
     }
 }
 
@@ -927,7 +930,12 @@ fn stash_original_files(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => db
                 .save_agent_stash(master_key, agent_id.as_str(), &path_str, false, None)
                 .map_err(|e| e.to_string())?,
-            Err(e) => return Err(format!("读取原始配置 {} 失败: {e}", p.display())),
+            Err(e) => {
+                return Err(format!(
+                    "ERR_INGRESS_ORIGINAL_CONFIG_READ_FAILED|{} / {e}",
+                    p.display()
+                ))
+            }
         }
     }
     Ok(())
@@ -1143,21 +1151,22 @@ pub(crate) fn parse_jsonc_lenient(raw: &str) -> Result<Value, String> {
         return Ok(v);
     }
     let no_trailing = strip_trailing_commas(&cleaned);
-    serde_json::from_str::<Value>(&no_trailing).map_err(|e| {
-        format!("无法解析 JSONC：{e}（请先修复该文件语法，Qwitch 不会清空你的原有配置）")
-    })
+    serde_json::from_str::<Value>(&no_trailing)
+        .map_err(|e| format!("ERR_INGRESS_JSONC_PARSE_FAILED|{e}"))
 }
 
 pub(crate) fn read_json_for_check(path: &Path) -> Result<Value, String> {
-    let raw =
-        std::fs::read_to_string(path).map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
-    serde_json::from_str(&raw).map_err(|e| format!("{} 不是合法 JSON：{e}", path.display()))
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("ERR_INGRESS_CONFIG_READ_FAILED|{} / {e}", path.display()))?;
+    serde_json::from_str(&raw)
+        .map_err(|e| format!("ERR_INGRESS_CONFIG_INVALID_JSON|{} / {e}", path.display()))
 }
 
 pub(crate) fn read_jsonc_for_check(path: &Path) -> Result<Value, String> {
-    let raw =
-        std::fs::read_to_string(path).map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
-    parse_jsonc_lenient(&raw).map_err(|e| format!("{} 不是合法 JSONC：{e}", path.display()))
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("ERR_INGRESS_CONFIG_READ_FAILED|{} / {e}", path.display()))?;
+    parse_jsonc_lenient(&raw)
+        .map_err(|e| format!("ERR_INGRESS_CONFIG_INVALID_JSONC|{} / {e}", path.display()))
 }
 
 fn read_or(path: &Path, default: &str) -> String {
@@ -1289,7 +1298,7 @@ pub(crate) fn verify_opencode_like_provider(
     let section = if legacy { "provider" } else { "providers" };
     let missing = || {
         format!(
-            "{label} 配置缺少 {section}.qwitch（provider 段代际选错会被静默忽略）：{}",
+            "ERR_INGRESS_CONFIG_MISSING_QWITCH|{label} / {section}.qwitch / {}",
             path.display()
         )
     };
@@ -1317,14 +1326,18 @@ pub(crate) fn verify_opencode_like_provider(
             .unwrap_or("")
             .is_empty()
         {
-            return Err(format!("{label} {section}.{id}.{group}.baseURL 缺失"));
+            return Err(format!(
+                "ERR_INGRESS_CONFIG_MISSING_BASE_URL|{label} / {section}.{id}.{group}"
+            ));
         }
         let empty_models = match entry.get("models").and_then(Value::as_object) {
             Some(m) => m.is_empty(),
             None => true,
         };
         if empty_models {
-            return Err(format!("{label} {section}.{id}.models 为空"));
+            return Err(format!(
+                "ERR_INGRESS_CONFIG_EMPTY_MODELS|{label} / {section}.{id}"
+            ));
         }
     }
     if checked == 0 {
@@ -1336,7 +1349,7 @@ pub(crate) fn verify_opencode_like_provider(
         .and_then(|m| m.split_once('/'))
         .is_some_and(|(pid, _)| our_ids.contains(&pid));
     if !points_to_qwitch {
-        return Err(format!("{label} 顶层 model 未指向本应用写入的 provider"));
+        return Err(format!("ERR_INGRESS_CONFIG_MODEL_NOT_QWITCH|{label}"));
     }
     Ok(())
 }
@@ -1702,7 +1715,7 @@ pub fn apply_agent_wiring(
                 }
             }
         }
-        return Err(format!("写入 Agent 配置失败，已回滚原有配置：{e}"));
+        return Err(format!("ERR_INGRESS_WRITE_CONFIG_ROLLED_BACK|{e}"));
     }
 
     let (next_status, running_snapshot) = if plugin.restart_on_apply() {
@@ -2081,9 +2094,7 @@ pub(crate) fn restart_windows_exes(
     };
     let exe_path = windows_process_exe_path(exe_name).filter(|p| p.is_file());
     let Some(path) = exe_path else {
-        return Err(format!(
-            "未能定位 {exe_name} 的可执行文件路径，已取消重启，请手动重启客户端"
-        ));
+        return Err(format!("ERR_INGRESS_RESTART_EXE_NOT_FOUND|{exe_name}"));
     };
     terminate_windows_process(exe_name);
     let mut cmd = Command::new(path);
@@ -2093,7 +2104,7 @@ pub(crate) fn restart_windows_exes(
         cmd.arg(arg);
     }
     cmd.spawn()
-        .map_err(|e| format!("重新启动 {exe_name} 失败: {e}"))?;
+        .map_err(|e| format!("ERR_INGRESS_RESTART_FAILED|{exe_name} / {e}"))?;
     Ok(())
 }
 
@@ -2167,7 +2178,7 @@ pub fn restart_agent_process(
 /// 且未被停用，否则返回明确错误，避免 UI 上的绑定操作静默失败。
 fn resolve_ingress_plugin(agent_id: &AgentId) -> Result<Arc<dyn IngressPlugin>, String> {
     crate::plugins::snapshot::global_ingress_plugin(agent_id.as_str())
-        .ok_or_else(|| format!("未找到已启用的入口插件：{agent_id}"))
+        .ok_or_else(|| format!("ERR_INGRESS_PLUGIN_NOT_FOUND|{agent_id}"))
 }
 
 /// [`apply_agent_wiring`] 的开放 ID 版本：外部声明式 Ingress 复用同一条挂载路径。

@@ -436,7 +436,7 @@ impl MiniMaxAdapter {
         let msg = base_resp
             .get("status_msg")
             .and_then(|v| v.as_str())
-            .unwrap_or("未知业务错误");
+            .unwrap_or("ERR_ADAPTER_UNKNOWN_BUSINESS_ERROR");
         Err(AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
             message: format!("ERR_MINIMAX_BUSINESS_CODE|{context} / {code} / {msg}"),
@@ -489,7 +489,7 @@ impl MiniMaxAdapter {
             Utc::now().timestamp_millis(),
             tz_offset_seconds(),
         );
-        self.authed_cloud_get(token, &signed, "查询 MiniMax 积分")
+        self.authed_cloud_get(token, &signed, "ERR_MINIMAX_CTX_QUOTA_QUERY")
             .await
     }
 
@@ -503,7 +503,7 @@ impl MiniMaxAdapter {
             Utc::now().timestamp_millis(),
             tz_offset_seconds(),
         );
-        self.authed_cloud_get(token, &signed, "查询 MiniMax 签到状态")
+        self.authed_cloud_get(token, &signed, "ERR_MINIMAX_CTX_SIGNIN_STATUS")
             .await
     }
 
@@ -555,7 +555,7 @@ impl MiniMaxAdapter {
             code: UnifiedErrorCode::NetworkError,
             message: format!("ERR_MINIMAX_CLAIM_PARSE_FAILED|{e}"),
         })?;
-        Self::ensure_base_resp(&body, "领取 MiniMax 签到积分")?;
+        Self::ensure_base_resp(&body, "ERR_MINIMAX_CTX_CLAIM_SIGNIN")?;
         Ok(body)
     }
 
@@ -778,7 +778,7 @@ impl MiniMaxAdapter {
             code: UnifiedErrorCode::NetworkError,
             message: format!("ERR_MINIMAX_PROFILE_PARSE_FAILED|{e}"),
         })?;
-        Self::ensure_base_resp(&body, "获取 MiniMax 账号信息")?;
+        Self::ensure_base_resp(&body, "ERR_MINIMAX_CTX_ACCOUNT_INFO")?;
 
         let uid = body
             .get("user_id")
@@ -961,11 +961,11 @@ impl MiniMaxAdapter {
         let buckets = if details.is_some_and(|rows| !rows.is_empty()) {
             vec![QuotaBucket {
                 key: "credits".into(),
-                label: "可用积分".into(),
+                label: "ERR_QUOTA_BUCKET_AVAILABLE_CREDITS".into(),
                 used,
                 total,
                 remaining,
-                unit: "积分".into(),
+                unit: "Credits".into(),
                 reset_at: next_expiry.and_then(ms_to_rfc3339),
                 has_total: true,
             }]
@@ -1684,7 +1684,7 @@ impl ToolAdapter for MiniMaxAdapter {
                 return Ok(ClaimResult {
                     claimed: false,
                     follow_up: crate::adapter::ClaimFollowUp::None,
-                    reward_summary: "今日已领取签到积分".into(),
+                    reward_summary: "ERR_MINIMAX_CLAIM_ALREADY_CLAIMED".into(),
                     reward: None,
                     updated_quota: match precheck {
                         Some(q) => Some(q.clone()),
@@ -1696,7 +1696,7 @@ impl ToolAdapter for MiniMaxAdapter {
                 return Ok(ClaimResult {
                     claimed: false,
                     follow_up: crate::adapter::ClaimFollowUp::None,
-                    reward_summary: "当前账号暂不支持每日签到".into(),
+                    reward_summary: "ERR_CLAIM_NOT_SUPPORTED".into(),
                     reward: None,
                     updated_quota: None,
                 });
@@ -1739,9 +1739,9 @@ impl ToolAdapter for MiniMaxAdapter {
         let reward_summary = if confirmed_claimed && points > 0 {
             format!("ERR_MINIMAX_CLAIM_SUCCESS|{points}")
         } else if confirmed_claimed {
-            "每日签到已完成".into()
+            "ERR_CLAIM_COMPLETED".into()
         } else {
-            "今日已领取签到积分".into()
+            "ERR_MINIMAX_CLAIM_ALREADY_CLAIMED".into()
         };
         let reward = if confirmed_claimed && points > 0 {
             Some(crate::adapter::ClaimReward {
@@ -1911,7 +1911,7 @@ mod tests {
         assert_eq!(bucket.total, 1500.0);
         assert_eq!(bucket.used, 400.0);
         assert_eq!(bucket.remaining, 1100.0);
-        assert_eq!(bucket.label, "可用积分");
+        assert_eq!(bucket.label, "ERR_QUOTA_BUCKET_AVAILABLE_CREDITS");
         let expected = ms_to_rfc3339(1_700_000_000_000).unwrap();
         assert_eq!(bucket.reset_at.as_deref(), Some(expected.as_str()));
     }
@@ -2382,11 +2382,11 @@ mod tests {
             claim_status,
             buckets: vec![QuotaBucket {
                 key: "credits".into(),
-                label: "可用积分".into(),
+                label: "ERR_QUOTA_BUCKET_AVAILABLE_CREDITS".into(),
                 used: 0.0,
                 total: 1000.0,
                 remaining,
-                unit: "积分".into(),
+                unit: "Credits".into(),
                 reset_at: None,
                 has_total: true,
             }],

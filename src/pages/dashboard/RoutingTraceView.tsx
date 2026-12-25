@@ -38,6 +38,7 @@ import {
   splitScopedModelId,
 } from "../../domain/poolDomain";
 import { localizeRoutingText } from "../../domain/routingText";
+import { localizeBackendError } from "../../i18n/backendErrors";
 import { formatModelIdForDisplay, getToolBrandMeta, getToolDisplayOrder } from "../../domain/toolRegistry";
 import type { RoutingTraceItem, TargetAgentId } from "../../types/pool";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../../components/AgentBrandIcon";
@@ -304,7 +305,7 @@ function TraceInspectorContent({
                     <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-meta">
                       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                         <span className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
-                          {att.accountLabel}
+                          {localizeRoutingText(att.accountLabel)}
                         </span>
                         {att.tier && (
                           <span
@@ -473,14 +474,14 @@ export function RoutingTraceView({
 
   const copyTraceSummary = (trace: RoutingTraceItem) => {
     const lines = [
-      `[${trace.timestamp}] ${trace.agentId} · ${trace.poolName} (${trace.status})`,
+      `[${trace.timestamp}] ${trace.agentId} · ${localizeBackendError(trace.poolName)} (${trace.status})`,
       `Protocol: ${WIRE_PROTOCOL_META[trace.incomingProtocol]?.label ?? trace.incomingProtocol} -> ${WIRE_PROTOCOL_META[trace.upstreamProtocol]?.label ?? trace.upstreamProtocol}`,
       `Model: ${trace.requestedModel} -> ${trace.finalModel}`,
       `Metrics: TTFT ${trace.ttftMs}ms, ${trace.totalTokens} tok (in=${trace.inputTokens ?? 0}, cacheRead=${trace.cacheReadTokens ?? 0}, cacheWrite=${trace.cacheWriteTokens ?? 0}, out=${trace.outputTokens ?? 0}, reasoning=${trace.reasoningTokens ?? 0}, dur=${trace.durationMs ?? trace.ttftMs}ms, src=${trace.usageSource ?? "unmeasured"}), cacheAffinity=${trace.cacheAffinityHit}`,
       `Attempts (${trace.attempts.length}):`,
       ...trace.attempts.map(
         (a, i) =>
-          `  ${i + 1}. ${a.accountLabel} (${a.model}) -> ${a.outcome} (${a.latencyMs}ms): ${localizeRoutingText(a.detail)}`
+          `  ${i + 1}. ${localizeRoutingText(a.accountLabel)} (${a.model}) -> ${a.outcome} (${a.latencyMs}ms): ${localizeRoutingText(a.detail)}`
       ),
     ];
     const markCopied = () => {
@@ -574,7 +575,7 @@ export function RoutingTraceView({
         getToolBrandMeta(t.finalToolId, qwitchCtx?.adapters).name
       ).toLowerCase();
       return (
-        t.poolName.toLowerCase().includes(q) ||
+        localizeBackendError(t.poolName).toLowerCase().includes(q) ||
         t.finalAccountLabel.toLowerCase().includes(q) ||
         t.finalModel.toLowerCase().includes(q) ||
         t.requestedModel.toLowerCase().includes(q) ||
@@ -956,7 +957,9 @@ export function RoutingTraceView({
                   {/* 时序三件套：首字延迟热力着色 / 总耗时 / Token */}
                   <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-3.5 text-label-xs text-zinc-500 dark:text-zinc-400">
                     <span className="font-mono tabular-nums">{trace.timestamp}</span>
-                    <span className="badge badge-neutral">{trace.poolName}</span>
+                    <span className="badge badge-neutral">
+                      {localizeBackendError(trace.poolName)}
+                    </span>
                     <span className={`font-mono font-medium tabular-nums ${ttftHeatClass}`}>TTFT {trace.ttftMs}ms</span>
                     <span className="font-mono tabular-nums">
                       {t("routing.metaTotalLatency", { ms: trace.durationMs ?? trace.ttftMs })}
@@ -1072,7 +1075,7 @@ export function RoutingTraceView({
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-label-xs text-zinc-500 dark:text-zinc-400">
                   <span className="truncate font-medium text-zinc-600 dark:text-zinc-300">
-                    {selectedTrace.poolName}
+                    {localizeBackendError(selectedTrace.poolName)}
                   </span>
                   <span aria-hidden="true" className="text-zinc-400">·</span>
                   <span className="font-mono">{selectedTrace.timestamp}</span>

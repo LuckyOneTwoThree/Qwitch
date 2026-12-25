@@ -7,8 +7,8 @@ use crate::plugins::manifest::{
 pub fn manifest() -> PluginManifest {
     egress_manifest(
         "doubaowork",
-        "豆包工作",
-        "字节跳动豆包工作桌面 Agent",
+        "Doubao Work",
+        "ByteDance Doubao Work desktop Agent",
         "/icons/doubaowork.png",
         "#6366f1",
         EgressProfile {

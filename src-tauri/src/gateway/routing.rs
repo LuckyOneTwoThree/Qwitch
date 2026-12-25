@@ -55,11 +55,10 @@ pub(super) async fn cool_unusable_account(
     let account_id = cand.account_id.clone();
     let tool_id = cand.tool_id.clone();
     let detail = format!(
-        "上游报告该账号暂时无法使用相关服务，已置入冷却（{}）：{}",
+        "ERR_GATEWAY_ACCOUNT_COOLDOWN|{} / {reason}",
         chrono::DateTime::from_timestamp_millis(until)
             .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
-            .unwrap_or_else(|| "未知".into()),
-        reason
+            .unwrap_or_else(|| "unknown".into()),
     );
     db_best_effort(db, "upstream_account_ban", move |db| {
         db.append_action_log_keyed(

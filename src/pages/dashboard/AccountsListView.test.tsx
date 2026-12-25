@@ -354,6 +354,91 @@ describe("AccountsListView", () => {
     }
   });
 
+  it("行高使用实测值，不把低于估算值的行抬高到 190px", async () => {
+    const originalClientWidth = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
+    const originalScrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    const originalGetBoundingClientRect = Element.prototype.getBoundingClientRect;
+    let mockScrollY = 0;
+    Object.defineProperty(Element.prototype, "clientWidth", {
+      configurable: true,
+      get: () => 640,
+    });
+    Object.defineProperty(window, "scrollY", {
+      configurable: true,
+      get: () => mockScrollY,
+    });
+    Element.prototype.getBoundingClientRect = function () {
+      return {
+        top: -mockScrollY,
+        bottom: 120 - mockScrollY,
+        height: 120,
+        width: 300,
+        left: 0,
+        right: 300,
+        x: 0,
+        y: -mockScrollY,
+        toJSON: () => ({}),
+      } as DOMRect;
+    };
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+    try {
+      const accounts = Array.from({ length: 30 }, (_, index) => ({
+        ...account,
+        id: `acc-${index}`,
+        label: `Lucky ${index}`,
+      }));
+      const { container } = render(
+        <AccountsListView
+          {...makeProps({
+            viewMode: "flat",
+            nav: "all",
+            totalAccountCount: 30,
+            scopeAccounts: accounts,
+            filteredAccounts: accounts,
+            sortedFlatAccounts: accounts,
+          })}
+        />
+      );
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
+      // 每行实测 120px：768px 视口可见 7 行 + 2 行 overscan = 9 行 = 18 张卡片；
+      // 若被 190px 下限抬高，只会渲染 7 行 = 14 张。
+      expect(container.querySelectorAll('[id^="account-acc-"]').length).toBe(18);
+      mockScrollY = 1080;
+      await act(async () => {
+        window.dispatchEvent(new Event("scroll"));
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
+      const spacerHeights = Array.from(
+        container.querySelectorAll<HTMLElement>('div[aria-hidden="true"]')
+      ).map((el) => el.style.height);
+      // 滚到第 9 行（9 × 120 = 1080）后，前 7 行占位应为 7 × 120 = 840px；
+      // 若按 190px 下限计算会是 7 × 190 = 1330px。
+      expect(spacerHeights).toContain("840px");
+    } finally {
+      vi.unstubAllGlobals();
+      if (originalClientWidth) {
+        Object.defineProperty(Element.prototype, "clientWidth", originalClientWidth);
+      } else {
+        delete (Element.prototype as unknown as Record<string, unknown>).clientWidth;
+      }
+      if (originalScrollY) {
+        Object.defineProperty(window, "scrollY", originalScrollY);
+      } else {
+        delete (window as unknown as Record<string, unknown>).scrollY;
+      }
+      Element.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+    }
+  });
+
   it("台账视图把过滤后的账号交给台账组件", () => {
     render(<AccountsListView {...makeProps({ viewMode: "ledger" })} />);
     expect(screen.getByTestId("account-ledger").getAttribute("data-count")).toBe("1");

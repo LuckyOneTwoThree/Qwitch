@@ -131,30 +131,30 @@ function VirtualAccountGrid({
   const virtualStartRef = useRef(0);
 
   const rowHeightFor = useCallback((rowIndex: number, heights: Map<string, number>) => {
-    let max = ACCOUNT_CARD_ESTIMATE_HEIGHT;
+    let max: number | null = null;
     const cols = columnsRef.current;
     const list = accountsRef.current;
     for (let c = 0; c < cols; c += 1) {
       const acc = list[rowIndex * cols + c];
       if (!acc) continue;
       const measured = heights.get(acc.id);
-      if (measured !== undefined && measured > max) max = measured;
+      if (measured !== undefined && (max === null || measured > max)) max = measured;
     }
-    return max;
+    return max ?? ACCOUNT_CARD_ESTIMATE_HEIGHT;
   }, []);
 
   const rowHeights = useMemo(() => {
     void cardHeightVersion;
     const heights = new Array<number>(rowCount);
     for (let r = 0; r < rowCount; r += 1) {
-      let max = ACCOUNT_CARD_ESTIMATE_HEIGHT;
+      let max: number | null = null;
       for (let c = 0; c < columns; c += 1) {
         const acc = accounts[r * columns + c];
         if (!acc) continue;
         const measured = cardHeightsRef.current.get(acc.id);
-        if (measured !== undefined && measured > max) max = measured;
+        if (measured !== undefined && (max === null || measured > max)) max = measured;
       }
-      heights[r] = max;
+      heights[r] = max ?? ACCOUNT_CARD_ESTIMATE_HEIGHT;
     }
     return heights;
   }, [accounts, columns, rowCount, cardHeightVersion]);

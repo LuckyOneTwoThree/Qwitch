@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   AlertCircle,
   ArrowLeftRight,
@@ -47,12 +47,15 @@ export const AccountCard = React.memo(function AccountCard({
   onOpenBindModal,
   onOpenDetail,
   highlighted = false,
+  onActiveChange,
 }: {
   account: AccountSummary;
   onOpenBindModal?: (account: AccountSummary, preferredMethod?: AuthMethod) => void;
   onOpenDetail?: (account: AccountSummary) => void;
   /** 仪表盘「需手动领取」跳转定位时的短暂高亮 */
   highlighted?: boolean;
+  /** 卡片内有进行中的交互（弹窗/重命名/请求中）时通知外层，便于虚拟列表保留其挂载状态 */
+  onActiveChange?: (active: boolean) => void;
 }) {
   const {
     refreshAccountQuota,
@@ -88,6 +91,24 @@ export const AccountCard = React.memo(function AccountCard({
     Awaited<ReturnType<typeof previewLocalAccount>> | null
   >(null);
   const [confirmImportLocalOpen, setConfirmImportLocalOpen] = useState(false);
+
+  const interactionActive =
+    refreshing ||
+    manualClaimOpen ||
+    recovering ||
+    launchingClient ||
+    associating ||
+    oauthLaunching ||
+    renaming ||
+    togglingStatus ||
+    confirmDeleteOpen ||
+    editingLabel ||
+    Boolean(localPreview) ||
+    confirmImportLocalOpen;
+  useEffect(() => {
+    onActiveChange?.(interactionActive);
+    return () => onActiveChange?.(false);
+  }, [interactionActive, onActiveChange]);
 
   const adapter = adapters.find((a) => a.id === account.toolId);
   const toolMeta = getToolBrandMeta(account.toolId, adapters);

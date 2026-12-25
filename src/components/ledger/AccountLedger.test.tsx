@@ -24,6 +24,7 @@ vi.mock("../ui/ConfirmDialog", () => ({ ConfirmDialog: () => null }));
 vi.mock("../DoubaoManualClaimModal", () => ({ DoubaoManualClaimModal: () => null }));
 
 import { AccountLedger } from "./AccountLedger";
+import { sortLedgerAccounts } from "./ledgerModel";
 
 const mkAccount = (index: number): AccountSummary => ({
   id: `acc-${index}`,
@@ -54,6 +55,24 @@ describe("AccountLedger 虚拟化", () => {
     const rows = screen.getAllByRole("row");
     expect(rows.length).toBeGreaterThan(1);
     expect(rows.length).toBeLessThan(60);
+  });
+
+  it("高亮目标不在初始虚拟窗口时先滚动到目标行", () => {
+    const accounts = Array.from({ length: 200 }, (_, index) => mkAccount(index));
+    const target = sortLedgerAccounts(accounts, "risk")[150];
+    render(
+      <AccountLedger
+        accounts={accounts}
+        sort="risk"
+        highlightedAccountId={target.id}
+        onSortChange={vi.fn()}
+        selectedIds={new Set()}
+        onSelectedIdsChange={vi.fn()}
+      />
+    );
+    const row = document.getElementById(`account-${target.id}`);
+    expect(row).toBeTruthy();
+    expect(row?.className).toContain("account-focus-row");
   });
 
   it("键盘 End 跳到未渲染的末行时先滚动窗口再聚焦", () => {

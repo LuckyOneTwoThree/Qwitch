@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -63,14 +63,18 @@ function SecondAccountGhostCard({
 
 const ACCOUNT_CARD_MIN_WIDTH = 300;
 const ACCOUNT_GRID_VIRTUALIZE_THRESHOLD = 12;
+const ACCOUNT_CARD_ESTIMATE_HEIGHT = 190;
 
 /**
  * 账号卡片网格：小列表保持 CSS auto-fill 网格；超过阈值后按行虚拟化，
  * 只渲染视口附近的行，避免大账号库一次性挂载全部 AccountCard。
+ *
+ * 虚拟化时所有卡片仍是同一个 grid 容器的直接子元素（按 account.id 作 key），
+ * 列数随窗口宽度变化时卡片只改变网格位置、不会因父行 key 变化被卸载，
+ * 从而保留卡片内的弹窗/重命名草稿等交互状态。
  */
 function VirtualAccountGrid({
   accounts,
-  gapClass,
   gapPx,
   focusAccountId,
   onOpenBindModal,
@@ -78,7 +82,6 @@ function VirtualAccountGrid({
   trailing,
 }: {
   accounts: AccountSummary[];
-  gapClass: string;
   gapPx: number;
   focusAccountId: string | null;
   onOpenBindModal: (account: AccountSummary, preferredMethod?: AuthMethod) => void;
@@ -111,74 +114,254 @@ function VirtualAccountGrid({
     return () => ro.disconnect();
   }, [shouldVirtualize]);
 
+  const accountsRef = useRef(accounts);
+  accountsRef.current = accounts;
+  const columnsRef = useRef(columns);
+  columnsRef.current = columns;
+
+  const cardHeightsRef = useRef(new Map<string, number>());
+  const cardElementsRef = useRef(new Map<string, HTMLElement>());
+  const cardKeyByElementRef = useRef(new WeakMap<Element, string>());
+  const cardObserverRef = useRef<ResizeObserver | null>(null);
+  const cardBumpScheduledRef = useRef(false);
+  const cardRefCallbacksRef = useRef(new Map<string, (el: HTMLDivElement | null) => void>());
+  const activeHandlersRef = useRef(new Map<string, (active: boolean) => void>());
+  const [cardHeightVersion, setCardHeightVersion] = useState(0);
+  const [activeIds, setActiveIds] = useState<Set<string>>(() => new Set());
+  const virtualStartRef = useRef(0);
+
+  const rowHeightFor = useCallback((rowIndex: number, heights: Map<string, number>) => {
+    let max = ACCOUNT_CARD_ESTIMATE_HEIGHT;
+    const cols = columnsRef.current;
+    const list = accountsRef.current;
+    for (let c = 0; c < cols; c += 1) {
+      const acc = list[rowIndex * cols + c];
+      if (!acc) continue;
+      const measured = heights.get(acc.id);
+      if (measured !== undefined && measured > max) max = measured;
+    }
+    return max;
+  }, []);
+
+  const rowHeights = useMemo(() => {
+    void cardHeightVersion;
+    const heights = new Array<number>(rowCount);
+    for (let r = 0; r < rowCount; r += 1) {
+      let max = ACCOUNT_CARD_ESTIMATE_HEIGHT;
+      for (let c = 0; c < columns; c += 1) {
+        const acc = accounts[r * columns + c];
+        if (!acc) continue;
+        const measured = cardHeightsRef.current.get(acc.id);
+        if (measured !== undefined && measured > max) max = measured;
+      }
+      heights[r] = max;
+    }
+    return heights;
+  }, [accounts, columns, rowCount, cardHeightVersion]);
+
   const rowKeys = useMemo(
-    () =>
-      Array.from(
-        { length: rowCount },
-        (_, index) => `row:${accounts[index * columns]?.id ?? index}`
-      ),
-    [accounts, columns, rowCount]
+    () => Array.from({ length: rowCount }, (_, index) => `row:${index}`),
+    [rowCount]
   );
   const virtual = useVirtualList({
     keys: rowKeys,
-    estimateHeight: 190,
+    estimateHeight: ACCOUNT_CARD_ESTIMATE_HEIGHT,
+    rowHeights,
     overscan: 2,
     threshold: ACCOUNT_GRID_VIRTUALIZE_THRESHOLD,
   });
+  virtualStartRef.current = virtual.start;
+  const adjustScroll = virtual.adjustScroll;
+  const scrollToIndex = virtual.scrollToIndex;
 
-  if (!virtual.virtualized) {
-    return (
+  const updateCardHeight = useCallback(
+    (accountId: string, height: number) => {
+      if (!Number.isFinite(height) || height <= 0) return;
+      const prev = cardHeightsRef.current.get(accountId);
+      if (prev !== undefined && Math.abs(prev - height) < 0.5) return;
+      const index = accountsRef.current.findIndex((acc) => acc.id === accountId);
+      if (index < 0) return;
+      const rowIndex = Math.floor(index / columnsRef.current);
+      const oldRowHeight = rowHeightFor(rowIndex, cardHeightsRef.current);
+      cardHeightsRef.current.set(accountId, height);
+      const newRowHeight = rowHeightFor(rowIndex, cardHeightsRef.current);
+      if (rowIndex < virtualStartRef.current && newRowHeight !== oldRowHeight) {
+        adjustScroll(newRowHeight - oldRowHeight);
+      }
+      if (cardBumpScheduledRef.current) return;
+      cardBumpScheduledRef.current = true;
+      const bump = () => {
+        cardBumpScheduledRef.current = false;
+        setCardHeightVersion((v) => v + 1);
+      };
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(bump);
+      else setTimeout(bump, 0);
+    },
+    [adjustScroll, rowHeightFor]
+  );
+
+  const getCardRef = useCallback(
+    (accountId: string) => {
+      const cache = cardRefCallbacksRef.current;
+      const cached = cache.get(accountId);
+      if (cached) return cached;
+      const callback = (el: HTMLDivElement | null) => {
+        const prev = cardElementsRef.current.get(accountId);
+        if (prev && prev !== el) {
+          cardObserverRef.current?.unobserve(prev);
+          cardKeyByElementRef.current.delete(prev);
+          cardElementsRef.current.delete(accountId);
+        }
+        if (!el) return;
+        cardElementsRef.current.set(accountId, el);
+        cardKeyByElementRef.current.set(el, accountId);
+        if (!cardObserverRef.current && typeof ResizeObserver !== "undefined") {
+          cardObserverRef.current = new ResizeObserver((entries) => {
+            for (const entry of entries) {
+              const id = cardKeyByElementRef.current.get(entry.target);
+              if (!id) continue;
+              const target = entry.target as HTMLElement;
+              const borderBox = entry.borderBoxSize?.[0];
+              const height = borderBox
+                ? borderBox.blockSize
+                : target.getBoundingClientRect().height;
+              updateCardHeight(id, height);
+            }
+          });
+        }
+        cardObserverRef.current?.observe(el);
+        const height = el.getBoundingClientRect().height;
+        if (height > 0) updateCardHeight(accountId, height);
+      };
+      cache.set(accountId, callback);
+      return callback;
+    },
+    [updateCardHeight]
+  );
+
+  const getActiveChangeHandler = useCallback((accountId: string) => {
+    const cache = activeHandlersRef.current;
+    const cached = cache.get(accountId);
+    if (cached) return cached;
+    const handler = (active: boolean) => {
+      setActiveIds((prev) => {
+        const has = prev.has(accountId);
+        if (active === has) return prev;
+        const next = new Set(prev);
+        if (active) next.add(accountId);
+        else next.delete(accountId);
+        return next;
+      });
+    };
+    cache.set(accountId, handler);
+    return handler;
+  }, []);
+
+  // 手动领取跳转：目标卡片可能不在当前虚拟窗口内，先滚动到它所在的行。
+  useEffect(() => {
+    if (!focusAccountId) return;
+    const index = accounts.findIndex((acc) => acc.id === focusAccountId);
+    if (index < 0) return;
+    scrollToIndex(Math.floor(index / columns), "center");
+  }, [focusAccountId, accounts, columns, scrollToIndex]);
+
+  // 有进行中交互（弹窗/重命名/请求中）的卡片即使滚出虚拟窗口也保留挂载，
+  // 避免滚动或重新分行时把弹窗与未保存输入一起卸载掉。
+  const pinnedRows = useMemo(() => {
+    if (activeIds.size === 0) return [] as number[];
+    const rows = new Set<number>();
+    for (const id of activeIds) {
+      const index = accounts.findIndex((acc) => acc.id === id);
+      if (index >= 0) rows.add(Math.floor(index / columns));
+    }
+    return [...rows].sort((a, b) => a - b);
+  }, [activeIds, accounts, columns]);
+
+  const renderedRows = useMemo(() => {
+    if (!virtual.virtualized) {
+      return Array.from({ length: rowCount }, (_, index) => index);
+    }
+    const rows = new Set<number>();
+    for (let row = virtual.start; row < virtual.end; row += 1) rows.add(row);
+    for (const row of pinnedRows) rows.add(row);
+    return [...rows].sort((a, b) => a - b);
+  }, [virtual.virtualized, virtual.start, virtual.end, pinnedRows, rowCount]);
+
+  const firstRow = renderedRows[0] ?? 0;
+  const lastRow = renderedRows[renderedRows.length - 1] ?? -1;
+  const topSpacer = virtual.virtualized ? (virtual.offsets[firstRow] ?? 0) : 0;
+  const bottomSpacer = virtual.virtualized
+    ? (virtual.offsets[rowCount] ?? 0) - (virtual.offsets[lastRow + 1] ?? 0)
+    : 0;
+
+  const gridChildren: ReactNode[] = [];
+  if (topSpacer > 0) {
+    gridChildren.push(
       <div
-        ref={containerRef}
-        className={`grid ${gapClass} [grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))]`}
-      >
-        {accounts.map((acc) => (
+        key="spacer-top"
+        aria-hidden="true"
+        style={{ gridColumn: "1 / -1", height: topSpacer }}
+      />
+    );
+  }
+  renderedRows.forEach((rowIndex, position) => {
+    if (position > 0 && virtual.virtualized) {
+      const previousRow = renderedRows[position - 1];
+      const gap =
+        (virtual.offsets[rowIndex] ?? 0) - (virtual.offsets[previousRow + 1] ?? 0);
+      if (gap > 0) {
+        gridChildren.push(
+          <div
+            key={`spacer-${rowIndex}`}
+            aria-hidden="true"
+            style={{ gridColumn: "1 / -1", height: gap }}
+          />
+        );
+      }
+    }
+    const rowAccounts = accounts.slice(rowIndex * columns, (rowIndex + 1) * columns);
+    rowAccounts.forEach((acc) => {
+      gridChildren.push(
+        <div
+          key={acc.id}
+          ref={getCardRef(acc.id)}
+          className={gapPx === 12 ? "pb-3" : "pb-3.5"}
+        >
           <AccountCard
-            key={acc.id}
             account={acc}
             highlighted={focusAccountId === acc.id}
             onOpenBindModal={onOpenBindModal}
             onOpenDetail={onOpenDetail}
+            onActiveChange={getActiveChangeHandler(acc.id)}
           />
-        ))}
-        {trailing}
-      </div>
+        </div>
+      );
+    });
+  });
+  if (bottomSpacer > 0) {
+    gridChildren.push(
+      <div
+        key="spacer-bottom"
+        aria-hidden="true"
+        style={{ gridColumn: "1 / -1", height: bottomSpacer }}
+      />
     );
   }
+  if (trailing) gridChildren.push(<Fragment key="trailing">{trailing}</Fragment>);
 
   return (
     <div ref={containerRef}>
-      <div ref={virtual.listRef}>
-        {virtual.topSpacer > 0 && (
-          <div aria-hidden="true" style={{ height: virtual.topSpacer }} />
-        )}
-        {rowKeys.slice(virtual.start, virtual.end).map((rowKey, offset) => {
-          const rowIndex = virtual.start + offset;
-          const rowAccounts = accounts.slice(rowIndex * columns, (rowIndex + 1) * columns);
-          return (
-            <div
-              key={rowKey}
-              ref={virtual.getRowRef(rowKey)}
-              className={`grid ${gapClass} ${gapPx === 12 ? "pb-3" : "pb-3.5"}`}
-              style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
-            >
-              {rowAccounts.map((acc) => (
-                <AccountCard
-                  key={acc.id}
-                  account={acc}
-                  highlighted={focusAccountId === acc.id}
-                  onOpenBindModal={onOpenBindModal}
-                  onOpenDetail={onOpenDetail}
-                />
-              ))}
-            </div>
-          );
-        })}
-        {virtual.bottomSpacer > 0 && (
-          <div aria-hidden="true" style={{ height: virtual.bottomSpacer }} />
-        )}
+      <div
+        ref={virtual.listRef}
+        className="grid"
+        style={{
+          gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+          columnGap: gapPx,
+          rowGap: 0,
+        }}
+      >
+        {gridChildren}
       </div>
-      {trailing}
     </div>
   );
 }
@@ -622,7 +805,6 @@ export function AccountsListView({
 
             <VirtualAccountGrid
               accounts={group.accounts}
-              gapClass="gap-3"
               gapPx={12}
               focusAccountId={focusAccountId}
               onOpenBindModal={onOpenBindModal}
@@ -643,7 +825,6 @@ export function AccountsListView({
     ) : (
       <VirtualAccountGrid
         accounts={sortedFlatAccounts}
-        gapClass="gap-3.5"
         gapPx={14}
         focusAccountId={focusAccountId}
         onOpenBindModal={onOpenBindModal}

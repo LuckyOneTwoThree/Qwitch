@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MOCK_ADAPTERS } from "../../data/mockStore";
 import { getToolBrandMeta, getVisibleTools } from "../../domain/toolRegistry";
@@ -20,8 +20,28 @@ vi.mock("../../components/ToolBrandIcon", () => ({
 }));
 vi.mock("../../components/UpdateBanner", () => ({ UpdateBanner: () => null }));
 vi.mock("../../components/AccountCard", () => ({
-  AccountCard: ({ account }: { account: AccountSummary }) => (
-    <div data-testid="account-card">{account.label}</div>
+  AccountCard: ({
+    account,
+    highlighted,
+    onActiveChange,
+  }: {
+    account: AccountSummary;
+    highlighted?: boolean;
+    onActiveChange?: (active: boolean) => void;
+  }) => (
+    <div
+      data-testid="account-card"
+      id={`account-${account.id}`}
+      data-highlighted={highlighted ? "true" : "false"}
+    >
+      {account.label}
+      <button type="button" onClick={() => onActiveChange?.(true)}>
+        activate-{account.id}
+      </button>
+      <button type="button" onClick={() => onActiveChange?.(false)}>
+        deactivate-{account.id}
+      </button>
+    </div>
   ),
 }));
 vi.mock("../../components/ledger/AccountLedger", () => ({
@@ -169,6 +189,169 @@ describe("AccountsListView", () => {
     const cards = screen.getAllByTestId("account-card");
     expect(cards.length).toBeGreaterThan(0);
     expect(cards.length).toBeLessThan(100);
+  });
+
+  it("聚焦目标不在初始虚拟窗口时滚动到目标卡片并高亮", () => {
+    const accounts = Array.from({ length: 100 }, (_, index) => ({
+      ...account,
+      id: `acc-${index}`,
+      label: `Lucky ${index}`,
+    }));
+    const target = accounts[80];
+    render(
+      <AccountsListView
+        {...makeProps({
+          viewMode: "flat",
+          nav: "all",
+          totalAccountCount: 100,
+          scopeAccounts: accounts,
+          filteredAccounts: accounts,
+          sortedFlatAccounts: accounts,
+          focusAccountId: target.id,
+        })}
+      />
+    );
+    const card = document.getElementById(`account-${target.id}`);
+    expect(card).toBeTruthy();
+    expect(card?.getAttribute("data-highlighted")).toBe("true");
+  });
+
+  it("列数变化时保留已渲染卡片实例（不因重新分行卸载）", () => {
+    const originalClientWidth = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
+    let mockWidth = 640;
+    Object.defineProperty(Element.prototype, "clientWidth", {
+      configurable: true,
+      get: () => mockWidth,
+    });
+    const observers: Array<{ cb: ResizeObserverCallback }> = [];
+    class MockResizeObserver {
+      cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+        observers.push({ cb });
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+    try {
+      const accounts = Array.from({ length: 30 }, (_, index) => ({
+        ...account,
+        id: `acc-${index}`,
+        label: `Lucky ${index}`,
+      }));
+      render(
+        <AccountsListView
+          {...makeProps({
+            viewMode: "flat",
+            nav: "all",
+            totalAccountCount: 30,
+            scopeAccounts: accounts,
+            filteredAccounts: accounts,
+            sortedFlatAccounts: accounts,
+          })}
+        />
+      );
+      const before = document.getElementById("account-acc-2");
+      expect(before).toBeTruthy();
+      mockWidth = 960;
+      act(() => {
+        observers.forEach((observer) => observer.cb([], {} as ResizeObserver));
+      });
+      expect(document.getElementById("account-acc-2")).toBe(before);
+    } finally {
+      vi.unstubAllGlobals();
+      if (originalClientWidth) {
+        Object.defineProperty(Element.prototype, "clientWidth", originalClientWidth);
+      } else {
+        delete (Element.prototype as unknown as Record<string, unknown>).clientWidth;
+      }
+    }
+  });
+
+  it("有进行中交互的卡片滚出虚拟窗口后仍保持挂载", async () => {
+    const originalClientWidth = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
+    const originalScrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    const originalGetBoundingClientRect = Element.prototype.getBoundingClientRect;
+    const mockWidth = 640;
+    let mockScrollY = 0;
+    Object.defineProperty(Element.prototype, "clientWidth", {
+      configurable: true,
+      get: () => mockWidth,
+    });
+    Object.defineProperty(window, "scrollY", {
+      configurable: true,
+      get: () => mockScrollY,
+    });
+    // jsdom 没有布局：让元素随滚动上移，模拟真实浏览器里 listRect.top 为负值。
+    Element.prototype.getBoundingClientRect = function () {
+      return {
+        top: -mockScrollY,
+        bottom: 0,
+        height: 0,
+        width: 0,
+        left: 0,
+        right: 0,
+        x: 0,
+        y: -mockScrollY,
+        toJSON: () => ({}),
+      } as DOMRect;
+    };
+    const observers: Array<{ cb: ResizeObserverCallback }> = [];
+    class MockResizeObserver {
+      cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+        observers.push({ cb });
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+    try {
+      const accounts = Array.from({ length: 30 }, (_, index) => ({
+        ...account,
+        id: `acc-${index}`,
+        label: `Lucky ${index}`,
+      }));
+      render(
+        <AccountsListView
+          {...makeProps({
+            viewMode: "flat",
+            nav: "all",
+            totalAccountCount: 30,
+            scopeAccounts: accounts,
+            filteredAccounts: accounts,
+            sortedFlatAccounts: accounts,
+          })}
+        />
+      );
+      expect(document.getElementById("account-acc-0")).toBeTruthy();
+      fireEvent.click(screen.getByText("activate-acc-0"));
+      mockScrollY = 3000;
+      await act(async () => {
+        window.dispatchEvent(new Event("scroll"));
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
+      expect(document.getElementById("account-acc-0")).toBeTruthy();
+      fireEvent.click(screen.getByText("deactivate-acc-0"));
+      expect(document.getElementById("account-acc-0")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      if (originalClientWidth) {
+        Object.defineProperty(Element.prototype, "clientWidth", originalClientWidth);
+      } else {
+        delete (Element.prototype as unknown as Record<string, unknown>).clientWidth;
+      }
+      if (originalScrollY) {
+        Object.defineProperty(window, "scrollY", originalScrollY);
+      } else {
+        delete (window as unknown as Record<string, unknown>).scrollY;
+      }
+      Element.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+    }
   });
 
   it("台账视图把过滤后的账号交给台账组件", () => {

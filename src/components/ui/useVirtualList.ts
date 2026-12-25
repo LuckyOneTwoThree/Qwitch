@@ -14,6 +14,8 @@ export interface VirtualListOptions {
   threshold?: number;
   /** 行高固定时跳过 ResizeObserver 测量。 */
   fixedHeight?: boolean;
+  /** 外部已测量的行高（按行索引）；提供时跳过内部行测量。 */
+  rowHeights?: number[];
 }
 
 export interface VirtualListResult {
@@ -23,9 +25,13 @@ export interface VirtualListResult {
   end: number;
   topSpacer: number;
   bottomSpacer: number;
+  /** 行偏移前缀和（长度 count + 1），供调用方按任意行集合自行排布占位。 */
+  offsets: number[];
   /** 取得某行的 ref 回调（按 key 缓存，避免每次渲染重新 observe）。 */
   getRowRef: (key: string) => (el: HTMLElement | null) => void;
   scrollToIndex: (index: number, align?: "start" | "center" | "nearest") => void;
+  /** 外部测量导致视口上方高度变化时，补偿滚动偏移。 */
+  adjustScroll: (delta: number) => void;
 }
 
 interface LayoutState {
@@ -77,6 +83,7 @@ export function useVirtualList({
   overscan = 4,
   threshold = 40,
   fixedHeight = false,
+  rowHeights,
 }: VirtualListOptions): VirtualListResult {
   const count = keys.length;
   const virtualized = count > threshold;
@@ -192,7 +199,7 @@ export function useVirtualList({
         if (!el) return;
         elementsRef.current.set(key, el);
         keyByElementRef.current.set(el, key);
-        if (fixedHeight) return;
+        if (fixedHeight || rowHeights) return;
         if (!observerRef.current && typeof ResizeObserver !== "undefined") {
           observerRef.current = new ResizeObserver((entries) => {
             for (const entry of entries) {
@@ -214,7 +221,7 @@ export function useVirtualList({
       cache.set(key, callback);
       return callback;
     },
-    [fixedHeight, updateHeight]
+    [fixedHeight, rowHeights, updateHeight]
   );
 
   const offsets = useMemo(() => {
@@ -222,12 +229,13 @@ export function useVirtualList({
     const arr = new Array<number>(count + 1);
     arr[0] = 0;
     for (let i = 0; i < count; i += 1) {
+      const external = rowHeights?.[i];
       const measured = heightsRef.current.get(keys[i]);
       const est = typeof estimateHeight === "function" ? estimateHeight(i) : estimateHeight;
-      arr[i + 1] = arr[i] + (measured ?? est);
+      arr[i + 1] = arr[i] + (external ?? measured ?? est);
     }
     return arr;
-  }, [keys, count, estimateHeight, heightVersion]);
+  }, [keys, count, estimateHeight, heightVersion, rowHeights]);
   offsetsRef.current = offsets;
 
   let start = 0;
@@ -363,7 +371,9 @@ export function useVirtualList({
     end,
     topSpacer,
     bottomSpacer,
+    offsets,
     getRowRef,
     scrollToIndex,
+    adjustScroll,
   };
 }

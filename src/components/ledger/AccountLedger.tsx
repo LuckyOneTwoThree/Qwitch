@@ -99,6 +99,7 @@ export function AccountLedger({
     threshold: 30,
   });
   const registerRow = virtual.getRowRef;
+  const scrollToIndex = virtual.scrollToIndex;
   const getRowRef = useCallback(
     (accountId: string) => {
       const cache = rowRefCallbacksRef.current;
@@ -205,6 +206,14 @@ export function AccountLedger({
       pendingFocusIndexRef.current = null;
     }
   }, [activeIndex, rows, virtual.start, virtual.end]);
+
+  // 手动领取跳转：目标行可能不在当前虚拟窗口内，先滚动到它所在位置再高亮。
+  useEffect(() => {
+    if (!highlightedAccountId) return;
+    const index = rows.findIndex((row) => row.id === highlightedAccountId);
+    if (index < 0) return;
+    scrollToIndex(index, "center");
+  }, [highlightedAccountId, rows, scrollToIndex]);
 
   const handleRowKeyDown = (index: number, event: React.KeyboardEvent<HTMLDivElement>) => {
     // 只在行本身获得焦点时接管按键，避免抢走行内按钮的空格/回车

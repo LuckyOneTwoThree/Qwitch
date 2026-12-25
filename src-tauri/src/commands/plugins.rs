@@ -69,6 +69,10 @@ pub struct PluginItemDto {
     /// 外部插件已授权的写操作能力；内置插件恒为空。
     #[serde(default)]
     pub permissions: Vec<PluginCapability>,
+    /// 安装时发现的清单告警（如未知字段，`ERR_PLUGIN_UNKNOWN_FIELD|...`）；
+    /// 仅安装命令返回，列表查询为空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 fn record_to_dto(rec: &PluginRecord) -> PluginItemDto {
@@ -120,6 +124,7 @@ fn record_to_dto(rec: &PluginRecord) -> PluginItemDto {
             .as_ref()
             .map(|p| p.requires.tools),
         permissions: Vec::new(),
+        warnings: Vec::new(),
     }
 }
 
@@ -926,6 +931,7 @@ pub async fn install_external_plugin_cmd(
         &hash_preview,
         entry_command.as_deref(),
         base_url.as_deref(),
+        &staged.unknown_fields,
     );
 
     let level = if staged.overrides_builtin {
@@ -980,6 +986,7 @@ pub async fn install_external_plugin_cmd(
     let manifest = staged.manifest.clone();
     let hash = staged.content_hash.clone();
     let overrides_builtin = staged.overrides_builtin;
+    let unknown_fields = staged.unknown_fields.clone();
     let data_dir_commit = data_dir.clone();
     let final_dir =
         tokio::task::spawn_blocking(move || commit_staged_plugin(staged, &data_dir_commit))
@@ -1107,6 +1114,13 @@ pub async fn install_external_plugin_cmd(
         .db
         .plugin_permissions(&manifest.id)
         .unwrap_or_default();
+    if !unknown_fields.is_empty() {
+        dto.warnings.push(format!(
+            "ERR_PLUGIN_UNKNOWN_FIELD|{}: {}",
+            manifest.id,
+            unknown_fields.join(", ")
+        ));
+    }
 
     state.gateway.invalidate_routing_snapshot();
     emit_plugins_updated(&app);

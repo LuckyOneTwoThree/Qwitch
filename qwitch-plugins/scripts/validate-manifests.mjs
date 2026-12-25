@@ -147,7 +147,13 @@ function validateProfile(manifest, fail) {
         fail("egressProfile.authMethods 必须是数组");
       } else {
         for (const method of profile.authMethods) {
-          if (!AUTH_METHODS.has(method)) fail(`未知 authMethod: ${method}`);
+          if (method === "webview_oauth") {
+            fail(
+              "外部插件不支持 authMethods: webview_oauth（仅内置厂商可用，请使用 local_import / token_paste）"
+            );
+          } else if (!AUTH_METHODS.has(method)) {
+            fail(`未知 authMethod: ${method}`);
+          }
         }
       }
       if (!isObject(profile.accountCapabilities)) {

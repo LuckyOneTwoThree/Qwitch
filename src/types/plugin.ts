@@ -74,6 +74,8 @@ export interface PluginItemDto {
   providesTools?: boolean;
   requiresTools?: boolean;
   permissions: PluginCapability[];
+  /** 安装时发现的清单告警（如未知字段）；仅安装命令返回。 */
+  warnings?: string[];
 }
 
 export type CompatibilityLevel = "compatible" | "degraded" | "incompatible";

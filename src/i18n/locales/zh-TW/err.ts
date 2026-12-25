@@ -516,6 +516,8 @@ export const errMessages = {
   "err.plugin_id_reserved": "外掛 ID {detail} 保留給 API 供應商，不能作為外部外掛安裝",
   "err.plugin_entry_unsafe": "外掛 {detail} 的入口命令或參數未通過安全檢驗",
   "err.plugin_min_version": "外掛 {detail} 要求更高版本的 Qwitch（目前版本不符），請先升級再安裝",
+  "err.plugin_auth_method_unsupported": "外掛 {detail} 宣告了外部外掛不支援的登入方式：webview_oauth 僅內建供應商可用，請改用 local_import 或 token_paste",
+  "err.plugin_unknown_field": "外掛 {detail} 含未識別欄位（已按未知欄位忽略，可能是拼寫錯誤）",
   "err.archive_path_control_chars": "壓縮檔路徑包含控制字元",
   "err.archive_path_traversal": "偵測到不合法路徑穿越：{detail}",
   "err.archive_empty_entry": "空路徑項目",

@@ -42,6 +42,35 @@ describe("PluginCenterCard", () => {
     });
   });
 
+  it("安装含未知字段的插件时以 warning 提示告警", async () => {
+    const onToast = vi.fn();
+    h.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_plugins_cmd") return [plugin];
+      if (cmd === "pick_file") return "/tmp/warn.zip";
+      if (cmd === "install_external_plugin_cmd") {
+        return {
+          ...plugin,
+          warnings: ["ERR_PLUGIN_UNKNOWN_FIELD|codex_sub: wireProtocol"],
+        };
+      }
+      return null;
+    });
+    render(<PluginCenterCard isTauriRuntime onToast={onToast} />);
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Codex 订阅").length).toBeGreaterThan(0);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "添加插件" }));
+    fireEvent.click(await screen.findByRole("button", { name: "导入 .zip / .json" }));
+
+    await waitFor(() => {
+      expect(onToast).toHaveBeenCalledWith(
+        expect.stringContaining("wireProtocol"),
+        "warning"
+      );
+    });
+  });
+
   it("卸载外部插件时可选择同时删除账号数据", async () => {
     h.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "list_plugins_cmd") return [plugin];

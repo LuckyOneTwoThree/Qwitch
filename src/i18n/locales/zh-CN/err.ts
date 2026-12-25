@@ -516,6 +516,8 @@ export const errMessages = {
   "err.plugin_id_reserved": "插件 ID {detail} 保留给 API 供应商，不能作为外部插件安装",
   "err.plugin_entry_unsafe": "插件 {detail} 的入口命令或参数未通过安全校验",
   "err.plugin_min_version": "插件 {detail} 要求更高版本的 Qwitch（当前版本不满足），请先升级再安装",
+  "err.plugin_auth_method_unsupported": "插件 {detail} 声明了外部插件不支持的登录方式：webview_oauth 仅内置厂商可用，请改用 local_import 或 token_paste",
+  "err.plugin_unknown_field": "插件 {detail} 含未识别字段（已按未知字段忽略，可能是拼写错误）",
   "err.archive_path_control_chars": "压缩包路径包含控制字符",
   "err.archive_path_traversal": "检测到非法路径穿越：{detail}",
   "err.archive_empty_entry": "空路径条目",

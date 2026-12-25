@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 1309 个错误码。
+共 1312 个错误码。
 
 ## account
 
@@ -1590,6 +1590,9 @@
 | `workbuddy_auth_status_request_failed` | 请求 WorkBuddy 授权状态失败: {detail} | Failed to request WorkBuddy authorization status: {detail} |
 | `workbuddy_bucket_checkin_streak` | 签到累计 (连签 {detail} 天) | Check-in total ({detail}-day streak) |
 | `workbuddy_bucket_checkin_total` | 签到累计积分 | Total check-in credits |
+| `workbuddy_checkin_blocked` | WorkBuddy 签到被安全风控拦截（{detail}），请稍后再试 | WorkBuddy check-in was blocked by security risk control ({detail}); try again later |
+| `workbuddy_checkin_event_ended` | WorkBuddy 签到活动已结束（{detail}） | The WorkBuddy check-in campaign has ended ({detail}) |
+| `workbuddy_checkin_not_eligible` | WorkBuddy 当前账号暂不符合签到资格（{detail}） | This WorkBuddy account is not eligible for check-in ({detail}) |
 | `workbuddy_checkin_response_parse_failed` | 解析 WorkBuddy 签到响应失败: {detail} | Failed to parse WorkBuddy check-in response: {detail} |
 | `workbuddy_checkin_status_error` | 查询 WorkBuddy 签到状态异常 ({detail}) | Unexpected WorkBuddy check-in status response ({detail}) |
 | `workbuddy_checkin_status_query_failed` | 查询签到状态失败 | Failed to query check-in status |

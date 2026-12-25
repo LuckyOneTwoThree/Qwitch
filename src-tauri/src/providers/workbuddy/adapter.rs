@@ -139,6 +139,14 @@ fn decode_jwt_claims(token: &str) -> Option<Value> {
     serde_json::from_slice(&bytes).ok().filter(Value::is_object)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClaimBusinessCode {
+    NotEligible,
+    EventEnded,
+    Blocked,
+    Other,
+}
+
 pub struct WorkBuddyAdapter {
     manifest: AdapterManifest,
     edition: WorkBuddyEdition,
@@ -465,7 +473,8 @@ impl WorkBuddyAdapter {
     }
 
     /// 已签幂等契约（ADAPTER_SPEC）：2xx null body 直接算已签；
-    /// 400/409 必须携带 code 10001 或已签文案；其余状态码一律不算
+    /// 400/409 必须携带 code 10001（国行）/ 1001（国际版官方客户端）或已签文案；
+    /// 其余状态码一律不算
     fn checkin_claim_idempotent(status: u16, body: &Value) -> bool {
         let ok_http = (200..300).contains(&status);
         let idempotent_http = status == 400 || status == 409;
@@ -475,7 +484,10 @@ impl WorkBuddyAdapter {
         if !(ok_http || idempotent_http) {
             return false;
         }
-        if body.get("code").and_then(|v| v.as_i64()) == Some(10001) {
+        if matches!(
+            body.get("code").and_then(|v| v.as_i64()),
+            Some(10001 | 1001)
+        ) {
             return true;
         }
         let msg = body
@@ -484,6 +496,29 @@ impl WorkBuddyAdapter {
             .and_then(|v| v.as_str())
             .unwrap_or("");
         crate::adapter::common::is_idempotent_claimed_phrase(msg)
+    }
+
+    fn claim_business_code_message(body: &Value) -> Option<(i64, String)> {
+        let code = body.get("code").and_then(|v| v.as_i64())?;
+        if code == 0 {
+            return None;
+        }
+        let msg = body
+            .get("msg")
+            .or_else(|| body.get("message"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("ERR_WORKBUDDY_CLAIM_FAILED")
+            .to_string();
+        Some((code, msg))
+    }
+
+    fn classify_claim_business_code(code: i64) -> ClaimBusinessCode {
+        match code {
+            1002 => ClaimBusinessCode::NotEligible,
+            1003 => ClaimBusinessCode::EventEnded,
+            11140 => ClaimBusinessCode::Blocked,
+            _ => ClaimBusinessCode::Other,
+        }
     }
 
     fn format_display_identity(
@@ -948,6 +983,17 @@ impl WorkBuddyAdapter {
         }
 
         let data = dig_data(body);
+        let checkin_total_credits = parse_json_f64(data.get("total_credits")).unwrap_or(0.0);
+        let streak_days = data
+            .get("streak_days")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let active = data.get("active");
+        if active.and_then(|v| v.as_bool()) == Some(false)
+            || active.and_then(|v| v.as_i64()) == Some(0)
+        {
+            return Ok((ClaimStatus::Unsupported, checkin_total_credits, streak_days));
+        }
         let claim_status = match data.get("today_checked_in") {
             Some(v) if v.as_bool() == Some(true) || v.as_i64() == Some(1) => ClaimStatus::Claimed,
             Some(v) if v.as_bool() == Some(false) || v.as_i64() == Some(0) => {
@@ -955,11 +1001,6 @@ impl WorkBuddyAdapter {
             }
             _ => ClaimStatus::Unknown,
         };
-        let checkin_total_credits = parse_json_f64(data.get("total_credits")).unwrap_or(0.0);
-        let streak_days = data
-            .get("streak_days")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
         Ok((claim_status, checkin_total_credits, streak_days))
     }
 
@@ -2012,20 +2053,48 @@ impl ToolAdapter for WorkBuddyAdapter {
             });
         }
 
-        if !status.is_success() {
-            return Err(map_http_status(status, "ERR_WORKBUDDY_CTX_DAILY_CHECKIN"));
+        // 国际版官方客户端在 HTTP 400/200 的业务码里区分：1002 不符合资格、1003 活动结束、
+        // 11140 安全风控拦截；这些响应体里的 msg 才是用户需要看到的真实原因。
+        // 5xx 仍按 HTTP 错误处理，避免把服务端故障误判为业务拒绝。
+        if !status.is_server_error() {
+            if let Some((c, msg)) = Self::claim_business_code_message(&body) {
+                match Self::classify_claim_business_code(c) {
+                    ClaimBusinessCode::NotEligible => {
+                        return Ok(ClaimResult {
+                            claimed: false,
+                            follow_up: crate::adapter::ClaimFollowUp::None,
+                            reward_summary: format!("ERR_WORKBUDDY_CHECKIN_NOT_ELIGIBLE|{msg}"),
+                            reward: None,
+                            updated_quota: Some(current),
+                        });
+                    }
+                    ClaimBusinessCode::EventEnded => {
+                        return Ok(ClaimResult {
+                            claimed: false,
+                            follow_up: crate::adapter::ClaimFollowUp::None,
+                            reward_summary: format!("ERR_WORKBUDDY_CHECKIN_EVENT_ENDED|{msg}"),
+                            reward: None,
+                            updated_quota: Some(current),
+                        });
+                    }
+                    ClaimBusinessCode::Blocked => {
+                        return Err(AdapterError::Unified {
+                            code: UnifiedErrorCode::NetworkError,
+                            message: format!("ERR_WORKBUDDY_CHECKIN_BLOCKED|{c} / {msg}"),
+                        });
+                    }
+                    ClaimBusinessCode::Other => {
+                        return Err(AdapterError::Unified {
+                            code: UnifiedErrorCode::NetworkError,
+                            message: format!("ERR_WORKBUDDY_CLAIM_ERROR|{c} / {msg}"),
+                        });
+                    }
+                }
+            }
         }
 
-        if let Some(c) = code.filter(|&c| c != 0) {
-            let msg = body
-                .get("msg")
-                .or_else(|| body.get("message"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("ERR_WORKBUDDY_CLAIM_FAILED");
-            return Err(AdapterError::Unified {
-                code: UnifiedErrorCode::NetworkError,
-                message: format!("ERR_WORKBUDDY_CLAIM_ERROR|{c} / {msg}"),
-            });
+        if !status.is_success() {
+            return Err(map_http_status(status, "ERR_WORKBUDDY_CTX_DAILY_CHECKIN"));
         }
 
         let data = dig_data(&body);
@@ -2328,6 +2397,13 @@ mod tests {
         let (cs3, _, _) = WorkBuddyAdapter::parse_checkin_status_from_body(&claimed).unwrap();
         assert_eq!(cs3, ClaimStatus::Claimed);
 
+        let inactive = serde_json::json!({
+            "code": 0,
+            "data": { "active": false, "today_checked_in": false }
+        });
+        let (cs4, _, _) = WorkBuddyAdapter::parse_checkin_status_from_body(&inactive).unwrap();
+        assert_eq!(cs4, ClaimStatus::Unsupported);
+
         let err_body = serde_json::json!({ "code": 401, "msg": "token expired" });
         assert!(matches!(
             WorkBuddyAdapter::parse_checkin_status_from_body(&err_body),
@@ -2344,6 +2420,11 @@ mod tests {
         let body = serde_json::json!({ "code": 10001, "msg": "already checked in" });
         assert!(WorkBuddyAdapter::checkin_claim_idempotent(400, &body));
         assert!(WorkBuddyAdapter::checkin_claim_idempotent(409, &body));
+        // 国际版官方客户端 mapCheckinStatus：1001 = AlreadyClaimed
+        let intl_body = serde_json::json!({ "code": 1001, "msg": "already checked in" });
+        assert!(WorkBuddyAdapter::checkin_claim_idempotent(400, &intl_body));
+        assert!(WorkBuddyAdapter::checkin_claim_idempotent(200, &intl_body));
+        assert!(!WorkBuddyAdapter::checkin_claim_idempotent(500, &intl_body));
         // null body（含空响应）= 已签幂等仅限 2xx；400/409 空 body 不得吞错
         assert!(WorkBuddyAdapter::checkin_claim_idempotent(
             200,
@@ -2376,6 +2457,47 @@ mod tests {
             500,
             &server_err
         ));
+    }
+
+    #[test]
+    fn claim_business_code_classification_and_message() {
+        assert_eq!(
+            WorkBuddyAdapter::classify_claim_business_code(1002),
+            ClaimBusinessCode::NotEligible
+        );
+        assert_eq!(
+            WorkBuddyAdapter::classify_claim_business_code(1003),
+            ClaimBusinessCode::EventEnded
+        );
+        assert_eq!(
+            WorkBuddyAdapter::classify_claim_business_code(11140),
+            ClaimBusinessCode::Blocked
+        );
+        assert_eq!(
+            WorkBuddyAdapter::classify_claim_business_code(9999),
+            ClaimBusinessCode::Other
+        );
+
+        let blocked = serde_json::json!({
+            "code": 11140,
+            "msg": "This check-in was blocked for security reasons. Please try again later."
+        });
+        assert_eq!(
+            WorkBuddyAdapter::claim_business_code_message(&blocked),
+            Some((
+                11140,
+                "This check-in was blocked for security reasons. Please try again later."
+                    .to_string()
+            ))
+        );
+        assert_eq!(
+            WorkBuddyAdapter::claim_business_code_message(&serde_json::json!({ "code": 0 })),
+            None
+        );
+        assert_eq!(
+            WorkBuddyAdapter::claim_business_code_message(&Value::Null),
+            None
+        );
     }
 
     struct TempDirHost {

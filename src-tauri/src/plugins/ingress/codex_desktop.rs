@@ -146,11 +146,11 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
     }
 
     fn display_name(&self) -> &'static str {
-        "Codex (CLI & 桌面版)"
+        "Codex (CLI & Desktop)"
     }
 
     fn subtitle(&self) -> &'static str {
-        "Codex CLI / Desktop · 独立 [model_providers.qwitch] Responses 端点"
+        "Codex CLI / Desktop · dedicated [model_providers.qwitch] Responses endpoint"
     }
 
     fn protocol(&self) -> WireProtocolKind {
@@ -190,7 +190,7 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
         _is_drifted: bool,
     ) -> (String, String) {
         let catalog_lines = if exposed.is_empty() {
-            "#   - (未挂载号池)".to_string()
+            include_str!("snippets/codex_catalog_empty.txt").to_string()
         } else {
             exposed
                 .iter()
@@ -203,12 +203,13 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        let before =
-            "# ~/.codex/config.toml\nmodel = \"gpt-5.4\"\n# 未写入 Qwitch provider".to_string();
+        let before = include_str!("snippets/codex_before.txt").to_string();
         let default_wire_escaped = escape_toml_basic_string(default_wire);
-        let after = format!(
-            "# ~/.codex/config.toml\n# qwitch:managed-start\nmodel_provider = \"qwitch\"\nmodel = \"{default_wire_escaped}\"\nmodel_catalog_json = \"~/.codex/qwitch_models.json\"\n# qwitch:managed-end\n\n[model_providers.qwitch]\nname = \"Qwitch Multi-Pool Gateway\"\nbase_url = \"{base_url}/v1\"\nwire_api = \"responses\"\nexperimental_bearer_token = \"{token}\"\nhttp_headers = {{ \"x-openai-actor-authorization\" = \"qwitch\" }}\nrequires_openai_auth = true\nstream_idle_timeout_ms = 600000\n# Catalog 模型清单:\n{catalog_lines}"
-        );
+        let after = include_str!("snippets/codex_after.txt")
+            .replace("{default_wire_escaped}", &default_wire_escaped)
+            .replace("{base_url}", base_url)
+            .replace("{token}", token)
+            .replace("{catalog_lines}", &catalog_lines);
         (before, after)
     }
 

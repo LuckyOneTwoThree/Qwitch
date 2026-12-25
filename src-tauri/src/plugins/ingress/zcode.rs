@@ -51,7 +51,7 @@ fn write_zcode_provider(
         if let Some(provider) = provider {
             provider.insert(
                 "qwitch".into(),
-                json!({"name": "Qwitch 号池网关", "kind": "anthropic", "options": {"apiKey": token, "baseURL": base_url}, "enabled": true, "source": "custom", "models": models}),
+                json!({"name": "Qwitch Pool Gateway", "kind": "anthropic", "options": {"apiKey": token, "baseURL": base_url}, "enabled": true, "source": "custom", "models": models}),
             );
         }
     }
@@ -94,7 +94,7 @@ fn write_zcode_provider(
                     arr.retain(|v| v.get("providerId").and_then(Value::as_str) != Some("qwitch"));
                     arr.push(json!({
                         "providerId": "qwitch",
-                        "providerName": "Qwitch 号池网关",
+                        "providerName": "Qwitch Pool Gateway",
                         "enabled": true,
                         "config": {
                             "group": "standard-personal",
@@ -215,7 +215,7 @@ impl BuiltinAgentLogic for ZcodePlugin {
     }
 
     fn subtitle(&self) -> &'static str {
-        "ZCode 桌面版 · Anthropic Messages 自定义 provider"
+        "ZCode Desktop · Anthropic Messages custom provider"
     }
 
     fn protocol(&self) -> WireProtocolKind {
@@ -251,7 +251,7 @@ impl BuiltinAgentLogic for ZcodePlugin {
         _is_drifted: bool,
     ) -> (String, String) {
         let after_json = json!({
-            "provider": {"qwitch": {"name": "Qwitch 号池网关", "kind": "anthropic", "options": {"apiKey": token, "baseURL": base_url}, "enabled": true, "source": "custom"}}
+            "provider": {"qwitch": {"name": "Qwitch Pool Gateway", "kind": "anthropic", "options": {"apiKey": token, "baseURL": base_url}, "enabled": true, "source": "custom"}}
         });
         (
             "// ~/.zcode/v2/config.json".to_string(),

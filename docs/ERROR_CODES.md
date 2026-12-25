@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 970 个错误码。
+共 1085 个错误码。
 
 ## account
 
@@ -32,14 +32,20 @@
 | Key | zh-CN | en |
 |---|---|---|
 | `adapter_auth_expired_401` | {detail}：登录态已过期（HTTP 401） | {detail}: the sign-in state expired (HTTP 401). |
+| `adapter_auth_expired_hint` | 登录态已过期 | Login session expired |
 | `adapter_business_code` | 业务码错误：{detail} | Business error code: {detail} |
 | `adapter_forbidden_403` | {detail}：服务端拒绝访问（HTTP 403） | {detail}: the server denied access (HTTP 403). |
 | `adapter_json_invalid` | JSON 格式无效: {detail} | Invalid JSON: {detail} |
 | `adapter_list_read_failed` | 读取适配器列表失败：{detail} | Failed to read the adapter list: {detail} |
 | `adapter_not_registered` | 适配器 {detail} 尚未注册 | Adapter {detail} is not registered |
 | `adapter_rate_limited_429` | {detail}：请求过于频繁（HTTP 429） | {detail}: too many requests (HTTP 429). |
+| `adapter_rate_limited_hint` | 请求过于频繁被限流 | Too many requests; rate limited |
+| `adapter_redirect_limit` | 上游重定向次数过多，已中止 | Too many upstream redirects; aborted |
+| `adapter_redirect_missing_previous` | 重定向缺少来源 URL | Redirect is missing the previous URL |
+| `adapter_risk_triggered_hint` | 触发平台风控或无权限 | Platform risk control triggered or permission denied |
 | `adapter_unknown_business_error` | 未知业务错误 | Unknown business error |
 | `adapter_unknown_error` | 未知错误 | Unknown error |
+| `adapter_unsafe_redirect` | 上游返回不安全或跨主机重定向（{detail}），为避免认证头泄露已拒绝跟随 | Upstream returned an unsafe or cross-host redirect ({detail}); refused to follow it to avoid leaking auth headers |
 
 ## agent
 
@@ -468,11 +474,17 @@
 |---|---|---|
 | `external_adapter_entry_check_failed` | 外部适配器 {detail} 入口校验失败，已拒绝执行 | External adapter {detail} failed the entry-point check and was not executed. |
 | `external_adapter_exec_failed` | 外部适配器执行异常：{detail} | External adapter execution failed: {detail} |
+| `external_adapter_exited` | 外部适配器 {detail} 异常退出 | External adapter {detail} exited abnormally |
+| `external_adapter_hash_changed` | 外部适配器 {detail} 内容在启动后发生变更（哈希不一致），已拒绝执行 | External adapter {detail} content changed after startup (hash mismatch); execution refused |
+| `external_adapter_id_mismatch` | 外部适配器 {detail} 返回的 JSON-RPC id 缺失或不匹配 | External adapter {detail} returned a missing or mismatched JSON-RPC id |
 | `external_adapter_integrity_failed` | 外部适配器完整性校验失败：{detail} | External adapter integrity check failed: {detail} |
+| `external_adapter_no_response` | 外部适配器 {detail} 未返回 JSON-RPC 响应 | External adapter {detail} returned no JSON-RPC response |
 | `external_adapter_output_limit` | 外部适配器 {detail} 输出超过 1MB 上限，已中止 | External adapter {detail} exceeded the 1 MB output limit and was stopped. |
 | `external_adapter_response_parse_failed` | 解析外部适配器响应失败：{detail} | Failed to parse the external adapter response: {detail} |
 | `external_adapter_returned_error` | 外部适配器返回错误 | The external adapter returned an error. |
 | `external_adapter_start_failed` | 启动外部适配器失败：{detail} | Failed to start the external adapter: {detail} |
+| `external_adapter_timeout` | 外部适配器 {detail} 执行超时 | External adapter {detail} execution timed out |
+| `external_adapter_tool_id_mismatch` | 外部适配器 {detail} 返回的 tool_id 与插件 ID 不匹配，已拒绝导入 | External adapter {detail} returned a tool_id that does not match the plugin ID; import refused |
 | `external_claim_result_invalid` | 外部适配器返回领取结果格式无效：{detail} | The external adapter returned a malformed claim result: {detail} |
 | `external_credential_invalid` | 外部适配器返回凭据格式无效：{detail} | The external adapter returned malformed credentials: {detail} |
 | `external_dir_too_many_files` | 外部插件文件数量超过上限（{detail} 个） | The external plugin has too many files (limit: {detail}) |
@@ -589,6 +601,29 @@
 |---|---|---|
 | `inference_probe_failed` | 推理通路校验失败（HTTP {detail}） | Inference probe failed (HTTP {detail}). |
 | `inference_probe_request_failed` | 推理通路请求失败：{detail} | Inference probe request failed: {detail} |
+
+## ingress
+
+| Key | zh-CN | en |
+|---|---|---|
+| `ingress_config_empty_models` | {detail} 配置的 models 为空 | {detail} config has empty models |
+| `ingress_config_invalid_json` | 配置不是合法 JSON：{detail} | Config is not valid JSON: {detail} |
+| `ingress_config_invalid_jsonc` | 配置不是合法 JSONC：{detail} | Config is not valid JSONC: {detail} |
+| `ingress_config_missing_base_url` | {detail} 配置缺少 baseURL | {detail} config is missing baseURL |
+| `ingress_config_missing_qwitch` | {detail} 配置缺少 qwitch provider 段（provider 段代际选错会被静默忽略） | {detail} config is missing the qwitch provider section (a wrong provider-section generation is silently ignored) |
+| `ingress_config_model_not_qwitch` | {detail} 顶层 model 未指向本应用写入的 provider | {detail} top-level model does not point to the provider written by Qwitch |
+| `ingress_config_read_failed` | 读取配置失败：{detail} | Failed to read config: {detail} |
+| `ingress_declarative_drift` | 检测到配置缺少必需内容，建议重新同步写入: {detail} | Detected missing required content in the config; re-sync to write it again: {detail} |
+| `ingress_declarative_restart_hint` | 配置已更新，重启目标客户端后生效 | Configuration updated; restart the target client to apply |
+| `ingress_jsonc_parse_failed` | 无法解析 JSONC：{detail}（请先修复该文件语法，Qwitch 不会清空你的原有配置） | Failed to parse JSONC: {detail} (fix the file syntax first; Qwitch will not clear your existing config) |
+| `ingress_original_config_read_failed` | 读取原始配置失败: {detail} | Failed to read the original config: {detail} |
+| `ingress_plugin_not_found` | 未找到已启用的入口插件：{detail} | No enabled ingress plugin found: {detail} |
+| `ingress_restart_exe_not_found` | 未能定位 {detail} 的可执行文件路径，已取消重启，请手动重启客户端 | Could not locate the executable path for {detail}; restart cancelled, please restart the client manually |
+| `ingress_restart_failed` | 重新启动客户端失败: {detail} | Failed to restart client: {detail} |
+| `ingress_restart_hint` | 配置已更新，重启后生效 | Configuration updated; restart to apply |
+| `ingress_runtime_missing` | 未检测到 Bun/Node | Bun/Node not detected |
+| `ingress_runtime_node_fallback` | Node {detail} (回退) | Node {detail} (fallback) |
+| `ingress_write_config_rolled_back` | 写入 Agent 配置失败，已回滚原有配置：{detail} | Failed to write agent config; the original config was rolled back: {detail} |
 
 ## invalid
 
@@ -843,9 +878,38 @@
 
 | Key | zh-CN | en |
 |---|---|---|
+| `platform_autostart_dev_mode_blocked` | 当前为开发模式（非 .app 包），不支持开机自启；请用打包后的 Qwitch.app 开启 | Running in development mode (not an .app bundle); startup at login is unavailable. Use the packaged Qwitch.app instead. |
+| `platform_autostart_dev_mode_hint` | 当前为开发模式运行，开机自启仅对打包后的 Qwitch.app 生效。 | Running in development mode; startup at login only applies to the packaged Qwitch.app. |
+| `platform_autostart_dir_create_failed` | 创建 autostart 目录失败: {detail} | Failed to create the autostart directory: {detail} |
+| `platform_autostart_dir_not_found` | 无法定位 autostart 目录 | Could not locate the autostart directory |
+| `platform_autostart_path_mismatch` | 系统开机自启配置与当前应用路径不一致，建议关闭后重新开启此开关以更新。 | The system startup configuration does not match the current application path; turn this switch off and on again to update it. |
+| `platform_autostart_register_failed` | 注册开机自启失败（{detail}）。请到「系统设置 → 通用 → 登录项与扩展」检查 Qwitch 是否被禁用，或在弹出的系统确认里选择允许 | Failed to register startup at login ({detail}). Open System Settings → General → Login Items & Extensions to check whether Qwitch is disabled, or choose Allow in the system prompt. |
+| `platform_autostart_remove_failed` | 移除开机自启配置失败: {detail} | Failed to remove the startup configuration: {detail} |
+| `platform_autostart_write_failed` | 写入开机自启配置失败: {detail} | Failed to write the startup configuration: {detail} |
+| `platform_client_launch_failed` | 启动客户端失败 (open exit {detail}) | Failed to launch client (open exit {detail}) |
 | `platform_client_path_resolve_failed` | 客户端路径无法解析：{detail} | Could not resolve the client path: {detail} |
+| `platform_client_stop_failed` | 无法关闭正在运行的 {detail} 客户端，请手动退出后重试 | Could not close the running {detail} client; quit it manually and try again |
+| `platform_current_exe_failed` | 无法获取当前程序路径: {detail} | Could not get the current executable path: {detail} |
+| `platform_data_dir_resolve_failed` | 无法解析数据目录，不能托管主密钥: {detail} | Could not resolve the data directory; cannot manage the master key: {detail} |
+| `platform_home_dir_not_found` | 无法读取 HOME 目录，不能配置 macOS 开机自启 | Could not read the HOME directory; cannot configure macOS startup at login |
+| `platform_launch_agents_dir_create_failed` | 创建 LaunchAgents 目录失败: {detail} | Failed to create the LaunchAgents directory: {detail} |
+| `platform_launch_agents_dir_not_found` | 无法定位 LaunchAgents 目录 | Could not locate the LaunchAgents directory |
+| `platform_launchctl_bootstrap_failed` | 执行 launchctl bootstrap 失败: {detail} | Failed to run launchctl bootstrap: {detail} |
+| `platform_launchctl_exit_code` | launchctl 退出码 {detail} | launchctl exit code {detail} |
+| `platform_legacy_key_migration_write_failed` | 历史钥匙串密钥迁移落盘失败，为避免重启后密钥不可用已中止启动 | Failed to persist the migrated legacy keychain key; startup was aborted to avoid an unusable key after restart |
+| `platform_linux_autostart_missing` | 未找到 Linux 开机自启配置（autostart），建议关闭后重新开启此开关。 | Linux startup configuration (autostart) was not found; turn this switch off and on again. |
+| `platform_linux_config_dir_not_found` | 无法定位用户配置目录，不能配置 Linux 开机自启 | Could not locate the user config directory; cannot configure Linux startup at login |
+| `platform_macos_autostart_missing` | 未找到 macOS 开机自启配置（LaunchAgents），建议关闭后重新开启此开关。 | macOS startup configuration (LaunchAgents) was not found; turn this switch off and on again. |
+| `platform_macos_login_item_disabled` | macOS 系统已禁用 Qwitch 登录项，请前往「系统设置 → 通用 → 登录项与扩展」启用 Qwitch 后再重试 | macOS has disabled the Qwitch login item. Open System Settings → General → Login Items & Extensions, enable Qwitch, and try again. |
+| `platform_macos_login_item_disabled_hint` | macOS 系统设置已禁用 Qwitch 的登录项，请前往「系统设置 → 通用 → 登录项与扩展」重新允许，或关闭后再开启此开关。 | macOS System Settings has disabled the Qwitch login item. Open System Settings → General → Login Items & Extensions to allow it again, or turn this switch off and on. |
+| `platform_master_key_fingerprint_conflict` | 检测到主密钥可以解密数据库凭据，但与本地 key_id 指纹文件冲突（可能是部分备份恢复遗留了旧 key_id）。已保留全部密钥与数据文件并拒绝启动，请核对后清理错误的 key_id 或恢复一致的备份。 | The master key can decrypt database credentials but conflicts with the local key_id fingerprint file (a partial backup restore may have left an old key_id). All keys and data files were preserved and startup was refused; verify and remove the wrong key_id or restore a consistent backup. |
+| `platform_master_key_missing` | 检测到已有 Qwitch 加密数据，但没有可验证匹配的主密钥（系统钥匙串、历史钥匙串及 master.key 均缺失或与数据库不匹配）。已保留全部现有密钥文件并拒绝启动，请恢复正确的钥匙串条目或 master.key 备份后重试。 | Existing encrypted Qwitch data was found, but no verifiable matching master key is available (the system keychain, legacy keychain, and master.key are all missing or do not match the database). All existing key files were preserved and startup was refused; restore the correct keychain entry or master.key backup and try again. |
+| `platform_master_key_persist_failed` | 无法持久化主密钥到钥匙串或数据目录 | Could not persist the master key to the keychain or data directory |
+| `platform_master_key_sample_decrypt_failed` | 检测到 key_id 指纹与候选主密钥匹配，但无法解密数据库中的抽样凭据（数据库可能与密钥备份来自不同时期或凭据已损坏）。已保留全部文件并拒绝启动，请恢复对应时期的钥匙串条目或 master.key 备份。 | The key_id fingerprint matches a candidate master key, but the sampled database credentials cannot be decrypted (the database and key backup may be from different periods, or the credentials are corrupted). All files were preserved and startup was refused; restore the keychain entry or master.key backup from the matching period. |
 | `platform_process_check_failed` | 检测进程失败：{detail} | Failed to check the process: {detail} |
+| `platform_reg_add_failed` | 执行 reg add 失败: {detail} | Failed to run reg add: {detail} |
 | `platform_unknown_tool` | 未知或不支持的工具：{detail} | Unknown or unsupported tool: {detail} |
+| `platform_windows_autostart_reg_failed` | 写入 Windows 开机自启注册表失败: {detail} | Failed to write the Windows startup registry entry: {detail} |
 
 ## plugin
 
@@ -857,15 +921,36 @@
 | `plugin_auth_method_unsupported` | 插件 {detail} 声明了外部插件不支持的登录方式：webview_oauth 仅内置厂商可用，请改用 local_import 或 token_paste | Plugin {detail} declares an auth method unsupported for external plugins: webview_oauth is available to built-in providers only; use local_import or token_paste |
 | `plugin_background_task_failed` | 后台任务执行失败：{detail} | Background task failed: {detail} |
 | `plugin_backup_old_dir_failed` | 备份旧版插件目录失败：{detail} | Failed to back up the old plugin directory: {detail} |
+| `plugin_build_daemon_stream_response_failed` | 构造插件 daemon 流式响应失败: {detail} | Failed to build plugin daemon streaming response: {detail} |
+| `plugin_build_stream_response_failed` | 构造插件流式响应失败: {detail} | Failed to build plugin streaming response: {detail} |
 | `plugin_builtin_cannot_delete` | 默认内置插件不可物理删除，请改用「停用」开关 | Default built-in plugins cannot be deleted; use the disable switch instead |
 | `plugin_builtin_no_trust` | 内置插件无需授权 | Built-in plugins do not require trust confirmation |
 | `plugin_builtin_transport_forbidden` | 插件 {detail} 不得声明 transport=builtin：内置传输只能由 Qwitch 自身提供 | Plugin {detail} must not declare transport=builtin; built-in transports are provided by Qwitch only |
+| `plugin_capability_client_switch` | 桌面端冷切 | Desktop client switch |
+| `plugin_capability_daily_claim` | 每日签到 | Daily check-in |
+| `plugin_chunk_decode_failed` | 解码插件 chunk 失败: {detail} | Failed to decode plugin chunk: {detail} |
+| `plugin_claim_parse_failed` | 解析插件返回的签到结果失败: {detail} | Failed to parse the check-in result returned by the plugin: {detail} |
 | `plugin_cleanup_failed` | 清理插件数据失败：{detail} | Failed to clean up plugin data: {detail} |
 | `plugin_credential_parse_failed` | 解析插件返回的凭据失败：{detail} | Failed to parse the credentials returned by the plugin: {detail} |
+| `plugin_credential_tool_id_mismatch` | 插件返回的凭据 tool_id（{detail}）与当前插件不匹配 | Credential tool_id returned by the plugin ({detail}) does not match the current plugin |
 | `plugin_current_version_read_failed` | 读取当前 Qwitch 版本失败：{detail} | Failed to read the current Qwitch version: {detail} |
 | `plugin_daemon_acquire_timeout` | 等待插件 daemon 并发槽位超时 | Timed out waiting for a plugin daemon concurrency slot. |
 | `plugin_daemon_backpressure` | 插件 daemon 响应背压超限，已中止请求 | Plugin daemon response exceeded backpressure limits and was aborted. |
+| `plugin_daemon_ended_before_head` | 插件 daemon 在返回 head 前结束 | Plugin daemon ended before returning head |
+| `plugin_daemon_exited` | 插件 daemon 已退出 | Plugin daemon has exited |
+| `plugin_daemon_lock_poisoned` | 插件 daemon 锁异常 | Plugin daemon lock is poisoned |
+| `plugin_daemon_missing_stdin` | 插件 {detail} daemon 缺少 stdin | Plugin {detail} daemon is missing stdin |
+| `plugin_daemon_missing_stdout` | 插件 {detail} daemon 缺少 stdout | Plugin {detail} daemon is missing stdout |
+| `plugin_daemon_no_response` | 插件 daemon 未返回响应 | Plugin daemon returned no response |
+| `plugin_daemon_process_exited` | 插件 daemon 进程已退出 | Plugin daemon process exited |
+| `plugin_daemon_request_missing_id` | daemon 请求缺少 id | Daemon request is missing an id |
+| `plugin_daemon_response_timeout` | 插件 daemon 响应超时 | Plugin daemon response timed out |
+| `plugin_daemon_returned_error` | 插件 daemon 返回错误 | Plugin daemon returned an error |
+| `plugin_daemon_semaphore_closed` | daemon 并发信号量已关闭 | Daemon concurrency semaphore is closed |
 | `plugin_daemon_shutdown` | 插件 daemon 已被关闭 | Plugin daemon has been shut down. |
+| `plugin_daemon_start_failed` | 启动插件 daemon 失败: {detail} | Failed to start plugin daemon: {detail} |
+| `plugin_daemon_write_failed` | 插件 daemon 写入失败或已关闭 | Plugin daemon write failed or the daemon is closed |
+| `plugin_daemon_write_request_failed` | 插件 daemon 写入请求失败 | Failed to write the request to the plugin daemon |
 | `plugin_dir_create_failed` | 创建插件目录失败：{detail} | Failed to create the plugin directory: {detail} |
 | `plugin_dir_delete_failed` | 删除插件目录失败：{detail} | Failed to delete the plugin directory: {detail} |
 | `plugin_dir_iter_failed` | 遍历插件目录失败：{detail} | Failed to iterate the plugin directory: {detail} |
@@ -876,8 +961,12 @@
 | `plugin_dir_too_large` | 插件目录总大小超过 32MB 上限 | The plugin folder exceeds the 32 MB limit |
 | `plugin_direction_unknown` | 未知插件方向：{detail} | Unknown plugin direction: {detail} |
 | `plugin_disabled` | 插件已停用，无法执行该操作：{detail} | Plugin is disabled and cannot perform this action: {detail} |
+| `plugin_discover_models_no_response` | 插件 {detail} 未返回 discover_models 响应 | Plugin {detail} returned no discover_models response |
+| `plugin_discover_models_timeout` | 插件 {detail} discover_models 超时 | Plugin {detail} discover_models timed out |
 | `plugin_egress_transport_unbuildable` | 插件 {detail} 声明为出口插件，但无法构建出口 transport（请检查 egressProfile / declarativeHttp 或 entry） | Plugin {detail} is declared as an egress plugin but its egress transport cannot be built (check egressProfile / declarativeHttp or entry) |
 | `plugin_entry_unsafe` | 插件 {detail} 的入口命令或参数未通过安全校验 | The entry command or arguments of plugin {detail} failed the safety check |
+| `plugin_execution_timeout` | 外部插件 {detail} 执行超时 | External plugin {detail} execution timed out |
+| `plugin_exited_before_head` | 外部插件 {detail} 未发送 head 即退出 | External plugin {detail} exited before sending head |
 | `plugin_external_uninstall_directly` | 外部插件请直接卸载 | Uninstall the external plugin directly |
 | `plugin_external_use_import` | 外部插件请通过导入添加 | Add external plugins through import instead |
 | `plugin_external_use_uninstall` | 外部插件请使用卸载 | Uninstall external plugins instead |
@@ -897,11 +986,14 @@
 | `plugin_id_reserved` | 插件 ID {detail} 保留给 API 供应商，不能作为外部插件安装 | Plugin ID {detail} is reserved for API providers and cannot be installed as an external plugin |
 | `plugin_id_token_conflict` | 插件 ID {detail} 与内置 Agent 的网关绑定令牌冲突，请更换 ID | Plugin ID {detail} collides with a built-in Agent's gateway bind token; choose another ID |
 | `plugin_import_type_unsupported` | 仅支持导入插件目录、.zip 压缩包或声明式 .json 文件 | Only a plugin folder, a .zip archive, or a declarative .json file can be imported |
+| `plugin_inference_failed` | 外部插件推理失败 | External plugin inference failed |
 | `plugin_inner_dir_iter_failed` | 遍历内层目录失败：{detail} | Failed to iterate the inner directory: {detail} |
 | `plugin_inner_dir_read_failed` | 读取内层目录失败：{detail} | Failed to read the inner directory: {detail} |
 | `plugin_inner_file_promote_failed` | 提升内层文件失败：{detail} | Failed to promote the inner file: {detail} |
 | `plugin_install_confirm_failed` | 安装确认框执行失败：{detail} | The install confirmation dialog failed: {detail} |
 | `plugin_install_dialog_failed` | 调度安装确认框失败：{detail} | Failed to open the install confirmation dialog: {detail} |
+| `plugin_integrity_check_failed` | 外部插件完整性校验失败: {detail} | External plugin integrity check failed: {detail} |
+| `plugin_integrity_task_failed` | 插件完整性校验任务失败: {detail} | Plugin integrity check task failed: {detail} |
 | `plugin_json_parse_failed` | 解析插件 JSON 失败：{detail} | Failed to parse the plugin JSON: {detail} |
 | `plugin_line_too_long` | 插件单行输出超过 {detail} 字节上限 | A single line of plugin output exceeds {detail} bytes |
 | `plugin_list_failed` | 读取插件列表失败：{detail} | Failed to read the plugin list: {detail} |
@@ -910,6 +1002,12 @@
 | `plugin_metadata_read_failed` | 读取文件元数据失败：{detail} | Failed to read file metadata: {detail} |
 | `plugin_method_failed` | 插件 {detail} 返回失败 | Plugin {detail} returned a failure. |
 | `plugin_min_version` | 插件 {detail} 要求更高版本的 Qwitch（当前版本不满足），请先升级再安装 | Plugin {detail} requires a newer Qwitch version; upgrade before installing |
+| `plugin_min_version_invalid` | 插件 minQwitchVersion 非法: {detail} | Plugin minQwitchVersion is invalid: {detail} |
+| `plugin_missing_done_frame` | 外部插件 {detail} 未发送 done 结束帧 | External plugin {detail} did not send a done frame |
+| `plugin_model_list_parse_failed` | 解析模型列表失败: {detail} | Failed to parse model list: {detail} |
+| `plugin_no_error_message` | 未提供错误信息 | No error message provided |
+| `plugin_no_response_for_method` | 插件未返回响应: {detail} | Plugin returned no response: {detail} |
+| `plugin_no_stdout` | 插件无标准输出 | Plugin has no standard output |
 | `plugin_not_added` | 插件尚未添加，请先添加 | The plugin has not been added yet; add it first |
 | `plugin_not_added_id` | 插件未添加：{detail} | Plugin not added: {detail} |
 | `plugin_not_found` | 找不到插件：{detail} | Plugin not found: {detail} |
@@ -918,17 +1016,29 @@
 | `plugin_order_stale` | 排序列表与当前插件集合不一致，请刷新后重试 | The ordering list no longer matches the current plugin set; refresh and try again |
 | `plugin_order_write_failed` | 写入插件顺序失败：{detail} | Failed to save the plugin order: {detail} |
 | `plugin_output_read_failed` | 读取插件输出失败：{detail} | Failed to read plugin output: {detail} |
+| `plugin_output_too_large` | 外部插件输出超过 64MB 上限 | External plugin output exceeded the 64MB limit |
 | `plugin_path_missing` | 插件路径不存在：{detail} | Plugin path does not exist: {detail} |
+| `plugin_permission_allowed` | 外部插件 {detail} 获准执行该操作 | External plugin {detail} was allowed to perform this operation |
+| `plugin_permission_denied` | 外部插件 {detail} 未获授权执行该操作，请在插件中心授权后重试 | External plugin {detail} is not authorized to perform this operation; grant permission in the Plugin Center and try again |
 | `plugin_purge_only_removed` | 只能清理已移除插件的残留数据 | Only residual data of removed plugins can be purged |
+| `plugin_quota_parse_failed` | 解析插件返回的额度失败: {detail} | Failed to parse the quota returned by the plugin: {detail} |
+| `plugin_rate_limited` | 外部插件 {detail} 的写操作过于频繁，请稍后重试 | External plugin {detail} is performing writes too frequently; try again later |
 | `plugin_register_read_failed` | 注册插件后读取失败 | Failed to read the plugin after registration. |
 | `plugin_registry_lock` | 插件注册表锁异常 | The plugin registry lock is unavailable. |
 | `plugin_remove_failed` | 移除插件失败：{detail} | Failed to remove the plugin: {detail} |
+| `plugin_response_parse_failed` | 解析插件响应失败: {detail} | Failed to parse plugin response: {detail} |
+| `plugin_returned_error` | 插件返回错误 | Plugin returned an error |
+| `plugin_rpc_timeout` | 插件调用超时: {detail} | Plugin call timed out: {detail} |
 | `plugin_schema_unsupported` | 插件 {detail} 的 schemaVersion 不受支持 | Plugin {detail} uses an unsupported schemaVersion |
 | `plugin_stage_failed` | 暂存插件失败：{detail} | Failed to stage the plugin: {detail} |
 | `plugin_staging_manifest_write_failed` | 写入暂存 manifest.json 失败：{detail} | Failed to write the staging manifest.json: {detail} |
 | `plugin_staging_read_failed` | 读取暂存目录失败：{detail} | Failed to read the staging directory: {detail} |
+| `plugin_start_failed` | 启动插件失败: {detail} | Failed to start plugin: {detail} |
+| `plugin_stream_idle_timeout` | 外部插件流式输出空闲超时 | External plugin stream output idle timeout |
+| `plugin_stream_output_too_large` | 外部插件流式输出超过 64MB 上限 | External plugin stream output exceeded the 64MB limit |
+| `plugin_stream_response_too_large` | 插件流式响应超过大小上限 | Plugin streaming response exceeded the size limit |
 | `plugin_strip_wrapper_failed` | 剥离外层目录失败：{detail} | Failed to strip the wrapper directory: {detail} |
-| `plugin_subprocess_entry_missing` | subprocess 类型插件必须声明 entry | A subprocess plugin must declare an entry. |
+| `plugin_subprocess_entry_missing` | subprocess 插件 {detail} 缺少 entry | Subprocess plugin {detail} is missing entry. |
 | `plugin_toggle_failed` | 切换插件状态失败：{detail} | Failed to toggle the plugin: {detail} |
 | `plugin_too_many_files` | 插件文件数量超过上限（{detail}） | The plugin has more files than allowed ({detail}) |
 | `plugin_total_size_overflow` | 插件总大小溢出 | The plugin total size overflowed. |
@@ -940,6 +1050,7 @@
 | `plugin_trust_ticket_missing` | 插件 {detail} 缺少信任确认记录，请重新点击启用并在系统弹窗中确认 | Plugin {detail} has no trust confirmation on record; re-enable it and confirm in the system dialog |
 | `plugin_trust_timeout` | 插件 {detail} 的信任确认已超时，请重新点击启用并在系统弹窗中确认 | Trust confirmation for plugin {detail} timed out; re-enable it and confirm in the system dialog |
 | `plugin_trust_write_failed` | 写入插件授权失败：{detail} | Failed to save plugin trust: {detail} |
+| `plugin_unexpected_event` | 插件返回了非账号响应事件: {detail} | Plugin returned a non-account response event: {detail} |
 | `plugin_unknown_field` | 插件 {detail} 含未识别字段（已按未知字段忽略，可能是拼写错误） | Plugin {detail} contains unrecognized fields (ignored as unknown fields; possibly typos) |
 | `plugin_zip_entry_read_failed` | 读取 ZIP 条目失败：{detail} | Failed to read the ZIP entry: {detail} |
 | `plugin_zip_expand_too_large` | ZIP 解压体积溢出 | The ZIP expands beyond the size limit. |
@@ -1066,6 +1177,13 @@
 
 | Key | zh-CN | en |
 |---|---|---|
+| `safe_storage_credential_empty` | {detail} 凭据文件为空 | {detail} credential file is empty |
+| `safe_storage_decrypt_failed` | {detail} 凭据解密失败（钥匙串密码不匹配） | {detail} credential decryption failed (keychain password mismatch) |
+| `safe_storage_keychain_denied` | 未能从钥匙串读取「{detail}」，请在系统「钥匙串访问」中允许 Qwitch 访问该条目 | Could not read \"{detail}\" from the keychain. Allow Qwitch to access this item in Keychain Access. |
+| `safe_storage_keychain_empty` | 钥匙串条目「{detail}」为空 | Keychain item \"{detail}\" is empty |
+| `safe_storage_keychain_read_failed` | 调用 security 读取钥匙串失败: {detail} | Failed to read the keychain via security: {detail} |
+| `safe_storage_keychain_timeout` | 读取钥匙串条目「{detail}」超时（系统授权弹窗未被确认），请在「钥匙串访问」中允许 Qwitch 访问该条目后重试 | Timed out reading keychain item \"{detail}\" (the system authorization prompt was not confirmed). Allow Qwitch to access this item in Keychain Access and try again. |
+| `safe_storage_plaintext_empty` | {detail} 待加密内容为空 | {detail} content to encrypt is empty |
 | `safe_storage_unsupported` | 当前平台不支持读取客户端 safeStorage 凭据（仅 macOS 可复现） | This platform does not support reading client safeStorage credentials (reproducible on macOS only). |
 
 ## single
@@ -1109,7 +1227,9 @@
 | `switch_session_copy_failed` | 复制会话备份失败：{detail}，已中止切号 | Failed to copy the session backup: {detail}. Account switch aborted. |
 | `switch_session_dir_failed` | 创建会话目录失败：{detail} | Failed to create the session directory: {detail} |
 | `switch_session_open_failed` | 打开会话文件失败：{detail}，已中止切号 | Failed to open the session file: {detail}. Account switch aborted. |
+| `switch_session_primary_restore_failed` | 主库恢复失败，已保留附属日志 {detail} 以防数据库损坏 | Failed to restore the primary database; kept the sidecar log {detail} to prevent database corruption |
 | `switch_session_read_backup_failed` | 读取临时备份失败：{detail} | Failed to read the temporary backup: {detail} |
+| `switch_session_replace_failed` | 替换会话文件失败: {detail}（若客户端仍在运行，请先完全退出后重试） | Failed to replace session file: {detail} (if the client is still running, quit it completely and try again) |
 | `switch_session_restore_failed` | 恢复会话文件失败：{detail} | Failed to restore the session file: {detail} |
 | `switch_session_temp_dir_failed` | 创建会话备份临时目录失败：{detail} | Failed to create the temporary session backup directory: {detail} |
 | `switch_session_temp_file_failed` | 创建临时备份文件失败：{detail} | Failed to create the temporary backup file: {detail} |

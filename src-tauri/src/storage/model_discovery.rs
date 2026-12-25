@@ -3853,7 +3853,7 @@ mod tests {
         assert!(!res.credential_rejected, "重定向被拒不是凭据问题");
         let err = res.error.unwrap_or_default();
         assert!(
-            err.contains("跨主机重定向"),
+            err.contains("ERR_ADAPTER_UNSAFE_REDIRECT"),
             "错误信息应说明是重定向被拒，实际：{err}"
         );
     }

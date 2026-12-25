@@ -1,0 +1,2 @@
+# ~/.minimax/config.yaml
+# 未写入 Qwitch custom_provider

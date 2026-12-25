@@ -209,7 +209,7 @@ impl BuiltinAgentLogic for OpencodePlugin {
     }
 
     fn subtitle(&self) -> &'static str {
-        "CLI / TUI / OpenChamber 编码代理 · 支持多号池同列切换"
+        "CLI / TUI / OpenChamber coding agent · switch between multiple pools in one list"
     }
 
     fn protocol(&self) -> WireProtocolKind {

@@ -114,7 +114,7 @@ pub fn validate_plugin_dir_with_warnings(
         let entry = manifest
             .entry
             .as_ref()
-            .ok_or_else(|| "ERR_PLUGIN_SUBPROCESS_ENTRY_MISSING".to_string())?;
+            .ok_or_else(|| format!("ERR_PLUGIN_SUBPROCESS_ENTRY_MISSING|{}", manifest.id))?;
         if !is_valid_entry_command(dir, &entry.command)
             || !is_valid_entry_args(dir, &entry.command, &entry.args)
         {
@@ -295,7 +295,7 @@ fn validate_min_qwitch_version(manifest: &PluginManifest) -> Result<(), String> 
     };
     let min = semver::Version::parse(raw).map_err(|e| {
         format!(
-            "插件 {} 的 minQwitchVersion 非法（{raw}）：{e}",
+            "ERR_PLUGIN_MIN_VERSION_INVALID|{} / {raw} / {e}",
             manifest.id
         )
     })?;

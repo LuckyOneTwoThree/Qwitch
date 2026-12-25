@@ -261,11 +261,11 @@ impl CompatibilityEngine {
                 severity: IssueSeverity::Blocker,
                 code: "CLIENT_NO_CUSTOM_ENDPOINT".into(),
                 params: None,
-                title: "入口客户端不支持自定义网关地址".into(),
-                detail: "该入口插件声明无法覆盖 Base URL，无法将请求路由到 Qwitch 本地网关。"
+                title: "Ingress client does not support a custom gateway endpoint".into(),
+                detail: "This ingress plugin cannot override the Base URL, so requests cannot be routed to the local Qwitch gateway."
                     .into(),
                 suggestion: Some(
-                    "请检查入口客户端是否有第三方 API 配置开关，或改用支持的 Agent。".into(),
+                    "Check whether the ingress client has a third-party API toggle, or switch to a supported agent.".into(),
                 ),
             });
             return CompatibilityReport {
@@ -308,9 +308,9 @@ impl CompatibilityEngine {
             issues.push(CompatibilityIssue {
                 severity: IssueSeverity::Blocker,
                 code: "NO_PROTOCOL_BRIDGE".into(),
-                title: "缺少协议桥接路径".into(),
-                detail: "入口协议与出口协议之间没有可用的内核 IR 转换路径。".into(),
-                suggestion: Some("请升级 Qwitch 内核或更换支持兼容协议的出口/入口插件。".into()),
+                title: "No protocol bridge available".into(),
+                detail: "No kernel IR conversion path is available between the ingress and egress protocols.".into(),
+                suggestion: Some("Upgrade the Qwitch kernel or choose egress/ingress plugins that support a compatible protocol.".into()),
                 params: Some(BTreeMap::from([
                     (
                         "ingress".into(),
@@ -338,10 +338,10 @@ impl CompatibilityEngine {
                 severity: IssueSeverity::Blocker,
                 code: "MISSING_TOOLS".into(),
                 params: None,
-                title: "出口不支持 Function Calling (tools)".into(),
-                detail: "该入口 Agent 依赖工具调用驱动编码工作流，但目标出口未提供 tools 能力。"
+                title: "Egress does not support Function Calling (tools)".into(),
+                detail: "This ingress agent relies on tool calls for its coding workflow, but the target egress does not provide tools."
                     .into(),
-                suggestion: Some("请更换支持 tools 的订阅出口或 API Key 兜底。".into()),
+                suggestion: Some("Choose a subscription egress that supports tools, or use an API key as a fallback.".into()),
             });
         }
         if ingress.requires.vision && !effective_provides.vision {
@@ -349,9 +349,9 @@ impl CompatibilityEngine {
                 severity: IssueSeverity::Blocker,
                 code: "MISSING_VISION".into(),
                 params: None,
-                title: "出口不支持多模态图像输入".into(),
-                detail: "该入口强制要求图像理解能力，但目标出口未提供 vision 能力。".into(),
-                suggestion: Some("请选择支持视觉输入的模型或出口。".into()),
+                title: "Egress does not support multimodal image input".into(),
+                detail: "This ingress requires image understanding, but the target egress does not provide vision.".into(),
+                suggestion: Some("Choose a model or egress that supports vision input.".into()),
             });
         }
         if ingress.requires.thinking && !effective_provides.thinking {
@@ -359,8 +359,8 @@ impl CompatibilityEngine {
                 severity: IssueSeverity::Blocker,
                 code: "MISSING_THINKING".into(),
                 params: None,
-                title: "出口不支持推理思考输出".into(),
-                detail: "该入口强制要求思考链输出，但目标出口不支持 thinking。".into(),
+                title: "Egress does not support reasoning output".into(),
+                detail: "This ingress requires chain-of-thought output, but the target egress does not support thinking.".into(),
                 suggestion: None,
             });
         }
@@ -369,8 +369,10 @@ impl CompatibilityEngine {
                 issues.push(CompatibilityIssue {
                     severity: IssueSeverity::Blocker,
                     code: "CONTRADICTORY_STREAMING".into(),
-                    title: "出口流式能力声明冲突".into(),
-                    detail: "出口声明必须流式但流式能力不可用。".into(),
+                    title: "Conflicting egress streaming capability declarations".into(),
+                    detail:
+                        "Egress declares that streaming is required, but streaming is unavailable."
+                            .into(),
                     suggestion: None,
                     params: None,
                 });
@@ -378,8 +380,8 @@ impl CompatibilityEngine {
                 issues.push(CompatibilityIssue {
                     severity: IssueSeverity::Warning,
                     code: "SYNTHESIZED_STREAMING".into(),
-                    title: "由内核合成 SSE 流式响应".into(),
-                    detail: "目标出口仅支持非流式响应，网关将自动等待完整响应后合成为 SSE 流。"
+                    title: "Kernel synthesizes an SSE streaming response".into(),
+                    detail: "The target egress only supports non-streaming responses; the gateway will wait for the full response and synthesize an SSE stream."
                         .into(),
                     suggestion: None,
                     params: None,
@@ -421,10 +423,10 @@ impl CompatibilityEngine {
                 severity: IssueSeverity::Warning,
                 code: "BUFFERED_TEXT_STREAM".into(),
                 params: None,
-                title: "跨协议文本未增量下发".into(),
-                detail: "该组合当前走整段缓冲：网关会等上游完整响应返回后再一次性转换下发，客户端拿不到逐块输出，首字延迟等于整轮生成耗时。".into(),
+                title: "Cross-protocol text is not streamed incrementally".into(),
+                detail: "This combination currently uses full buffering: the gateway waits for the complete upstream response before converting and sending it, so the client receives no incremental chunks and time-to-first-token equals the full generation time.".into(),
                 suggestion: Some(
-                    "开启网关的 OpenAI Responses 跨协议增量流式即可恢复逐块下发（默认已开启，可用 QWITCH_GATEWAY_RESPONSES_STREAMING=0 临时关闭）。".into(),
+                    "Enable the gateway's OpenAI Responses cross-protocol incremental streaming to restore chunked delivery (enabled by default; set QWITCH_GATEWAY_RESPONSES_STREAMING=0 to disable temporarily).".into(),
                 ),
             });
         }
@@ -433,8 +435,8 @@ impl CompatibilityEngine {
                 severity: IssueSeverity::AutoShaped,
                 code: "CROSS_PROTOCOL_TOOL_BLOCKED".into(),
                 params: None,
-                title: "跨协议工具调用末尾整块给出".into(),
-                detail: "入口与出口协议不同，工具调用无法逐帧映射，将在正文之后以整块 function_call 下发。正文仍逐块流出，不影响正常使用。".into(),
+                title: "Cross-protocol tool calls are delivered as a block at the end".into(),
+                detail: "Ingress and egress protocols differ, so tool calls cannot be mapped frame by frame and will be sent as a block of function_call after the text. Text still streams chunk by chunk, so normal use is unaffected.".into(),
                 suggestion: None,
             });
         }
@@ -448,10 +450,10 @@ impl CompatibilityEngine {
                 severity: IssueSeverity::AutoShaped,
                 code: "UPSTREAM_BUFFERS_RESPONSE".into(),
                 params: None,
-                title: "该出口上游为读全量再转换".into(),
-                detail: "该出口的上游使用私有 SSE 格式，网关必须先把整段上游响应读完再转换成标准 chunk，因此正文会成块到达，而不是逐块流式。这是出口自身的能力边界，与入口协议无关。".into(),
+                title: "This egress upstream buffers the full response before converting".into(),
+                detail: "This egress upstream uses a private SSE format, so the gateway must read the entire upstream response before converting it into standard chunks. Text arrives in blocks rather than streaming chunk by chunk. This is a limitation of the egress itself, independent of the ingress protocol.".into(),
                 suggestion: Some(
-                    "开启网关的私有上游逐帧转换即可恢复逐块下发（默认已开启，可用 QWITCH_GATEWAY_PRIV_STREAMING=0 临时关闭）。".into(),
+                    "Enable the gateway's private-upstream frame-by-frame conversion to restore chunked delivery (enabled by default; set QWITCH_GATEWAY_PRIV_STREAMING=0 to disable temporarily).".into(),
                 ),
             });
         }
@@ -463,8 +465,8 @@ impl CompatibilityEngine {
                 severity: IssueSeverity::AutoShaped,
                 code: "REASONING_SIGNATURE_STRIPPED".into(),
                 params: None,
-                title: "思考签名无法跨协议透传".into(),
-                detail: "跨协议调度时，加密思考签名将被安全剥离并降级为纯文本思考。".into(),
+                title: "Reasoning signatures cannot be passed through across protocols".into(),
+                detail: "During cross-protocol routing, encrypted reasoning signatures are safely stripped and reasoning is downgraded to plain text.".into(),
                 suggestion: None,
             });
         }
@@ -473,8 +475,8 @@ impl CompatibilityEngine {
                 severity: IssueSeverity::AutoShaped,
                 code: "OPTIONAL_VISION_UNSUPPORTED".into(),
                 params: None,
-                title: "不支持图片输入（可选增强项）".into(),
-                detail: "目标出口暂未开放多模态视觉能力，纯文本与工具调用不受影响。".into(),
+                title: "Image input is not supported (optional enhancement)".into(),
+                detail: "The target egress does not yet offer multimodal vision; text and tool calls are unaffected.".into(),
                 suggestion: None,
             });
         }
@@ -483,8 +485,8 @@ impl CompatibilityEngine {
                 severity: IssueSeverity::AutoShaped,
                 code: "OPTIONAL_THINKING_UNSUPPORTED".into(),
                 params: None,
-                title: "不支持思考链输出（可选增强项）".into(),
-                detail: "目标出口不返回独立思考过程，仅输出正文与工具调用。".into(),
+                title: "Chain-of-thought output is not supported (optional enhancement)".into(),
+                detail: "The target egress does not return a separate reasoning process; it only outputs text and tool calls.".into(),
                 suggestion: None,
             });
         }
@@ -493,8 +495,8 @@ impl CompatibilityEngine {
                 severity: IssueSeverity::AutoShaped,
                 code: "OPTIONAL_COMPACT_UNSUPPORTED".into(),
                 params: None,
-                title: "不支持上下文远程压缩端点（可选增强项）".into(),
-                detail: "目标出口不提供 /responses/compact，长上下文压缩将依赖客户端本地策略。"
+                title: "Remote context compaction endpoint is not supported (optional enhancement)".into(),
+                detail: "The target egress does not provide /responses/compact; long-context compaction will rely on the client's local policy."
                     .into(),
                 suggestion: None,
             });
@@ -504,8 +506,8 @@ impl CompatibilityEngine {
                 severity: IssueSeverity::Warning,
                 code: "SYSTEM_PROMPT_BLOCKED_BY_UPSTREAM".into(),
                 params: None,
-                title: "探针检测到系统提示词易触发上游风控".into(),
-                detail: "实测显示上游对该 Agent 特征的系统提示词存在拦截风险，网关将尝试自动洗脱。"
+                title: "Probe detected that the system prompt may trigger upstream risk control".into(),
+                detail: "Testing shows the upstream may block system prompts with this agent's characteristics; the gateway will attempt to sanitize them automatically."
                     .into(),
                 suggestion: None,
             });
@@ -527,8 +529,8 @@ impl CompatibilityEngine {
         if egress.constraints.must_stream {
             push_shaper(
                 "must_stream",
-                "自动开启上游流式请求",
-                "出口要求强制流式，若入口请求非流式，内核将自动开流并聚合返回。",
+                "Automatically enable upstream streaming requests",
+                "Egress requires streaming; if the ingress request is non-streaming, the kernel will enable streaming and aggregate the response.",
             );
         }
         if egress.constraints.requires_instructions
@@ -536,36 +538,36 @@ impl CompatibilityEngine {
         {
             push_shaper(
                 "requires_instructions",
-                "自动映射并补齐 instructions",
-                "内核自动将 system/developer 提示词映射为 Responses instructions 字段。",
+                "Automatically map and fill in instructions",
+                "The kernel automatically maps system/developer prompts to the Responses instructions field.",
             );
         }
         if egress.constraints.disallow_store && out_proto == WireProtocolKind::OpenaiResponses {
             push_shaper(
                 "disallow_store",
-                "自动注入 store: false",
-                "已按出口约束自动禁用服务端会话存储。",
+                "Automatically inject store: false",
+                "Server-side conversation storage is automatically disabled per the egress constraint.",
             );
         }
         if egress.constraints.strip_temperature_on_reasoning {
             push_shaper(
                 "strip_temperature",
-                "自动剥离不兼容的 temperature 参数",
-                "推理类上游不支持采样温度参数，内核将在出站时自动剔除。",
+                "Automatically strip incompatible temperature parameter",
+                "Reasoning upstreams do not support sampling temperature; the kernel removes it on egress.",
             );
         }
         if egress.constraints.system_prompt_policy == SystemPromptPolicy::SanitizeAgentOpeners {
             push_shaper(
                 "sanitize_agent_openers",
-                "自动洗脱敏感 Agent 开场白",
-                "出站前自动改写易触发通道拦截的 Agent 自述前缀。",
+                "Automatically sanitize sensitive agent openers",
+                "Before egress, automatically rewrite agent self-description prefixes that may trigger channel blocking.",
             );
         }
         if ingress.quirks.model_id_policy == ModelIdPolicy::AnthropicWhitelistAlias {
             push_shaper(
                 "anthropic_whitelist_alias",
-                "自动启用 Claude 客户端模型名伪装",
-                "非 Anthropic 模型名将自动映射为过白名单的别名并保留真实展示名。",
+                "Automatically enable Claude client model-name aliasing",
+                "Non-Anthropic model names are automatically mapped to whitelisted aliases while preserving their real display names.",
             );
         }
 

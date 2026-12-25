@@ -228,7 +228,7 @@ impl DeclarativeIngressPlugin {
             .copied()
             .unwrap_or(WireProtocolKind::OpenaiChat);
         let subtitle = format!(
-            "声明式入口 · {} 补丁",
+            "Declarative ingress · {} patch",
             spec.patch.format.trim().to_ascii_uppercase()
         );
         Ok(Self {
@@ -476,7 +476,7 @@ impl DeclarativeIngressPlugin {
             let expected = assertion.replace("{{port}}", &port_str);
             if !content.contains(&expected) {
                 return Some(format!(
-                    "检测到 {} 配置缺少 `{expected}`，建议重新同步写入",
+                    "ERR_INGRESS_DECLARATIVE_DRIFT|{} / `{expected}`",
                     self.name
                 ));
             }
@@ -631,7 +631,7 @@ impl DeclarativeIngressPlugin {
             drift_reason,
             proxy_warning: None,
             restart_hint: (status == AgentBindingStatus::NeedsRestart)
-                .then(|| "配置已更新，重启目标客户端后生效".into()),
+                .then(|| "ERR_INGRESS_DECLARATIVE_RESTART_HINT".into()),
             last_hit_at: stored.last_hit_at.clone(),
             options: stored.options.clone(),
             gateway_token: Some(crate::agent_wiring::agent_token_for_id(&self.id)),

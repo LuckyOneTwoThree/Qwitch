@@ -1,0 +1,3 @@
+# ~/.codex/config.toml
+model = "gpt-5.4"
+# 未写入 Qwitch provider

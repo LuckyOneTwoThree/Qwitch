@@ -182,7 +182,7 @@ impl ExternalAdapter {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
                 message: format!(
-                    "外部适配器 {} 返回的 tool_id ({}) 与插件 ID 不匹配，已拒绝导入",
+                    "ERR_EXTERNAL_ADAPTER_TOOL_ID_MISMATCH|{} / {}",
                     self.manifest.id, env.tool_id
                 ),
             });
@@ -213,10 +213,7 @@ impl ExternalAdapter {
             if !actual_hash.eq_ignore_ascii_case(expected_hash) {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: format!(
-                        "外部适配器 {} 内容在启动后发生变更（哈希不一致），已拒绝执行",
-                        self.manifest.id
-                    ),
+                    message: format!("ERR_EXTERNAL_ADAPTER_HASH_CHANGED|{}", self.manifest.id),
                 });
             }
         }
@@ -320,7 +317,7 @@ impl ExternalAdapter {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::NetworkError,
                     message: format!(
-                        "外部适配器 {} 执行超时 ({}ms)",
+                        "ERR_EXTERNAL_ADAPTER_TIMEOUT|{} / {}ms",
                         self.manifest.id, self.timeout_ms
                     ),
                 });
@@ -351,7 +348,7 @@ impl ExternalAdapter {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
                 message: format!(
-                    "外部适配器 {} 未返回 JSON-RPC 响应 (exit: {}){}",
+                    "ERR_EXTERNAL_ADAPTER_NO_RESPONSE|{} / exit {} {}",
                     self.manifest.id,
                     exit_status
                         .code()
@@ -379,10 +376,7 @@ impl ExternalAdapter {
         if !matches {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!(
-                    "外部适配器 {} 返回的 JSON-RPC id 缺失或不匹配",
-                    self.manifest.id
-                ),
+                message: format!("ERR_EXTERNAL_ADAPTER_ID_MISMATCH|{}", self.manifest.id),
             });
         }
 
@@ -399,7 +393,7 @@ impl ExternalAdapter {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
                 message: format!(
-                    "外部适配器 {} 异常退出 (code: {:?}){}",
+                    "ERR_EXTERNAL_ADAPTER_EXITED|{} / code {:?} {}",
                     self.manifest.id,
                     exit_status.code(),
                     stderr_snippet()
@@ -983,7 +977,7 @@ mod tests {
             .call_rpc("ping", serde_json::json!({}))
             .await
             .expect_err("id mismatch must fail");
-        assert!(err.to_string().contains("id 缺失或不匹配"));
+        assert!(err.to_string().contains("ERR_EXTERNAL_ADAPTER_ID_MISMATCH"));
 
         let missing_id = make_ext(
             "my_plugin",
@@ -997,7 +991,9 @@ mod tests {
             .call_rpc("ping", serde_json::json!({}))
             .await
             .expect_err("missing id must fail");
-        assert!(missing_err.to_string().contains("id 缺失或不匹配"));
+        assert!(missing_err
+            .to_string()
+            .contains("ERR_EXTERNAL_ADAPTER_ID_MISMATCH"));
 
         // 3. 外部插件尝试返回内置 tool_id 时被 parse_manual_token 拦截
         let spoof = make_ext(
@@ -1012,7 +1008,9 @@ mod tests {
             .parse_manual_token("t")
             .await
             .expect_err("spoofed tool_id must fail");
-        assert!(spoof_err.to_string().contains("tool_id"));
+        assert!(spoof_err
+            .to_string()
+            .contains("ERR_EXTERNAL_ADAPTER_TOOL_ID_MISMATCH"));
 
         // 4. 大 stdin 负载（>128 KiB）面对不读 stdin 直接挂起的子进程，必须在超时后退出而不死锁
         let mut slow = make_ext("my_plugin", "/bin/sh", vec!["-c".into(), "sleep 5".into()]);
@@ -1022,7 +1020,9 @@ mod tests {
             .parse_manual_token(&big_payload)
             .await
             .expect_err("large stdin on slow child must time out without deadlock");
-        assert!(timeout_err.to_string().contains("超时"));
+        assert!(timeout_err
+            .to_string()
+            .contains("ERR_EXTERNAL_ADAPTER_TIMEOUT"));
     }
 
     #[test]
@@ -1201,7 +1201,9 @@ mod tests {
             .call_rpc("ping", serde_json::json!({}))
             .await
             .expect_err("tampered plugin must be rejected at call_rpc");
-        assert!(err.to_string().contains("哈希不一致"));
+        assert!(err
+            .to_string()
+            .contains("ERR_EXTERNAL_ADAPTER_HASH_CHANGED"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

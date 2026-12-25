@@ -29,8 +29,8 @@ impl PluginCapability {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::ClientSwitch => "桌面端冷切",
-            Self::DailyClaim => "每日签到",
+            Self::ClientSwitch => "ERR_PLUGIN_CAPABILITY_CLIENT_SWITCH",
+            Self::DailyClaim => "ERR_PLUGIN_CAPABILITY_DAILY_CLAIM",
         }
     }
 }
@@ -93,7 +93,7 @@ pub fn authorize_external_write(
     let granted = db.plugin_permissions(&key).unwrap_or_default();
     if !granted.contains(&capability) {
         let message = format!(
-            "外部插件 {tool_id} 未获授权执行{}，请在插件中心授权后重试",
+            "ERR_PLUGIN_PERMISSION_DENIED|{tool_id} ({})",
             capability.label()
         );
         let _ = db.append_action_log_keyed(
@@ -114,7 +114,7 @@ pub fn authorize_external_write(
 
     if let Err(retry_after) = check_write_rate(tool_id, capability) {
         let message = format!(
-            "外部插件 {tool_id} 的{}操作过于频繁，请 {retry_after} 秒后重试",
+            "ERR_PLUGIN_RATE_LIMITED|{tool_id} ({}) / {retry_after}s",
             capability.label()
         );
         let _ = db.append_action_log_keyed(
@@ -140,7 +140,10 @@ pub fn authorize_external_write(
         "plugin_permission",
         "allowed",
         None,
-        &format!("外部插件 {tool_id} 获准执行{}", capability.label()),
+        &format!(
+            "ERR_PLUGIN_PERMISSION_ALLOWED|{tool_id} ({})",
+            capability.label()
+        ),
         Some("log.msg.plugin.allowed"),
         Some(&crate::storage::log_params(&[
             ("toolId", tool_id),

@@ -218,7 +218,7 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
         ingress_manifest(
             "dsh",
             "DeepSeek Harness",
-            "DeepSeek 桌面/CLI Agent",
+            "DeepSeek Desktop/CLI Agent",
             "/icons/agent-dsh.png",
             IngressProfile {
                 wire_protocols: vec![WireProtocolKind::OpenaiChat],
@@ -265,7 +265,7 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
         ),
         ingress_manifest(
             "codex_desktop",
-            "Codex (CLI & 桌面版)",
+            "Codex (CLI & Desktop)",
             "OpenAI Codex CLI / ChatGPT Desktop",
             "/icons/agent-codex.png",
             IngressProfile {
@@ -323,7 +323,7 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
         ),
         ingress_manifest(
             "claude_desktop",
-            "Claude 桌面版",
+            "Claude Desktop",
             "Anthropic Claude Desktop (3p)",
             "/icons/agent-claude.png",
             IngressProfile {
@@ -353,7 +353,7 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
         ingress_manifest(
             "mimo",
             "MiMo Code",
-            "小米 MiMo Code 编程助手",
+            "Xiaomi MiMo Code coding assistant",
             "/icons/agent-mimo.png",
             IngressProfile {
                 wire_protocols: vec![WireProtocolKind::OpenaiChat],
@@ -377,7 +377,7 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
         ingress_manifest(
             "minimax_code",
             "MiniMax Code",
-            "MiniMax Code 桌面端 / mcode CLI · ~/.minimax/config.yaml",
+            "MiniMax Code Desktop / mcode CLI · ~/.minimax/config.yaml",
             "/icons/minimax-code.png?v=2",
             IngressProfile {
                 wire_protocols: vec![WireProtocolKind::OpenaiChat],
@@ -401,7 +401,7 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
         ingress_manifest(
             "zcode",
             "ZCode",
-            "智谱 ZCode 编程助手",
+            "Zhipu ZCode coding assistant",
             "/icons/agent-zcode.png",
             IngressProfile {
                 wire_protocols: vec![WireProtocolKind::AnthropicMessages],

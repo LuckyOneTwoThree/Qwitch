@@ -33,6 +33,7 @@ import {
 } from "../components/ledger/ledgerModel";
 import { useI18n, type LocalePreference } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
+import { localizedQuotaUnit } from "../domain/quotaText";
 import { accountDisplayLabel } from "../domain/accountLabel";
 import { formatLogMessage } from "../domain/logText";
 import { BatchClaimBanner } from "../components/BatchClaimBanner";
@@ -1005,7 +1006,7 @@ export function Dashboard({
         q.pct !== null
           ? `${q.pct}%`
           : q.kind === "balance"
-            ? `${formatQuotaNumber(q.remaining ?? 0)} ${q.unit}`
+            ? `${formatQuotaNumber(q.remaining ?? 0)} ${localizedQuotaUnit(q.unit, t)}`
             : t("palette.noQuota");
       return {
         id: `acc:${acc.id}`,

@@ -18,6 +18,12 @@ import type {
 import type { ToastTone } from "../../types/qwitch";
 import type { PoolWorkspaceState } from "./types";
 
+function localizeFailedEntry(entry: string): string {
+  const sep = entry.indexOf(": ");
+  if (sep < 0) return localizeBackendError(entry);
+  return `${entry.slice(0, sep + 2)}${localizeBackendError(entry.slice(sep + 2))}`;
+}
+
 export function usePoolBindings({
   isTauriRuntime,
   notify,
@@ -408,7 +414,7 @@ export function usePoolBindings({
               t("pool.toast.clearSomeFailed", {
                 cleared: res.cleared.length,
                 failed: res.failed.length,
-                names: res.failed.join(t("pool.probe.reasonSep")),
+                names: res.failed.map(localizeFailedEntry).join(t("pool.probe.reasonSep")),
               }),
               "error"
             );

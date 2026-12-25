@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { localizedQuotaText } from "./quotaText";
+import { localizedQuotaText, localizedQuotaUnit } from "./quotaText";
 
 const t = (key: string, vars?: Record<string, string | number>) =>
   `${key}|${JSON.stringify(vars ?? {})}`;
@@ -35,5 +35,13 @@ describe("localizedQuotaText", () => {
 
   it("keeps unknown text unchanged", () => {
     expect(localizedQuotaText({ quotaText: "custom" }, t)).toBe("custom");
+  });
+
+  it("maps Credits/req/pts units to localized keys", () => {
+    expect(localizedQuotaUnit("Credits", t)).toBe("pool.unit.credits|{}");
+    expect(localizedQuotaUnit("积分", t)).toBe("pool.unit.credits|{}");
+    expect(localizedQuotaUnit("req", t)).toBe("pool.unit.uses|{}");
+    expect(localizedQuotaUnit("pts", t)).toBe("pool.unit.credits|{}");
+    expect(localizedQuotaUnit("%", t)).toBe("%");
   });
 });

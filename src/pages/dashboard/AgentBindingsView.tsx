@@ -434,7 +434,8 @@ Custom Model ID: ${effectiveCustomWire}`;
       nextPoolIds,
       mountedPoolNames: targetPoolIds
         .map((id) => pools.find((p) => p.id === id)?.name)
-        .filter((n): n is string => Boolean(n)),
+        .filter((n): n is string => Boolean(n))
+        .map((n) => localizeBackendError(n)),
       defaultModelDisplay: defaultItem?.displayName ?? null,
       beforeText: snippets.beforeSnippet,
       afterText: snippets.afterSnippet,
@@ -448,7 +449,7 @@ Custom Model ID: ${effectiveCustomWire}`;
     const sourcePool = sourcePoolId ? pools.find((p) => p.id === sourcePoolId) : null;
     setPlanCreateModal({
       open: true,
-      name: sourcePool ? `${sourcePool.name}${t("agents.plan.copySuffix")}` : "",
+      name: sourcePool ? `${localizeBackendError(sourcePool.name)}${t("agents.plan.copySuffix")}` : "",
       mode: sourcePool ? "clone" : "blank",
       sourcePoolId: sourcePool?.id ?? null,
       bindAfterCreate: options?.bindAfterCreate ?? workspaceMode === "agents",
@@ -641,7 +642,12 @@ Custom Model ID: ${effectiveCustomWire}`;
             </button>
           </Tooltip>
           <OverflowMenu
-            label={t("agents.ui.moreActionsAria")}
+            label={t("agents.ui.moreActionsAria", {
+              name:
+                workspaceMode === "agents"
+                  ? t("agents.workspace.agentsTab")
+                  : t("agents.workspace.plansTab"),
+            })}
             items={[
               {
                 label: t("agents.ui.clearAllAgents"),
@@ -786,7 +792,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                         : "bg-zinc-300 dark:bg-zinc-600";
 
                 if (railCollapsed) {
-                  const collapsedTip = `${displayName} · ${boundPlan ? boundPlan.name : t("agents.plan.unboundOption")}`;
+                  const collapsedTip = `${displayName} · ${boundPlan ? localizeBackendError(boundPlan.name) : t("agents.plan.unboundOption")}`;
                   return (
                     <Tooltip key={binding.agentId} content={collapsedTip}>
                       <button
@@ -846,7 +852,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                             : "bg-zinc-200/70 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
                         }`}
                       >
-                        {boundPlan ? boundPlan.name : t("agents.plan.unboundOption")}
+                        {boundPlan ? localizeBackendError(boundPlan.name) : t("agents.plan.unboundOption")}
                       </span>
                       <span className="shrink-0 font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
                         {exposedCount > 0 ? `${exposedCount}m` : "—"}
@@ -1091,7 +1097,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                           <Layers className="h-3.5 w-3.5" />
                         </span>
                         <span className="max-w-[110px] truncate text-label-xs font-medium text-zinc-700 dark:text-zinc-200">
-                          {activeAgentPool ? activeAgentPool.name : t("agents.plan.unboundOption")}
+                          {activeAgentPool ? localizeBackendError(activeAgentPool.name) : t("agents.plan.unboundOption")}
                         </span>
                         {activeSourceToolIds.length > 0 && (
                           <span className="hidden items-center -space-x-1 @lg:inline-flex">
@@ -1121,7 +1127,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                     <span className="flex-1">
                       {t("agents.ui.emptyPlanBanner", {
-                        plan: activeAgentPool?.name ?? "",
+                        plan: activeAgentPool ? localizeBackendError(activeAgentPool.name) : "",
                       })}
                     </span>
                     {activeAgentPool && (
@@ -1181,7 +1187,9 @@ Custom Model ID: ${effectiveCustomWire}`;
                 <div
                   className="grid grid-cols-1 gap-2.5 @lg:grid-cols-2 @4xl:grid-cols-3"
                   role="radiogroup"
-                  aria-label={t("agents.plan.selectAria")}
+                  aria-label={t("agents.plan.selectAria", {
+                    agent: getAgentDisplayName(activeBinding.agentId, activeBinding.name),
+                  })}
                 >
                   {pools.map((plan) => {
                     const isSelected = activeAgentPool?.id === plan.id;
@@ -1244,7 +1252,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                           <p className="mt-1 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
                             {otherBoundAgents.length > 0
                               ? t("agents.plan.sharedWith", {
-                                  agents: otherBoundAgents
+                                  names: otherBoundAgents
                                     .map((b) => getAgentDisplayName(b.agentId, b.name))
                                     .join("、"),
                                 })
@@ -1338,7 +1346,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                     </span>
                     <p className="max-w-sm text-xs text-zinc-500 dark:text-zinc-400">
                       {t("agents.workspace.emptyPlanModelsPrompt", {
-                        plan: activeAgentPool.name,
+                        plan: localizeBackendError(activeAgentPool.name),
                       })}
                     </p>
                     <button
@@ -1756,11 +1764,12 @@ Custom Model ID: ${effectiveCustomWire}`;
                     />
                     <span>
                       {t("agents.plan.modeClone", {
-                        name:
+                        name: localizeBackendError(
                           pools.find((p) => p.id === planCreateModal.sourcePoolId)?.name ??
-                          activeAgentPool?.name ??
-                          pools[0]?.name ??
-                          "",
+                            activeAgentPool?.name ??
+                            pools[0]?.name ??
+                            ""
+                        ),
                       })}
                     </span>
                   </label>
@@ -1834,7 +1843,9 @@ Custom Model ID: ${effectiveCustomWire}`;
       <ConfirmDialog
         open={planDeleteModal !== null}
         danger
-        title={t("agents.plan.deleteTitle", { name: planDeleteModal?.name ?? "" })}
+        title={t("agents.plan.deleteTitle", {
+          name: planDeleteModal ? localizeBackendError(planDeleteModal.name) : "",
+        })}
         description={
           planDeleteModal && getPlanBoundAgents(planDeleteModal.id).length > 0
             ? t("agents.plan.deleteDesc", {

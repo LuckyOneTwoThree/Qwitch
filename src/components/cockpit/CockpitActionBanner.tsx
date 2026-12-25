@@ -190,7 +190,7 @@ export function CockpitActionBanner({ initialSnapshot }: { initialSnapshot?: Coc
               : t("cockpit.banner.alertLowQuota", {
                   account: alert.accountLabel,
                   bucket: bucketPart,
-                  quota: alert.quotaText,
+                  quota: localizeBackendError(alert.quotaText),
                 });
 
         return (

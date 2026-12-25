@@ -128,4 +128,37 @@ describe("CockpitActionBanner", () => {
       })
     );
   });
+
+  it("本地化低额度告警中的后端 ERR 码，不泄漏原始码", () => {
+    const snap: CockpitSnapshot = {
+      healthLevel: "warn",
+      availablePlans: [],
+      activeOverrides: [],
+      inFlightRequests: [],
+      pausedAgents: [],
+      miniAccounts: [],
+      activeAlerts: [
+        {
+          id: "al-err",
+          kind: "low_quota",
+          dedupKey: "low:err",
+          poolId: "p1",
+          modelId: "gpt-5",
+          accountId: "a1",
+          toolId: "trae_cn",
+          accountLabel: "Main-A1",
+          bucketLabel: "ERR_POOL_QUOTA_API_KEY",
+          remainingPercent: 12,
+          quotaText: "ERR_POOL_QUOTA_NOT_REFRESHED",
+          createdAtMs: 10,
+        },
+      ],
+      generatedAtMs: 10,
+    };
+
+    renderBanner(snap);
+
+    expect(document.body.textContent).not.toContain("ERR_");
+    expect(screen.getByText(/Main-A1.*API 密钥.*尚未刷新额度/)).toBeTruthy();
+  });
 });

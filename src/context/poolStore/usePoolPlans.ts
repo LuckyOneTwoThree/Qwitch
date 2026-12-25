@@ -155,7 +155,7 @@ export function usePoolPlans({
         })
       );
       if (target) {
-        notify(t("pool.toast.poolDeleted", { name: target.name }), "warning");
+        notify(t("pool.toast.poolDeleted", { name: localizeBackendError(target.name) }), "warning");
       }
       void waitForInflightFlush().then(() =>
         syncWorkspaceCommand("delete_account_pool", { poolId })

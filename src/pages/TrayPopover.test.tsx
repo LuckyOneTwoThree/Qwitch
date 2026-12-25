@@ -477,6 +477,77 @@ describe("TrayPopover", () => {
     expect(onOpenMain).toHaveBeenCalledWith({ nav: "agents" });
   });
 
+  it("Agent 接入页签本地化方案名，不泄漏原始 ERR 码", () => {
+    const pools: AccountPool[] = [
+      {
+        id: "pool-dsh",
+        slug: "dsh",
+        name: "ERR_POOL_DEFAULT_PLAN_NAME",
+        description: "dsh",
+        sceneTag: "dsh",
+        enabled: true,
+        strategy: "quota_first",
+        affinityMode: "auto_cache",
+        skipActiveClientAccount: false,
+        cooldownSeconds: 60,
+        autoRefreshOn401: true,
+        fallbackApiKeyEnabled: false,
+        modelPolicies: [
+          {
+            modelId: "workbuddy/deepseek-v4-pro",
+            enabled: true,
+            fallbackModelId: null,
+          },
+        ],
+        members: [
+          {
+            id: "m1",
+            accountId: "a1",
+            toolId: "workbuddy",
+            label: "WB 主号",
+            uidMasked: "u1",
+            supportedModels: ["workbuddy/deepseek-v4-pro"],
+            tier: "t1_primary",
+            channel: "rust_native",
+            enabled: true,
+            priority: 1,
+            quotaPercent: 90,
+            quotaText: "90%",
+          },
+        ],
+        todayRequests: 0,
+        todayFailovers: 0,
+        cacheHitRate: 0,
+        createdAt: "2026-11-24T00:00:00Z",
+      },
+    ];
+    const bindings: AgentBinding[] = createInitialAgentBindings(pools, INITIAL_GATEWAY_STATE)
+      .slice(0, 1)
+      .map((b) => ({
+        ...b,
+        agentId: "dsh",
+        name: "DeepSeek Harness",
+        mountedPoolIds: ["pool-dsh"],
+        defaultModelKey: makeDefaultModelKey("pool-dsh", "workbuddy/deepseek-v4-pro"),
+        status: "drifted",
+        installed: true,
+        running: true,
+      }));
+
+    h.poolOverride = {
+      gateway: { ...INITIAL_GATEWAY_STATE, running: true },
+      pools,
+      agentBindings: bindings,
+      traces: [],
+    };
+
+    render(<TrayPopover onOpenMain={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: /Agent 接入/ }));
+
+    expect(document.body.textContent).not.toContain("ERR_");
+    expect(screen.getAllByText(/默认方案/).length).toBeGreaterThan(0);
+  });
+
   it("已挂载 Agent 下拉框严格隔离自身模型，支持热切默认模型、解绑与定向跳转", () => {
     const pools: AccountPool[] = [
       {

@@ -221,7 +221,7 @@ export function ApiAssetsView({
         showToast(
           t("api.toastTestAnomaly", {
             name: acc.label,
-            error: res.error || t("api.toastConnectionFailed"),
+            error: localizeBackendError(res.error ?? "") || t("api.toastConnectionFailed"),
           }),
           "warning"
         );
@@ -229,7 +229,7 @@ export function ApiAssetsView({
     } catch (err) {
       setKeyTestResults((prev) => ({
         ...prev,
-        [acc.id]: { ok: false, latencyMs: 0, error: localizeBackendError(String(err)) },
+        [acc.id]: { ok: false, latencyMs: 0, error: String(err) },
       }));
       showToast(t("api.toastTestFailed", { err: localizeBackendError(String(err)) }), "error");
     } finally {
@@ -268,7 +268,7 @@ export function ApiAssetsView({
           showToast(
             t("api.toastTestAnomaly", {
               name: provider.name,
-              error: res.error || t("api.toastConnectionFailed"),
+              error: localizeBackendError(res.error ?? "") || t("api.toastConnectionFailed"),
             }),
             "warning"
           );
@@ -307,7 +307,7 @@ export function ApiAssetsView({
         } catch (err) {
           setKeyTestResults((prev) => ({
             ...prev,
-            [acc.id]: { ok: false, latencyMs: 0, error: localizeBackendError(String(err)) },
+            [acc.id]: { ok: false, latencyMs: 0, error: String(err) },
           }));
           failCount += 1;
         }
@@ -841,6 +841,9 @@ export function ApiAssetsView({
                   ) : (
                     keys.map((acc) => {
                       const keyTest = keyTestResults[acc.id];
+                      const keyTestError = keyTest?.error
+                        ? localizeBackendError(keyTest.error)
+                        : undefined;
                       const isKeyTesting = testingKeyId === acc.id;
                       const keyEdgeClass =
                         acc.status === "expired"
@@ -867,14 +870,14 @@ export function ApiAssetsView({
                             <span className="badge badge-neutral">{t("common.disabled")}</span>
                           ) : acc.status === "expired" ? (
                             <span
-                              title={keyTest?.error}
+                              title={keyTestError}
                               className="badge badge-danger"
                             >
                               {t("api.keyExpired")}
                             </span>
                           ) : acc.status === "risk_paused" ? (
                             <span
-                              title={keyTest?.error}
+                              title={keyTestError}
                               className="badge badge-warn"
                             >
                               {t("api.keyRouteError")}
@@ -886,7 +889,7 @@ export function ApiAssetsView({
                           ) : keyTest && !keyTest.ok ? (
                             <span
                               title={[
-                                keyTest.error,
+                                keyTestError,
                                 keyTest.credentialRejected === false
                                   ? t("api.transientFailureHint")
                                   : undefined,

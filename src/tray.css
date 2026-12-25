@@ -3,7 +3,7 @@
 
 /* 托盘窗口只渲染 TrayPopover 及其依赖树；显式列出 Tailwind 需要扫描的源文件，
    避免把主窗口（Dashboard / Settings / 台账等）的 utilities 一并注册进托盘 CSSOM。
-   新增托盘依赖的组件时同步补充（src/styles/trayStyles.test.ts 会校验覆盖）。 */
+   新增托盘依赖的组件时同步补充（src/styles/windowStyles.test.ts 会校验覆盖）。 */
 @source "./pages/TrayPopover.tsx";
 @source "./App.tsx";
 @source "./components/AgentBrandIcon.tsx";
@@ -19,4 +19,6 @@
 @source "./components/ui/ToastViewport.tsx";
 @source "./context/QwitchContext.tsx";
 @source "./context/usePoolPrototypeStore.tsx";
+@source "./context/poolStore/PoolPrototypeProvider.tsx";
+@source "./context/poolStore/cooldownClock.tsx";
 @source "./domain/poolDomain.ts";

@@ -649,7 +649,7 @@ export function RoutingPlansWorkspace({
   const activePlanTooltipDesc = activePlan
     ? activePlan.id === DEFAULT_PLAN_ID
       ? t("agents.plan.defaultDesc")
-      : activePlan.description || t("agents.plan.customDesc")
+      : localizeBackendError(activePlan.description) || t("agents.plan.customDesc")
     : "";
 
   const modelSourceItems = useMemo<SourceSwitcherItem[]>(() => {

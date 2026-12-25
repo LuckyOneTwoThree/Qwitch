@@ -31,6 +31,7 @@ import { getToolBrandMeta } from "../../domain/toolRegistry";
 import { accountDisplayLabel } from "../../domain/accountLabel";
 import { formatDateTime, formatTime, t, useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
+import { localizedQuotaUnit } from "../../domain/quotaText";
 import type { MessageKey } from "../../i18n";
 import {
   LEDGER_TONE_DOT,
@@ -69,6 +70,7 @@ const TONE_DOT = LEDGER_TONE_DOT;
 
 /** 单个额度桶一行：有可信总量才画条，纯余额只报数 */
 function BucketRow({ quota }: { quota: LedgerQuotaView }) {
+  const { t } = useI18n();
   const tone = waterTone(quota.pct);
   return (
     <div className="py-2 first:pt-0 last:pb-0">
@@ -81,14 +83,16 @@ function BucketRow({ quota }: { quota: LedgerQuotaView }) {
           {quota.total !== null && quota.kind === "ratio" && (
             <span className="font-normal text-zinc-500 dark:text-zinc-400">
               {" / "}
-              {formatQuotaNumber(quota.total)} {quota.unit}
+              {formatQuotaNumber(quota.total)} {localizedQuotaUnit(quota.unit, t)}
             </span>
           )}
           {quota.kind === "percent" && (
             <span className="font-normal text-zinc-500 dark:text-zinc-400">%</span>
           )}
           {quota.kind === "balance" && (
-            <span className="ml-1 font-normal text-zinc-500 dark:text-zinc-400">{quota.unit}</span>
+            <span className="ml-1 font-normal text-zinc-500 dark:text-zinc-400">
+              {localizedQuotaUnit(quota.unit, t)}
+            </span>
           )}
         </span>
       </div>

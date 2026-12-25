@@ -119,6 +119,13 @@ function compactQuota(text?: string | null): string | null {
   return trimmed.length > 12 ? `${trimmed.slice(0, 12)}…` : trimmed;
 }
 
+function quotaBadgeText(text?: string | null): string {
+  if (!text) return "";
+  const localized = localizeBackendError(text);
+  if (localized !== text) return localized;
+  return compactQuota(text) ?? text;
+}
+
 function formatModelDisplayName(modelId: string): string {
   const slashIdx = modelId.indexOf("/");
   if (slashIdx > 0 && slashIdx < modelId.length - 1) {
@@ -1552,7 +1559,7 @@ export function CapsuleWindow({
                     <span className="truncate font-medium">{bottleneck.accountLabel}</span>
                   </div>
                   <span className="shrink-0 font-mono font-semibold">
-                    {bottleneck.quotaText}
+                    {localizeBackendError(bottleneck.quotaText)}
                   </span>
                 </div>
               )}
@@ -1576,7 +1583,7 @@ export function CapsuleWindow({
                   {focusedAgent.activePoolName && (
                     <span className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
                       {t("cockpit.capsule.planLabel", {
-                        plan: focusedAgent.activePoolName,
+                        plan: localizeBackendError(focusedAgent.activePoolName),
                       })}
                     </span>
                   )}
@@ -1640,7 +1647,7 @@ export function CapsuleWindow({
                     {focusedAgent.activePoolName && (
                       <div className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
                         {t("cockpit.capsule.planLabel", {
-                          plan: focusedAgent.activePoolName,
+                          plan: localizeBackendError(focusedAgent.activePoolName),
                         })}
                       </div>
                     )}
@@ -1711,7 +1718,7 @@ export function CapsuleWindow({
                           bucket: alert.bucketLabel
                             ? ` [${localizeBackendError(alert.bucketLabel)}]`
                             : "",
-                          quota: alert.quotaText,
+                          quota: localizeBackendError(alert.quotaText),
                         });
                 return (
                   <div
@@ -1832,7 +1839,10 @@ export function CapsuleWindow({
                           <UpstreamMemberIcon toolId={agent.activeToolId} size="xs" />
                         )}
                         <span className="truncate">
-                          {agent.activeAccountLabel ?? agent.activePoolName ?? "--"}
+                          {agent.activeAccountLabel ??
+                            (agent.activePoolName
+                              ? localizeBackendError(agent.activePoolName)
+                              : "--")}
                           {agent.activeModelId
                             ? ` · ${formatModelDisplayName(agent.activeModelId)}`
                             : ""}
@@ -1849,7 +1859,7 @@ export function CapsuleWindow({
                             agent.activeHasTotal ? agent.activeRemainingPercent : null
                           )}`}
                         >
-                          {compactQuota(agent.activeQuotaText)}
+                          {quotaBadgeText(agent.activeQuotaText)}
                         </span>
                       )}
                       {agent.lastOutputTps != null && agent.lastOutputTps > 0 && (
@@ -1993,7 +2003,9 @@ export function CapsuleWindow({
                         </div>
                       </div>
                       {(() => {
-                        const parts = splitQuotaParts(heroBottleneck.quotaText);
+                        const parts = splitQuotaParts(
+                          localizeBackendError(heroBottleneck.quotaText)
+                        );
                         return (
                           <div className="shrink-0 text-right">
                             <div
@@ -2167,7 +2179,7 @@ export function CapsuleWindow({
                                       alt.hasTotal ? alt.remainingPercent : null
                                     )}`}
                                   >
-                                    {compactQuota(alt.quotaText) ?? alt.quotaText}
+                                    {quotaBadgeText(alt.quotaText)}
                                   </span>
                                 </button>
                               );
@@ -2188,7 +2200,9 @@ export function CapsuleWindow({
                         </span>
                       </div>
                       <span className="shrink-0 font-mono text-sm font-semibold">
-                        {focusedAgent.activeQuotaText ?? "--"}
+                        {focusedAgent.activeQuotaText
+                          ? localizeBackendError(focusedAgent.activeQuotaText)
+                          : "--"}
                       </span>
                     </div>
                     {(() => {
@@ -2335,7 +2349,7 @@ export function CapsuleWindow({
                                       acc.hasTotal ? acc.remainingPercent : null
                                     )}`}
                                   >
-                                    {compactQuota(acc.quotaText) ?? acc.quotaText}
+                                    {quotaBadgeText(acc.quotaText)}
                                   </span>
                                 </div>
                               </div>

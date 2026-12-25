@@ -91,4 +91,22 @@ describe("AccountLedger 虚拟化", () => {
     const active = document.activeElement as HTMLElement | null;
     expect(active?.getAttribute("aria-rowindex")).toBe("201");
   });
+
+  it("活跃行滚出虚拟窗口后仍有可聚焦行（tabIndex=0）", () => {
+    const accounts = Array.from({ length: 200 }, (_, index) => mkAccount(index));
+    const target = sortLedgerAccounts(accounts, "risk")[150];
+    render(
+      <AccountLedger
+        accounts={accounts}
+        sort="risk"
+        highlightedAccountId={target.id}
+        onSortChange={vi.fn()}
+        selectedIds={new Set()}
+        onSelectedIdsChange={vi.fn()}
+      />
+    );
+    const rows = Array.from(document.querySelectorAll<HTMLElement>('[role="row"][data-row-index]'));
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.filter((row) => row.getAttribute("tabindex") === "0")).toHaveLength(1);
+  });
 });

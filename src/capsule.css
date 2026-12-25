@@ -12,3 +12,5 @@
 @source "./components/ui/ToastViewport.tsx";
 @source "./context/QwitchContext.tsx";
 @source "./context/usePoolPrototypeStore.tsx";
+@source "./context/poolStore/PoolPrototypeProvider.tsx";
+@source "./context/poolStore/cooldownClock.tsx";

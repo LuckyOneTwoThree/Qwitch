@@ -21,7 +21,7 @@ export function localizedQuotaText(
   if (remaining) {
     return t("pool.quota.remaining", {
       remaining: remaining[1],
-      unit: localizedUnit(remaining[2], t),
+      unit: localizedQuotaUnit(remaining[2], t),
     });
   }
   const used = text.match(/^(.+?)\s*\/\s*(.+?)\s+(.+)$/);
@@ -29,19 +29,27 @@ export function localizedQuotaText(
     return t("pool.quota.used", {
       remaining: used[1],
       total: used[2],
-      unit: localizedUnit(used[3], t),
+      unit: localizedQuotaUnit(used[3], t),
     });
   }
   return item.quotaText;
 }
 
-function localizedUnit(unit: string, t: Translate): string {
-  switch (unit) {
+export function localizedQuotaUnit(unit: string, t: Translate): string {
+  switch (unit.trim().toLowerCase()) {
     case "积分":
+    case "credits":
+    case "credit":
+    case "pts":
+    case "points":
       return t("pool.unit.credits");
     case "次":
+    case "req":
+    case "requests":
+    case "uses":
       return t("pool.unit.uses");
     case "额度":
+    case "quota":
       return t("pool.unit.quota");
     default:
       return unit;

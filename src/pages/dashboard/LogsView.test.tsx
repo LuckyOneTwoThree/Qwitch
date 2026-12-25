@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ActionLogItem } from "../../types/qwitch";
 
@@ -37,7 +37,10 @@ const mkLog = (id: number): ActionLogItem => ({
   createdAt: "2026-11-20T10:00:00+08:00",
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  delete (window as unknown as Record<string, unknown>).scrollY;
+});
 
 describe("LogsPanel", () => {
   it("exposes selection state through role=checkbox / aria-checked", () => {
@@ -91,5 +94,57 @@ describe("LogsPanel", () => {
       />
     );
     expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+  });
+
+  it("日期表头滚出虚拟窗口后仍保留吸顶表头", async () => {
+    const originalScrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    const originalGetBoundingClientRect = Element.prototype.getBoundingClientRect;
+    let mockScrollY = 0;
+    Object.defineProperty(window, "scrollY", {
+      configurable: true,
+      get: () => mockScrollY,
+    });
+    Element.prototype.getBoundingClientRect = function () {
+      return {
+        top: -mockScrollY,
+        bottom: 0,
+        height: 0,
+        width: 0,
+        left: 0,
+        right: 0,
+        x: 0,
+        y: -mockScrollY,
+        toJSON: () => ({}),
+      } as DOMRect;
+    };
+    try {
+      const items = Array.from({ length: 500 }, (_, index) => mkLog(index + 1));
+      render(
+        <LogsPanel
+          currentLogTotal={500}
+          filteredLogs={items}
+          groupedLogs={[{ day: "今天", items }]}
+          selectedLogIds={[]}
+          setConfirmLogAction={vi.fn()}
+          toggleSelectLog={vi.fn()}
+        />
+      );
+      expect(screen.getByText("今天")).toBeTruthy();
+
+      mockScrollY = 5000;
+      window.dispatchEvent(new Event("scroll"));
+
+      await waitFor(() => {
+        expect(screen.getByText("今天")).toBeTruthy();
+        expect(screen.queryByText("log message 1")).toBeNull();
+      });
+    } finally {
+      Element.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+      if (originalScrollY) {
+        Object.defineProperty(window, "scrollY", originalScrollY);
+      } else {
+        delete (window as unknown as Record<string, unknown>).scrollY;
+      }
+    }
   });
 });

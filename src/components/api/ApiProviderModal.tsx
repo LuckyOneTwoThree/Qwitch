@@ -530,7 +530,9 @@ export function ApiProviderModal({
                   ) : (
                     <div className="flex items-start gap-1.5 text-amber-700 dark:text-amber-300">
                       <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span className="break-words">{testResult.error || t("api.probeAnomaly")}</span>
+                      <span className="break-words">
+                        {localizeBackendError(testResult.error ?? "") || t("api.probeAnomaly")}
+                      </span>
                     </div>
                   )
                 ) : (

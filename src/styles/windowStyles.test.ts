@@ -35,7 +35,8 @@ function staticImportClosure(entries: string[]): string[] {
     if (seen.has(file)) continue;
     seen.add(file);
     const src = readFileSync(file, "utf8");
-    const re = /(?:^|\n)\s*import\s+(?:type\s+)?(?:[^'"]*?from\s+)?["']([^"']+)["']/g;
+    const re =
+      /(?:^|\n)\s*(?:import\s+(?:type\s+)?(?:[^'"]*?from\s+)?|export\s+(?:type\s+)?(?:\*(?:\s+as\s+\w+)?|\{[^}]*\})\s*from\s*)["']([^"']+)["']/g;
     let match: RegExpExecArray | null;
     while ((match = re.exec(src))) {
       if (match[0].includes("import(")) continue;
@@ -90,4 +91,12 @@ describe("独立窗口样式入口的 @source 覆盖", () => {
       expect(missing).toEqual([]);
     });
   }
+
+  it("静态依赖闭包会跟随 export ... from 再导出", () => {
+    const closure = staticImportClosure(["src/context/usePoolPrototypeStore.tsx"]).map((file) =>
+      relative(root, file)
+    );
+    expect(closure).toContain("src/context/poolStore/PoolPrototypeProvider.tsx");
+    expect(closure).toContain("src/context/poolStore/cooldownClock.tsx");
+  });
 });

@@ -1,4 +1,5 @@
 import { t } from "../../i18n";
+import { localizeBackendError } from "../../i18n/backendErrors";
 import type { ToastTone } from "../../types/qwitch";
 import type { PoolWorkspaceState, RefreshUpstreamModelsResult } from "./types";
 
@@ -74,7 +75,9 @@ export function describeProbeResult(
   const reasons = items
     .filter((i) => i.error)
     .slice(0, 3)
-    .map((i) => t("pool.probe.reason", { tool: i.toolId, error: i.error ?? "" }));
+    .map((i) =>
+      t("pool.probe.reason", { tool: i.toolId, error: localizeBackendError(i.error ?? "") })
+    );
   const detail =
     reasons.length > 0
       ? t("pool.probe.detail", {

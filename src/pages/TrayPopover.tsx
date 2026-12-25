@@ -52,6 +52,7 @@ import { useSlidingIndicator } from "../components/ui/useSlidingIndicator";
 import { useClientStatusPolling } from "./dashboard/useClientStatusPolling";
 import { formatNumber, useI18n } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
+import { localizedQuotaUnit } from "../domain/quotaText";
 import { accountDisplayLabel } from "../domain/accountLabel";
 import type { ToolId } from "../types/qwitch";
 import type { AgentBinding, TrayNavigateTarget } from "../types/pool";
@@ -881,10 +882,10 @@ export function TrayPopover({
                         </div>
                         {boundPlan && (
                           <div
-                            title={`${boundPlan.name} · ${tn("tray.modelCount", exposed.length)}`}
+                            title={`${localizeBackendError(boundPlan.name)} · ${tn("tray.modelCount", exposed.length)}`}
                             className="mt-0.5 flex items-center gap-1.5 pl-5 text-label-xs text-zinc-500 dark:text-zinc-400"
                           >
-                            <span className="truncate">{boundPlan.name}</span>
+                            <span className="truncate">{localizeBackendError(boundPlan.name)}</span>
                             <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-80">
                               · {exposed.length}m
                             </span>
@@ -1220,14 +1221,15 @@ export function TrayPopover({
                                     {isQoderClaimBucket || firstBucket.hasTotal === false ? (
                                       <>
                                         {formatCompactQuota(firstBucket.remaining)}{" "}
-                                        {firstBucket.unit}
+                                        {localizedQuotaUnit(firstBucket.unit, t)}
                                       </>
                                     ) : firstBucket.unit === "%" ? (
                                       <>{formatCompactQuota(firstBucket.remaining)}%</>
                                     ) : (
                                       <>
                                         {formatCompactQuota(firstBucket.remaining)} /{" "}
-                                        {formatCompactQuota(firstBucket.total)} {firstBucket.unit}
+                                        {formatCompactQuota(firstBucket.total)}{" "}
+                                        {localizedQuotaUnit(firstBucket.unit, t)}
                                       </>
                                     )}
                                   </span>

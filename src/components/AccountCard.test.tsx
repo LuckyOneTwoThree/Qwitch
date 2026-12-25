@@ -340,4 +340,21 @@ describe("AccountCard", () => {
     fireEvent.click(claimBtn);
     expect(screen.getByText("请在豆包客户端完成签到")).toBeTruthy();
   });
+
+  it("中文界面把 Credits 单位本地化为积分", () => {
+    const creditAccount: AccountSummary = {
+      ...account,
+      id: "acc-credit-1",
+      latestQuota: {
+        claimStatus: "available",
+        fetchedAt: new Date().toISOString(),
+        buckets: [
+          { key: "credits", label: "额度", used: 10, total: 100, remaining: 90, unit: "Credits" },
+        ],
+      },
+    };
+    render(<AccountCard account={creditAccount} />);
+    expect(screen.getAllByText(/积分/).length).toBeGreaterThan(0);
+    expect(document.body.textContent).not.toContain("Credits");
+  });
 });

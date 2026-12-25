@@ -22,6 +22,7 @@ import { isManualClaimOnlyTool } from "../../domain/selectors";
 import { formatRelativeSyncTime, isSnapshotStale } from "../../domain/time";
 import { useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
+import { localizedQuotaUnit } from "../../domain/quotaText";
 import { accountDisplayLabel } from "../../domain/accountLabel";
 import {
   LEDGER_TONE_DOT,
@@ -101,6 +102,7 @@ export function AccountLedger({
   });
   const registerRow = virtual.getRowRef;
   const scrollToIndex = virtual.scrollToIndex;
+  const activeRowVisible = activeIndex >= virtual.start && activeIndex < virtual.end;
   const getRowRef = useCallback(
     (accountId: string) => {
       const cache = rowRefCallbacksRef.current;
@@ -347,7 +349,11 @@ export function AccountLedger({
               id={`account-${account.id}`}
               role="row"
               ref={getRowRef(account.id)}
-              tabIndex={index === activeIndex ? 0 : -1}
+              tabIndex={
+                index === activeIndex || (!activeRowVisible && index === virtual.start)
+                  ? 0
+                  : -1
+              }
               data-selected={selected}
               data-active={index === activeIndex}
               data-row-index={index}
@@ -430,7 +436,8 @@ export function AccountLedger({
                     </span>
                     {quota.kind === "ratio" && (
                       <span className="ml-1 text-label-xs text-zinc-500 dark:text-zinc-400">
-                        / {formatQuotaNumber(quota.total ?? 0)} {quota.unit}
+                        / {formatQuotaNumber(quota.total ?? 0)}{" "}
+                        {localizedQuotaUnit(quota.unit, t)}
                       </span>
                     )}
                     {quota.extraBuckets > 0 && (
@@ -448,7 +455,7 @@ export function AccountLedger({
                       {formatQuotaNumber(quota.remaining ?? 0)}
                     </span>
                     <span className="ml-1 text-label-xs text-zinc-500 dark:text-zinc-400">
-                      {quota.unit}
+                      {localizedQuotaUnit(quota.unit, t)}
                     </span>
                   </>
                 ) : quota.kind === "claim" ? (

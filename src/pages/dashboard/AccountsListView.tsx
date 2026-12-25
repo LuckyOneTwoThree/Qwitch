@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   AlertTriangle,
@@ -16,6 +17,7 @@ import { AccountLedger } from "../../components/ledger/AccountLedger";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { ToolBrandIcon } from "../../components/ToolBrandIcon";
 import { UpdateBanner } from "../../components/UpdateBanner";
+import { useVirtualList } from "../../components/ui/useVirtualList";
 import type { LedgerSortKey } from "../../components/ledger/ledgerModel";
 import { useToastActions } from "../../context/QwitchContext";
 import { resolveRunningState } from "../../domain/clientStatus";
@@ -56,6 +58,128 @@ function SecondAccountGhostCard({
         {scopeHint}
       </span>
     </button>
+  );
+}
+
+const ACCOUNT_CARD_MIN_WIDTH = 300;
+const ACCOUNT_GRID_VIRTUALIZE_THRESHOLD = 12;
+
+/**
+ * 账号卡片网格：小列表保持 CSS auto-fill 网格；超过阈值后按行虚拟化，
+ * 只渲染视口附近的行，避免大账号库一次性挂载全部 AccountCard。
+ */
+function VirtualAccountGrid({
+  accounts,
+  gapClass,
+  gapPx,
+  focusAccountId,
+  onOpenBindModal,
+  onOpenDetail,
+  trailing,
+}: {
+  accounts: AccountSummary[];
+  gapClass: string;
+  gapPx: number;
+  focusAccountId: string | null;
+  onOpenBindModal: (account: AccountSummary, preferredMethod?: AuthMethod) => void;
+  onOpenDetail: (account: AccountSummary) => void;
+  trailing?: ReactNode;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [width, setWidth] = useState(0);
+  const columns =
+    width > 0
+      ? Math.max(1, Math.floor((width + gapPx) / (ACCOUNT_CARD_MIN_WIDTH + gapPx)))
+      : 1;
+  const rowCount = Math.ceil(accounts.length / columns);
+  const shouldVirtualize = rowCount > ACCOUNT_GRID_VIRTUALIZE_THRESHOLD;
+
+  // 首帧前同步量一次宽度，避免大账号库先按单列渲染一帧再跳到多列。
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (el) setWidth(el.clientWidth);
+  }, [shouldVirtualize]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const update = () => setWidth(el.clientWidth);
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [shouldVirtualize]);
+
+  const rowKeys = useMemo(
+    () =>
+      Array.from(
+        { length: rowCount },
+        (_, index) => `row:${accounts[index * columns]?.id ?? index}`
+      ),
+    [accounts, columns, rowCount]
+  );
+  const virtual = useVirtualList({
+    keys: rowKeys,
+    estimateHeight: 190,
+    overscan: 2,
+    threshold: ACCOUNT_GRID_VIRTUALIZE_THRESHOLD,
+  });
+
+  if (!virtual.virtualized) {
+    return (
+      <div
+        ref={containerRef}
+        className={`grid ${gapClass} [grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))]`}
+      >
+        {accounts.map((acc) => (
+          <AccountCard
+            key={acc.id}
+            account={acc}
+            highlighted={focusAccountId === acc.id}
+            onOpenBindModal={onOpenBindModal}
+            onOpenDetail={onOpenDetail}
+          />
+        ))}
+        {trailing}
+      </div>
+    );
+  }
+
+  return (
+    <div ref={containerRef}>
+      <div ref={virtual.listRef}>
+        {virtual.topSpacer > 0 && (
+          <div aria-hidden="true" style={{ height: virtual.topSpacer }} />
+        )}
+        {rowKeys.slice(virtual.start, virtual.end).map((rowKey, offset) => {
+          const rowIndex = virtual.start + offset;
+          const rowAccounts = accounts.slice(rowIndex * columns, (rowIndex + 1) * columns);
+          return (
+            <div
+              key={rowKey}
+              ref={virtual.getRowRef(rowKey)}
+              className={`grid ${gapClass} ${gapPx === 12 ? "pb-3" : "pb-3.5"}`}
+              style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+            >
+              {rowAccounts.map((acc) => (
+                <AccountCard
+                  key={acc.id}
+                  account={acc}
+                  highlighted={focusAccountId === acc.id}
+                  onOpenBindModal={onOpenBindModal}
+                  onOpenDetail={onOpenDetail}
+                />
+              ))}
+            </div>
+          );
+        })}
+        {virtual.bottomSpacer > 0 && (
+          <div aria-hidden="true" style={{ height: virtual.bottomSpacer }} />
+        )}
+      </div>
+      {trailing}
+    </div>
   );
 }
 
@@ -496,51 +620,47 @@ export function AccountsListView({
               </div>
             </div>
 
-            <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))]">
-              {group.accounts.map((acc) => (
-                <AccountCard
-                  key={acc.id}
-                  account={acc}
-                  highlighted={focusAccountId === acc.id}
-                  onOpenBindModal={onOpenBindModal}
-                  onOpenDetail={onOpenDetail}
-                />
-              ))}
-
-              {group.accounts.length === 1 && !isFiltered && (
-                <SecondAccountGhostCard
-                  toolName={group.name}
-                  scopeHint={t("dashboard.addSecondAccountHint")}
-                  onClick={() => onImport(undefined, group.id)}
-                />
-              )}
-            </div>
+            <VirtualAccountGrid
+              accounts={group.accounts}
+              gapClass="gap-3"
+              gapPx={12}
+              focusAccountId={focusAccountId}
+              onOpenBindModal={onOpenBindModal}
+              onOpenDetail={onOpenDetail}
+              trailing={
+                group.accounts.length === 1 && !isFiltered ? (
+                  <SecondAccountGhostCard
+                    toolName={group.name}
+                    scopeHint={t("dashboard.addSecondAccountHint")}
+                    onClick={() => onImport(undefined, group.id)}
+                  />
+                ) : undefined
+              }
+            />
           </section>
         ))}
       </div>
     ) : (
-      <div className="grid gap-3.5 [grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))]">
-        {sortedFlatAccounts.map((acc) => (
-          <AccountCard
-            key={acc.id}
-            account={acc}
-            highlighted={focusAccountId === acc.id}
-            onOpenBindModal={onOpenBindModal}
-            onOpenDetail={onOpenDetail}
-          />
-        ))}
-
-        {activeToolFilter &&
+      <VirtualAccountGrid
+        accounts={sortedFlatAccounts}
+        gapClass="gap-3.5"
+        gapPx={14}
+        focusAccountId={focusAccountId}
+        onOpenBindModal={onOpenBindModal}
+        onOpenDetail={onOpenDetail}
+        trailing={
+          activeToolFilter &&
           activeToolMeta &&
           sortedFlatAccounts.length === 1 &&
-          !isFiltered && (
+          !isFiltered ? (
             <SecondAccountGhostCard
               toolName={activeToolMeta.name}
               scopeHint={t("dashboard.addSecondAccountHint")}
               onClick={() => onImport(undefined, activeToolFilter)}
             />
-          )}
-      </div>
+          ) : undefined
+        }
+      />
     )}
     </div>
   );

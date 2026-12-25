@@ -1,6 +1,8 @@
 # Qwitch 界面系统与动效约定
 
-> 本文是前端实现的**约定**，不是灵感板。设计 token 与基元的真源是 `src/index.css`；
+> 本文是前端实现的**约定**，不是灵感板。设计 token 与通用基元的真源是
+> `src/styles/base.css`（主窗口专属基元在 `src/styles/main.css`，入口 `src/index.css`）；
+> 托盘 / 胶囊窗口分别走 `src/tray.css` / `src/capsule.css`，只加载各自依赖树的样式。
 > 动效约定的真源是 `src/components/ui/gsap.ts`；本文解释「为什么是这样」，
 > 以及**哪些东西不能再改回去**。
 
@@ -39,7 +41,7 @@ Windows 用 WebView2 + DWM 合成，且在 125%/150% 缩放下模糊半径按设
 
 ## 三、字号 / 圆角 / 时长刻度
 
-全部收敛在 `src/index.css` 的 `@theme` 段，**不要在组件里随手写 `text-[13px]`**。
+全部收敛在 `src/styles/base.css` 的 `@theme` 段，**不要在组件里随手写 `text-[13px]`**。
 
 | 刻度 | 值 | 用途 |
 |---|---|---|
@@ -118,7 +120,10 @@ Qwitch 的图腾是「双瓣错位互锁」——深炭黑主弧 + 翡翠绿 45�
 
 ## 六、组件基元速查
 
-`src/index.css` 的 `@layer components` 段。**优先用基元，不要每处手写一套。**
+`src/styles/base.css` 与 `src/styles/main.css` 的 `@layer components` 段。**优先用基元，不要每处手写一套。**
+
+> 托盘 / 胶囊窗口不加载主窗口样式：新增它们依赖的组件时，要把文件同步加进
+> `src/tray.css` / `src/capsule.css` 的 `@source` 列表（`src/styles/windowStyles.test.ts` 会校验覆盖）。
 
 | 基元 | 说明 |
 |---|---|

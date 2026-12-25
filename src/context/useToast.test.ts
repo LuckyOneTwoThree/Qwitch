@@ -46,14 +46,54 @@ describe("useToast", () => {
     expect(result.current.toast).toBeNull();
   });
 
-  it("resumeToast dismisses when pauseToast clamped remainingMs to 0", () => {
+  it("pauseToast freezes remaining time and resumeToast continues from it", () => {
+    const { result } = renderHook(() => useToast());
+    act(() => result.current.showToast("hover", "info"));
+    act(() => vi.advanceTimersByTime(1900));
+    act(() => result.current.pauseToast());
+    // 悬停时间远超原剩余时长，暂停期间不得被计时器清掉
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(result.current.toast?.message).toBe("hover");
+    act(() => result.current.resumeToast());
+    act(() => vi.advanceTimersByTime(1499));
+    expect(result.current.toast?.message).toBe("hover");
+    act(() => vi.advanceTimersByTime(1));
+    expect(result.current.toast).toBeNull();
+  });
+
+  it("resumeToast keeps the toast for a grace period when pauseToast clamped remainingMs to 0", () => {
     const { result } = renderHook(() => useToast());
     act(() => result.current.showToast("edge", "info"));
-    // 推进到接近到期，模拟临界悬停使 remainingMs 被 clamp 到 0
+    // 模拟事件循环延迟：悬停发生在名义到期之后，remainingMs 被 clamp 到 0
     vi.setSystemTime(Date.now() + 4000);
     act(() => result.current.pauseToast());
     expect(result.current.toast?.message).toBe("edge");
     act(() => result.current.resumeToast());
+    expect(result.current.toast?.message).toBe("edge");
+    act(() => vi.advanceTimersByTime(999));
+    expect(result.current.toast?.message).toBe("edge");
+    act(() => vi.advanceTimersByTime(1));
+    expect(result.current.toast).toBeNull();
+  });
+
+  it("resumeToast is a no-op while the timer is already running", () => {
+    const { result } = renderHook(() => useToast());
+    act(() => result.current.showToast("running", "info"));
+    act(() => vi.advanceTimersByTime(1000));
+    act(() => result.current.resumeToast());
+    act(() => vi.advanceTimersByTime(2399));
+    expect(result.current.toast?.message).toBe("running");
+    act(() => vi.advanceTimersByTime(1));
+    expect(result.current.toast).toBeNull();
+  });
+
+  it("does not resurrect a dismissed toast on resumeToast", () => {
+    const { result } = renderHook(() => useToast());
+    act(() => result.current.showToast("gone", "info"));
+    act(() => result.current.dismissToast());
+    act(() => result.current.resumeToast());
+    expect(result.current.toast).toBeNull();
+    act(() => vi.advanceTimersByTime(2000));
     expect(result.current.toast).toBeNull();
   });
 });

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ToastState, ToastTone } from "../types/qwitch";
 
+/** 悬停期间已到期时，移开鼠标后保留的最短可读宽限（避免提示被瞬间吞掉）。 */
+const TOAST_RESUME_GRACE_MS = 1000;
+
 /** Toast 状态与自动消失计时器（支持悬停暂停/恢复）；卸载时清理定时器。 */
 export function useToast() {
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -24,6 +27,7 @@ export function useToast() {
       clearTimer();
       if (ms <= 0) {
         setToast((prev) => (prev && prev.id === id ? null : prev));
+        if (activeIdRef.current === id) activeIdRef.current = 0;
         return;
       }
       startedAtRef.current = Date.now();
@@ -32,6 +36,7 @@ export function useToast() {
         setToast((prev) => (prev && prev.id === id ? null : prev));
         toastTimerRef.current = null;
         remainingMsRef.current = 0;
+        if (activeIdRef.current === id) activeIdRef.current = 0;
       }, ms);
     },
     [clearTimer]
@@ -40,6 +45,7 @@ export function useToast() {
   const dismissToast = useCallback(() => {
     clearTimer();
     remainingMsRef.current = 0;
+    activeIdRef.current = 0;
     setToast(null);
   }, [clearTimer]);
 
@@ -52,13 +58,12 @@ export function useToast() {
 
   const resumeToast = useCallback(() => {
     if (toastTimerRef.current !== null) return;
-    if (remainingMsRef.current <= 0) {
-      if (activeIdRef.current > 0) {
-        startTimer(activeIdRef.current, 0);
-      }
-      return;
-    }
-    startTimer(activeIdRef.current, remainingMsRef.current);
+    const id = activeIdRef.current;
+    if (id <= 0) return;
+    const remaining = remainingMsRef.current;
+    // 悬停期间已到期（remaining 被 clamp 到 0）时不能立刻清空：
+    // 用户刚移开鼠标，提示会像被吞掉一样消失；给一段最短可读宽限再收起。
+    startTimer(id, remaining > 0 ? remaining : TOAST_RESUME_GRACE_MS);
   }, [startTimer]);
 
   const showToast = useCallback(

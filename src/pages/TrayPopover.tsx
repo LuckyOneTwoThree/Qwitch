@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -49,6 +49,7 @@ import { QwitchLogo, ToolBrandIcon } from "../components/ToolBrandIcon";
 import { AgentBrandIcon } from "../components/AgentBrandIcon";
 import { SelectMenu } from "../components/ui/SelectMenu";
 import { useSlidingIndicator } from "../components/ui/useSlidingIndicator";
+import { useClientStatusPolling } from "./dashboard/useClientStatusPolling";
 import { formatNumber, useI18n } from "../i18n";
 import { accountDisplayLabel } from "../domain/accountLabel";
 import type { ToolId } from "../types/qwitch";
@@ -164,20 +165,31 @@ export function TrayPopover({
   const lastFocusProbeAtRef = useRef(0);
   const [repairingAll, setRepairingAll] = useState(false);
 
-  useEffect(() => {
-    lastFocusProbeAtRef.current = Date.now();
-    void refreshClientStatuses();
-    refreshAgentRunning();
-    const handleFocus = () => {
+  // 托盘与主窗口是两个独立 webview：只在托盘可见时探测客户端/Agent 运行态，
+  // 隐藏期间不轮询也不响应 focus，避免两个窗口重复 spawn 进程查询。
+  const probeTrayStatuses = useCallback(
+    (force = false) => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
       const now = Date.now();
-      if (now - lastFocusProbeAtRef.current < 5000) return;
+      if (!force && now - lastFocusProbeAtRef.current < 5_000) return;
       lastFocusProbeAtRef.current = now;
       void refreshClientStatuses();
       refreshAgentRunning();
-    };
+    },
+    [refreshAgentRunning, refreshClientStatuses]
+  );
+
+  useEffect(() => {
+    probeTrayStatuses(true);
+  }, [probeTrayStatuses]);
+
+  useEffect(() => {
+    const handleFocus = () => probeTrayStatuses();
     window.addEventListener("focus", handleFocus);
     return () => window.removeEventListener("focus", handleFocus);
-  }, [refreshAgentRunning, refreshClientStatuses]);
+  }, [probeTrayStatuses]);
+
+  useClientStatusPolling(isTauriRuntime, probeTrayStatuses);
 
   useEffect(() => {
     const handleBlur = () => {

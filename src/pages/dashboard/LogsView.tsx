@@ -32,6 +32,7 @@ import {
   type LogResultFilter,
 } from "./types";
 import { useI18n } from "../../i18n";
+import { useVirtualList } from "../../components/ui/useVirtualList";
 
 /**
  * 跨组件的「清除筛选」桥接。
@@ -533,6 +534,38 @@ export function LogsPanel({
 
   const hasAnySelection = selectedLogIds.length > 0;
 
+  const rows = useMemo<LogListRow[]>(() => {
+    const out: LogListRow[] = [];
+    groupedLogs.forEach((group, groupIndex) => {
+      out.push({
+        kind: "header",
+        key: `header:${groupIndex}:${group.day}`,
+        day: group.day,
+        count: group.items.length,
+      });
+      group.items.forEach((log, itemIndex) => {
+        out.push({
+          kind: "log",
+          key: `log:${log.id}`,
+          log,
+          firstInGroup: itemIndex === 0,
+        });
+      });
+    });
+    return out;
+  }, [groupedLogs]);
+  const rowKeys = useMemo(() => rows.map((row) => row.key), [rows]);
+  const estimateRowHeight = useCallback(
+    (index: number) => (rows[index]?.kind === "header" ? 32 : 48),
+    [rows]
+  );
+  const virtual = useVirtualList({
+    keys: rowKeys,
+    estimateHeight: estimateRowHeight,
+    overscan: 6,
+    threshold: 40,
+  });
+
   return (
       <div data-view-root className="space-y-3">
         <div className="surface-card overflow-hidden">
@@ -571,44 +604,62 @@ export function LogsPanel({
               )}
             </div>
           ) : (
-            <div>
-              {groupedLogs.map((group, idx) => (
-                <div key={group.day}>
-                  {/* 日期分组吸顶表头带：使用实心不透明底色保证 WebView2 滚动零掉帧 */}
+            <div ref={virtual.listRef}>
+              {virtual.topSpacer > 0 && (
+                <div aria-hidden="true" style={{ height: virtual.topSpacer }} />
+              )}
+              {rows.slice(virtual.start, virtual.end).map((row, offset) => {
+                const rowIndex = virtual.start + offset;
+                if (row.kind === "header") {
+                  return (
+                    // 日期分组吸顶表头带：使用实心不透明底色保证 WebView2 滚动零掉帧
+                    <div
+                      key={row.key}
+                      ref={virtual.getRowRef(row.key)}
+                      className={`sticky top-0 z-10 flex items-center justify-between border-y border-zinc-200/80 bg-zinc-50 px-4 py-1.5 dark:border-white/[0.08] dark:bg-zinc-900 ${
+                        rowIndex === 0 ? "border-t-0" : ""
+                      }`}
+                    >
+                      <span className="eyebrow">{row.day}</span>
+                      <span className="rounded-full bg-zinc-200/70 px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
+                        {t("logs.count", { count: row.count })}
+                      </span>
+                    </div>
+                  );
+                }
+                return (
                   <div
-                    className={`sticky top-0 z-10 flex items-center justify-between border-y border-zinc-200/80 bg-zinc-50 px-4 py-1.5 dark:border-white/[0.08] dark:bg-zinc-900 ${
-                      idx === 0 ? "border-t-0" : ""
-                    }`}
+                    key={row.key}
+                    ref={virtual.getRowRef(row.key)}
+                    className={
+                      row.firstInGroup
+                        ? undefined
+                        : "border-t border-zinc-100 dark:border-zinc-800"
+                    }
                   >
-                    <span className="eyebrow">{group.day}</span>
-                    <span className="rounded-full bg-zinc-200/70 px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
-                      {t("logs.count", { count: group.items.length })}
-                    </span>
+                    <LogRow
+                      log={row.log}
+                      checked={selectedLogIdSet.has(row.log.id)}
+                      isExpanded={expandedLogIds.has(row.log.id)}
+                      hasAnySelection={hasAnySelection}
+                      logScope={logScope}
+                      adapters={adapters}
+                      resolvedLocale={resolvedLocale}
+                      formatDateTime={formatDateTime}
+                      formatTime={formatTime}
+                      t={t}
+                      onToggleSelect={toggleSelectLog}
+                      onToggleExpanded={toggleExpanded}
+                      onArchiveOne={handleArchiveOne}
+                      onUnarchiveOne={handleUnarchiveOne}
+                      onDeleteOne={handleDeleteOne}
+                    />
                   </div>
-                  <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                    {group.items.map((log) => (
-                      <LogRow
-                        key={log.id}
-                        log={log}
-                        checked={selectedLogIdSet.has(log.id)}
-                        isExpanded={expandedLogIds.has(log.id)}
-                        hasAnySelection={hasAnySelection}
-                        logScope={logScope}
-                        adapters={adapters}
-                        resolvedLocale={resolvedLocale}
-                        formatDateTime={formatDateTime}
-                        formatTime={formatTime}
-                        t={t}
-                        onToggleSelect={toggleSelectLog}
-                        onToggleExpanded={toggleExpanded}
-                        onArchiveOne={handleArchiveOne}
-                        onUnarchiveOne={handleUnarchiveOne}
-                        onDeleteOne={handleDeleteOne}
-                      />
-                    ))}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
+              {virtual.bottomSpacer > 0 && (
+                <div aria-hidden="true" style={{ height: virtual.bottomSpacer }} />
+              )}
             </div>
           )}
 
@@ -637,6 +688,10 @@ export function LogsPanel({
       </div>
   );
 }
+
+type LogListRow =
+  | { kind: "header"; key: string; day: string; count: number }
+  | { kind: "log"; key: string; log: ActionLogItem; firstInGroup: boolean };
 
 interface LogRowProps {
   log: ActionLogItem;

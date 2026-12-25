@@ -148,6 +148,29 @@ describe("AccountsListView", () => {
     expect(onClearFilters).toHaveBeenCalledTimes(1);
   });
 
+  it("平铺视图大账号库按行虚拟化，只渲染视口附近卡片", () => {
+    const accounts = Array.from({ length: 100 }, (_, index) => ({
+      ...account,
+      id: `acc-${index}`,
+      label: `Lucky ${index}`,
+    }));
+    render(
+      <AccountsListView
+        {...makeProps({
+          viewMode: "flat",
+          nav: "all",
+          totalAccountCount: 100,
+          scopeAccounts: accounts,
+          filteredAccounts: accounts,
+          sortedFlatAccounts: accounts,
+        })}
+      />
+    );
+    const cards = screen.getAllByTestId("account-card");
+    expect(cards.length).toBeGreaterThan(0);
+    expect(cards.length).toBeLessThan(100);
+  });
+
   it("台账视图把过滤后的账号交给台账组件", () => {
     render(<AccountsListView {...makeProps({ viewMode: "ledger" })} />);
     expect(screen.getByTestId("account-ledger").getAttribute("data-count")).toBe("1");

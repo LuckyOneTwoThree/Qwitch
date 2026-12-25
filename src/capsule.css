@@ -1,0 +1,14 @@
+@import "tailwindcss" source(none);
+@import "./styles/base.css";
+
+/* 胶囊窗口只渲染 CapsuleWindow 及其依赖树；显式列出 Tailwind 需要扫描的源文件，
+   避免加载主窗口的完整 utilities。新增胶囊依赖的组件时同步补充。 */
+@source "./pages/CapsuleWindow.tsx";
+@source "./App.tsx";
+@source "./components/AgentBrandIcon.tsx";
+@source "./components/ApiProviderIcon.tsx";
+@source "./components/ToolBrandIcon.tsx";
+@source "./components/ui/ErrorBoundary.tsx";
+@source "./components/ui/ToastViewport.tsx";
+@source "./context/QwitchContext.tsx";
+@source "./context/usePoolPrototypeStore.tsx";

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, fireEvent, cleanup, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, cleanup, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { INITIAL_ACCOUNTS, MOCK_ADAPTERS } from "../data/mockStore";
 import { createInitialAgentBindings, INITIAL_GATEWAY_STATE, makeDefaultModelKey } from "../data/mockPoolData";
@@ -66,6 +66,66 @@ beforeEach(() => {
     showToast: vi.fn(),
   };
   h.useQwitch.mockReturnValue(ctx);
+});
+
+describe("TrayPopover 客户端状态轮询", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    delete (document as unknown as Record<string, unknown>).visibilityState;
+  });
+
+  it("挂载时探测一次，5 秒内 focus 被节流，超过后再次探测", () => {
+    vi.useFakeTimers();
+    const refreshAgentRunning = vi.fn();
+    h.poolOverride = { refreshAgentRunning };
+    render(<TrayPopover onOpenMain={vi.fn()} />);
+    expect(ctx.refreshClientStatuses).toHaveBeenCalledTimes(1);
+    expect(refreshAgentRunning).toHaveBeenCalledTimes(1);
+
+    fireEvent(window, new Event("focus"));
+    expect(ctx.refreshClientStatuses).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    fireEvent(window, new Event("focus"));
+    expect(ctx.refreshClientStatuses).toHaveBeenCalledTimes(2);
+    expect(refreshAgentRunning).toHaveBeenCalledTimes(2);
+  });
+
+  it("可见时按 12 秒轮询，隐藏时跳过且不响应 focus，重新可见立即补一次", () => {
+    vi.useFakeTimers();
+    let visibility: DocumentVisibilityState = "visible";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    });
+    const refreshAgentRunning = vi.fn();
+    h.poolOverride = { refreshAgentRunning };
+    render(<TrayPopover onOpenMain={vi.fn()} />);
+    expect(ctx.refreshClientStatuses).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      vi.advanceTimersByTime(12_000);
+    });
+    expect(ctx.refreshClientStatuses).toHaveBeenCalledTimes(2);
+    expect(refreshAgentRunning).toHaveBeenCalledTimes(2);
+
+    visibility = "hidden";
+    act(() => {
+      vi.advanceTimersByTime(12_000);
+    });
+    fireEvent(window, new Event("focus"));
+    expect(ctx.refreshClientStatuses).toHaveBeenCalledTimes(2);
+    expect(refreshAgentRunning).toHaveBeenCalledTimes(2);
+
+    visibility = "visible";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(ctx.refreshClientStatuses).toHaveBeenCalledTimes(3);
+    expect(refreshAgentRunning).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe("TrayPopover", () => {

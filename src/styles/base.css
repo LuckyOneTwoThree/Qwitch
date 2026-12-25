@@ -1,0 +1,1906 @@
+/* 所有窗口（主窗口 / 托盘 / 胶囊）共享的样式基座：主题 token、关键帧、基础层与通用组件基元。 */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ==========================================================================
+   Qwitch 设计系统（Design Tokens）
+   --------------------------------------------------------------------------
+   风格定位：Local-First「精密仪表盘」
+   - 中性色：zinc 冷灰阶（冷静、不刺眼）
+   - 品牌色：与 Logo 一致的翡翠绿 → 青绿（emerald/teal），作为唯一强调色
+   - 层级策略：用「留白 + 字重 + 阴影」表达层级，而不是层层描边
+   ========================================================================== */
+@theme {
+  /* ---- 品牌色阶（对齐 Qwitch Logo 的 emerald → teal 渐变）---- */
+  --color-brand-50: #ecfdf5;
+  --color-brand-100: #d1fae5;
+  --color-brand-200: #a7f3d0;
+  --color-brand-300: #6ee7b7;
+  --color-brand-400: #34d399;
+  --color-brand-500: #10b981;
+  --color-brand-600: #059669;
+  --color-brand-700: #047857;
+  --color-brand-800: #065f46;
+  --color-brand-900: #064e3b;
+  --color-brand-950: #022c22;
+
+  /* ---- 数据可视化色板（viz）----
+     与语义色（.tone-* / .badge-*）严格分离：图表里的颜色只表达
+     「数据类别」，不表达「好 / 坏 / 警告」。
+
+     为什么要独立一组：早期用量面板直接借用了 emerald / amber / slate，
+     于是同一个绿色在别处表示「成功」、在图表里却表示「缓存读取」，
+     同一语义两套颜色，正是 index.css 语义色收敛要根治的老毛病。
+     现在图表色只从 --color-viz-* 取，语义色只从 .tone-* 取，
+     两套命名空间互不越界。 */
+  --color-viz-input: #6366f1;
+  --color-viz-cache: #22d3ee;
+  --color-viz-output: #f59e0b;
+  --color-viz-estimated: #94a3b8;
+
+  /* ---- 圆角刻度 ---- */
+  /* 说明：卡片半径此前为 1rem(16px)，但实际代码里绝大多数容器用的是
+     rounded-xl(12px)，导致「刻度定义」与「实际用法」长期脱节。
+     这里把刻度对齐到实际主流用法，并把 16px 留给真正的大面板。 */
+  --radius-card: 0.75rem;
+  --radius-panel: 1rem;
+  --radius-control: 0.625rem;
+  --radius-inner: 0.5rem;
+  --radius-pill: 9999px;
+
+  /* ---- 字号刻度（4 档语义刻度）---- */
+  --text-page: 1.125rem;
+  --text-section: 0.875rem;
+  --text-body: 0.8125rem;
+  --text-meta: 0.75rem;
+  --text-label-xs: 0.6875rem;
+  --text-label-sm: 0.75rem;
+
+  /* ---- 动效时长刻度 ----
+     GSAP 动效与 CSS 过渡共用同一组时长，避免同一次交互里
+     「按钮 0.12s 过去了、内容还在淡入」的割裂感。 */
+  --duration-fast: 0.12s;
+  --duration-base: 0.2s;
+  --duration-slow: 0.32s;
+  --duration-scene: 0.42s;
+
+  /* ---- 阴影：把「描边盒子」升级为「有厚度的表面」---- */
+  --shadow-card:
+    0 1px 2px 0 rgb(15 23 42 / 0.04),
+    0 4px 12px -2px rgb(15 23 42 / 0.045);
+  --shadow-card-hover:
+    0 8px 22px -6px rgb(15 23 42 / 0.1),
+    0 2px 6px -2px rgb(15 23 42 / 0.05);
+  --shadow-float:
+    0 20px 48px -12px rgb(15 23 42 / 0.24),
+    0 6px 18px -6px rgb(15 23 42 / 0.12);
+  --shadow-brand: 0 6px 16px -6px rgb(4 120 87 / 0.45);
+  --shadow-brand-soft: 0 2px 10px -2px rgb(4 120 87 / 0.24);
+
+  /* ---- 字体：补齐中文回退，数字统一等宽对齐 ---- */
+  --font-sans:
+    Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Noto Sans SC", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono:
+    "SF Mono", "JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas,
+    monospace;
+
+  /* ---- 动效曲线 ---- */
+  --ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out-fast: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* ---- 关键帧 ---- */
+  --animate-shimmer: qw-shimmer 1.5s linear infinite;
+  --animate-fade-up: qw-fade-up 0.28s var(--ease-soft) both;
+  --animate-pop: qw-pop 0.18s var(--ease-soft) both;
+  --animate-pop-out: qw-pop-out 0.13s var(--ease-out-fast) both;
+  --animate-backdrop-in: qw-backdrop-in 0.18s var(--ease-soft) both;
+  --animate-backdrop-out: qw-backdrop-out 0.14s var(--ease-out-fast) both;
+  --animate-palette-in: qw-palette-in 0.18s var(--ease-soft) both;
+  --animate-palette-out: qw-palette-out 0.12s var(--ease-out-fast) both;
+  --animate-slide-in-r: qw-slide-in-r 0.2s var(--ease-soft) both;
+  --animate-slide-out-r: qw-slide-out-r 0.16s var(--ease-out-fast) both;
+  --animate-toast-out: qw-toast-out 0.15s var(--ease-out-fast) both;
+  --animate-tooltip-in: qw-tooltip-in 0.14s var(--ease-soft) both;
+  --animate-check-pop: qw-check-pop 0.24s var(--ease-spring) both;
+  --animate-wedge-in: qw-wedge-in 0.16s var(--ease-spring) backwards;
+
+  /* ---- 视图容器：页面级切换的承载容器 ----
+     主视图切换时由 GSAP 编排淡入/淡出；此处的 CSS 版本作为
+     「JS 尚未接管」与「用户偏好减少动态效果」时的兜底。 */
+  --animate-view-in: qw-view-in var(--duration-scene) var(--ease-soft) both;
+  --animate-view-out: qw-view-out var(--duration-fast) var(--ease-out-fast) both;
+
+  /* ---- 列表项入场：供 stagger 编排的 CSS 兜底 ---- */
+  --animate-item-in: qw-item-in 0.26s var(--ease-soft) both;
+
+  /* ---- 引导页 → 主工作台转场 ----
+     退场只做 opacity + translateY，不再叠加 filter: blur()。
+     原因：祖先元素一旦带 filter，整棵子树会被强制进入独立渲染面并逐帧
+     重新栅格化；引导页子树里还有多处 backdrop-filter，两者叠加是
+     Windows WebView2 上「切换瞬间卡一下」的最大单一来源。
+
+     workspace-reveal 用 backwards 而不是 both：both 会让动画结束后
+     仍保留 translateY(0)，而一个非 none 的 transform 会让整棵子树
+     变成 position: fixed 元素的包含块——台账的批量操作栏是 fixed 定位，
+     会被悄悄改成相对工作台定位。backwards 在动画结束后交还自然状态。 */
+  --animate-onboarding-exit: qw-onboarding-exit 0.24s var(--ease-soft) forwards;
+  --animate-workspace-reveal: qw-workspace-reveal 0.4s var(--ease-soft) backwards;
+  /* 地平线辉光：只做透明度呼吸。去掉 scale——缩放会让模糊图层重新栅格化。 */
+  --animate-horizon-sweep: qw-horizon-sweep 0.72s var(--ease-soft) both;
+  --animate-step-in: qw-step-in 0.22s var(--ease-soft) both;
+}
+
+@keyframes qw-shimmer {
+  0% {
+    background-position: -420px 0;
+  }
+  100% {
+    background-position: 420px 0;
+  }
+}
+
+@keyframes qw-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes qw-pop {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes qw-pop-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+}
+
+@keyframes qw-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes qw-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes qw-backdrop-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes qw-palette-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes qw-palette-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+}
+
+@keyframes qw-slide-in-r {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes qw-slide-out-r {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
+
+@keyframes qw-toast-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+}
+
+@keyframes qw-tooltip-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes qw-check-pop {
+  0% {
+    transform: scale(0.82);
+  }
+  55% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes qw-wedge-in {
+  from {
+    opacity: 0;
+    transform: scaleY(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes qw-row-arrive {
+  0% {
+    background-color: color-mix(in oklab, var(--color-brand-500) 14%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+/* 主视图入场：轻微上移 + 淡入。位移刻意保持很小（6px），
+   桌面应用窗口高度有限，过大的位移会让内容「飘」。 */
+@keyframes qw-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes qw-view-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* 列表项入场：GSAP stagger 之前先用 CSS 建立初始状态，
+   避免 JS 接管前的第一帧闪烁。 */
+@keyframes qw-item-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes qw-toast-progress {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+/* 引导页退场：纯合成属性（opacity + translateY）。
+   此前这里用 filter: blur(0→5px)，在 Windows WebView2 上会让整屏子树
+   逐帧重新栅格化，是切换动画卡顿的主因；改为纯合成属性后视觉几乎无损。 */
+@keyframes qw-onboarding-exit {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+
+/* 工作台入场：只做位移 + 淡入。
+   刻意不带 scale——对整棵仪表盘做缩放会迫使 Chromium 在合成时重新
+   栅格化整棵子树，收益远小于成本。 */
+@keyframes qw-workspace-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 地平线辉光：纯透明度呼吸。辉光本身改用径向渐变实现（不再 blur）。 */
+@keyframes qw-horizon-sweep {
+  0% {
+    opacity: 0;
+  }
+  40% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes qw-step-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes qw-topo-flow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.qw-topo-flow {
+  animation: qw-topo-flow 1.8s linear infinite;
+}
+
+@keyframes qw-pulse-ring {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.7;
+  }
+  70% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+@layer base {
+  :root {
+    --surface-canvas: #f4f6f8;
+    --surface-sidebar: #fbfcfd;
+    --surface-card: #ffffff;
+    --surface-elevated: #ffffff;
+  }
+
+  .dark {
+    --surface-canvas: #0b0c0f;
+    --surface-sidebar: #101216;
+    --surface-card: #16181f;
+    --surface-elevated: #1c1f28;
+
+    /* 数据可视化色板暗色变体：明度整体抬高一档，
+       保证在 #16181f 卡面上仍有足够对比度，且不与语义色混淆。 */
+    --color-viz-input: #818cf8;
+    --color-viz-cache: #67e8f9;
+    --color-viz-output: #fbbf24;
+    --color-viz-estimated: #a1a1aa;
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    font-feature-settings: "tnum" 1, "cv05" 1;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  input,
+  textarea,
+  pre,
+  code,
+  .select-text {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
+  input[type="number"] {
+    -moz-appearance: textfield;
+  }
+
+  /* optimizeLegibility 会强制开启连字与字距调整，Windows 上正文逐行整形成本
+     明显高于 macOS（WebView2 vs WKWebView 的整形路径不同）。
+     这里只在标题等少量展示文本上启用，正文走浏览器默认整形。 */
+  h1,
+  h2,
+  h3,
+  h4,
+  .section-title,
+  .brand-display {
+    text-rendering: optimizeLegibility;
+  }
+
+  :root:lang(zh-TW) {
+    --font-sans:
+      Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Hiragino Sans CNS",
+      "Microsoft JhengHei", "Noto Sans TC", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+
+  :lang(zh-TW) body {
+    font-family:
+      Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Hiragino Sans CNS",
+      "Microsoft JhengHei", "Noto Sans TC", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+
+  html.tray-window,
+  html.tray-window body,
+  html.capsule-window,
+  html.capsule-window body {
+    background: transparent !important;
+    overflow: hidden;
+  }
+
+  .capsule-surface {
+    background-color: var(--surface-canvas);
+    box-shadow:
+      0 0 0 1px rgb(15 23 42 / 0.08),
+      0 2px 6px -2px rgb(15 23 42 / 0.14),
+      0 1px 2px -1px rgb(15 23 42 / 0.08);
+  }
+  .dark .capsule-surface {
+    background-color: var(--surface-canvas);
+    box-shadow:
+      0 0 0 1px rgb(255 255 255 / 0.1),
+      0 4px 12px -2px rgb(0 0 0 / 0.55);
+  }
+
+  .capsule-edge-tab {
+    background-color: var(--surface-card);
+    box-shadow:
+      0 0 0 1px rgb(15 23 42 / 0.09),
+      -2px 2px 8px -2px rgb(15 23 42 / 0.16);
+  }
+  .capsule-edge-tab-left {
+    box-shadow:
+      0 0 0 1px rgb(15 23 42 / 0.09),
+      2px 2px 8px -2px rgb(15 23 42 / 0.16);
+  }
+  .dark .capsule-edge-tab {
+    background-color: var(--surface-elevated);
+    box-shadow:
+      0 0 0 1px rgb(255 255 255 / 0.14),
+      -2px 2px 10px -2px rgb(0 0 0 / 0.55);
+  }
+  .dark .capsule-edge-tab-left {
+    box-shadow:
+      0 0 0 1px rgb(255 255 255 / 0.14),
+      2px 2px 10px -2px rgb(0 0 0 / 0.55);
+  }
+  .capsule-edge-tab-dragging {
+    background-color: var(--surface-card);
+    box-shadow:
+      0 0 0 1px rgb(16 185 129 / 0.35),
+      0 2px 6px -1px rgb(15 23 42 / 0.24);
+  }
+  .dark .capsule-edge-tab-dragging {
+    background-color: var(--surface-elevated);
+    box-shadow:
+      0 0 0 1px rgb(52 211 153 / 0.4),
+      0 2px 8px -1px rgb(0 0 0 / 0.65);
+  }
+
+  .capsule-drawer-motion {
+    will-change: transform, opacity;
+  }
+  .capsule-drawer-open {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+    transition:
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .capsule-drawer-closed-r {
+    transform: translate3d(20px, 0, 0);
+    opacity: 0;
+    transition:
+      transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 130ms ease-out;
+  }
+  .capsule-drawer-closed-l {
+    transform: translate3d(-20px, 0, 0);
+    opacity: 0;
+    transition:
+      transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 130ms ease-out;
+  }
+
+  @keyframes qw-cockpit-tab-in {
+    from {
+      opacity: 0;
+      transform: translate3d(0, 4px, 0);
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0);
+    }
+  }
+  .capsule-tab-panel-in {
+    animation: qw-cockpit-tab-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  @keyframes qw-cockpit-expand-in {
+    from {
+      opacity: 0;
+      transform: translate3d(0, -4px, 0);
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0);
+    }
+  }
+  .capsule-expand-in {
+    animation: qw-cockpit-expand-in 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .capsule-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(15 23 42 / 0.16) transparent;
+  }
+  .dark .capsule-scroll {
+    scrollbar-color: rgb(255 255 255 / 0.16) transparent;
+  }
+
+  /* ---------------- 托盘浮层面板 ----------------
+     托盘窗口是 transparent 的无边框窗口，窗口边界会硬切一切超出它的绘制。
+     因此面板的视觉规则与普通卡片不同，必须遵守两条硬约束：
+
+     1. 阴影扩散半径必须 <= 窗口留白（本项目为左右 8px / 上 4px / 下 10px），
+        否则阴影会被窗口边界切断，退化成一圈「方形暗边」——这是托盘此前
+        使用 shadow-float（扩散 ~32px）时出现的视觉缺陷。
+     2. 不能使用 backdrop-filter：WKWebView 在透明窗口下采样不到桌面，
+        反而会采样到背后文字的颜色，渲染出忽明忽暗的色块
+        （Tauri issue #12804）。这是「某些时候透出背景」的根因。
+
+     所以这里用「紧贴圆角的小扩散阴影 + 1px 描边 + 完全不透明底色」：
+     圆角处干净、窗口外无残留暗影、面板内容不会透出桌面。 */
+  .tray-panel {
+    border-radius: 18px;
+    background-color: var(--surface-canvas);
+    /* 扩散 = offset + blur/2 - spread = 1 + 1.5 - 1 = 1.5px，安全落在窗口留白内 */
+    box-shadow:
+      0 0 0 1px rgb(15 23 42 / 0.07),
+      0 1px 3px -1px rgb(15 23 42 / 0.16);
+  }
+  .dark .tray-panel {
+    background-color: var(--surface-canvas);
+    box-shadow:
+      0 0 0 1px rgb(255 255 255 / 0.1),
+      0 1px 3px -1px rgb(0 0 0 / 0.5);
+  }
+
+  /* 焦点环统一为品牌色，比默认 outline 更精致且与主题一致。
+     现代浏览器会自动让 outline 贴合元素自身的 border-radius，
+     因此不再覆写 border-radius（避免把圆形药丸或开关按钮在聚焦时变方）。 */
+  button:focus-visible,
+  a:focus-visible,
+  [role="button"]:focus-visible,
+  [role="menuitem"]:focus-visible,
+  [role="tab"]:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--color-brand-500);
+    outline-offset: 2px;
+  }
+
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--color-brand-500);
+    outline-offset: 1px;
+  }
+
+  ::selection {
+    background-color: color-mix(in oklab, var(--color-brand-400) 45%, transparent);
+    color: inherit;
+  }
+
+  /* 细滚动条：Chromium 121+ 中 scrollbar-width 会覆盖 ::-webkit-scrollbar，
+     因此仅在不支持 ::-webkit-scrollbar 的引擎中启用标准属性，保证双端一致。 */
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--color-zinc-300) transparent;
+    }
+    .dark * {
+      scrollbar-color: var(--color-zinc-700) transparent;
+    }
+  }
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--color-zinc-300);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--color-zinc-400);
+  }
+  .dark ::-webkit-scrollbar-thumb {
+    background-color: var(--color-zinc-700);
+  }
+  .dark ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--color-zinc-600);
+  }
+}
+
+@layer components {
+  /* ---------------- 按钮 ---------------- */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border-radius: var(--radius-control);
+    font-weight: 500;
+    line-height: 1.25rem;
+    white-space: nowrap;
+    transition:
+      background-color 0.16s var(--ease-soft),
+      border-color 0.16s var(--ease-soft),
+      color 0.16s var(--ease-soft),
+      box-shadow 0.16s var(--ease-soft),
+      transform 0.12s var(--ease-soft);
+  }
+  .btn:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+  .btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+
+  .btn-xs {
+    padding: 0.25rem 0.5rem;
+    font-size: 0.6875rem;
+  }
+  .btn-sm {
+    padding: 0.375rem 0.625rem;
+    font-size: 0.75rem;
+  }
+  .btn-md {
+    padding: 0.5rem 0.875rem;
+    font-size: 0.75rem;
+  }
+  /* 方形图标按钮：统一最小正方形尺寸，避免不同图标导致按钮大小不一 */
+  .btn-icon {
+    min-height: 1.75rem;
+    min-width: 1.75rem;
+    padding: 0.375rem;
+  }
+
+  /* 统一表单输入框/选择框基元 */
+  .field-input {
+    border-radius: var(--radius-control);
+    border: 1px solid rgb(15 23 42 / 0.09);
+    background-color: #fff;
+    padding: 0.375rem 0.625rem;
+    font-size: 0.75rem;
+    color: var(--color-zinc-900);
+    box-shadow: 0 1px 1px rgb(15 23 42 / 0.025);
+    transition: border-color 0.16s var(--ease-soft), box-shadow 0.16s var(--ease-soft);
+  }
+  .field-input:focus {
+    border-color: var(--color-brand-500);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-brand-500) 14%, transparent);
+    outline: none;
+  }
+  .dark .field-input {
+    border-color: rgb(255 255 255 / 0.09);
+    background-color: rgb(255 255 255 / 0.04);
+    color: var(--color-zinc-100);
+    box-shadow: none;
+  }
+  .dark .field-input:focus {
+    border-color: var(--color-brand-400);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-brand-400) 18%, transparent);
+  }
+  select.field-input {
+    -webkit-appearance: none;
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.5rem center;
+    background-size: 0.85rem 0.85rem;
+    padding-right: 1.75rem;
+  }
+  .dark select.field-input {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  }
+
+  /* 主按钮：品牌色实心 + 内高光，避免「纯黑按钮」的通用感 */
+  .btn-primary {
+    background-color: var(--color-brand-700);
+    color: #fff;
+    box-shadow:
+      var(--shadow-brand-soft),
+      inset 0 1px 0 rgb(255 255 255 / 0.18);
+  }
+  .btn-primary:hover:not(:disabled) {
+    background-color: var(--color-brand-800);
+    box-shadow:
+      var(--shadow-brand),
+      inset 0 1px 0 rgb(255 255 255 / 0.18);
+  }
+  .dark .btn-primary {
+    background-color: var(--color-brand-400);
+    color: var(--color-zinc-950);
+    box-shadow:
+      0 4px 14px -4px rgb(16 185 129 / 0.4),
+      inset 0 1px 0 rgb(255 255 255 / 0.28);
+  }
+  .dark .btn-primary:hover:not(:disabled) {
+    background-color: var(--color-brand-300);
+    box-shadow:
+      0 8px 20px -6px rgb(16 185 129 / 0.5),
+      inset 0 1px 0 rgb(255 255 255 / 0.3);
+  }
+
+  /* 次按钮：轻描边 + 微抬升阴影，弱化生硬框线 */
+  .btn-secondary {
+    background-color: #fff;
+    border: 1px solid rgb(15 23 42 / 0.08);
+    color: var(--color-zinc-700);
+    box-shadow: 0 1px 1px rgb(15 23 42 / 0.035);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background-color: var(--color-zinc-50);
+    border-color: rgb(15 23 42 / 0.14);
+    color: var(--color-zinc-900);
+  }
+  .dark .btn-secondary {
+    background-color: rgb(255 255 255 / 0.05);
+    border-color: rgb(255 255 255 / 0.08);
+    color: var(--color-zinc-200);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
+  }
+  .dark .btn-secondary:hover:not(:disabled) {
+    background-color: rgb(255 255 255 / 0.09);
+    border-color: rgb(255 255 255 / 0.14);
+    color: var(--color-zinc-50);
+  }
+
+  /* 幽灵按钮：用于工具栏图标按钮 */
+  .btn-ghost {
+    background-color: transparent;
+    color: var(--color-zinc-500);
+  }
+  .btn-ghost:hover:not(:disabled) {
+    background-color: rgb(15 23 42 / 0.05);
+    color: var(--color-zinc-900);
+  }
+  .dark .btn-ghost {
+    color: var(--color-zinc-400);
+  }
+  .dark .btn-ghost:hover:not(:disabled) {
+    background-color: rgb(255 255 255 / 0.07);
+    color: var(--color-zinc-100);
+  }
+
+  /* 危险按钮 */
+  .btn-danger {
+    background-color: color-mix(in oklab, var(--color-rose-500) 10%, transparent);
+    border: 1px solid color-mix(in oklab, var(--color-rose-500) 18%, transparent);
+    color: var(--color-rose-700);
+  }
+  .btn-danger:hover:not(:disabled) {
+    background-color: color-mix(in oklab, var(--color-rose-500) 16%, transparent);
+    border-color: color-mix(in oklab, var(--color-rose-500) 28%, transparent);
+    color: var(--color-rose-800);
+  }
+  .dark .btn-danger {
+    background-color: color-mix(in oklab, var(--color-rose-500) 14%, transparent);
+    border-color: color-mix(in oklab, var(--color-rose-400) 20%, transparent);
+    color: var(--color-rose-300);
+  }
+  .dark .btn-danger:hover:not(:disabled) {
+    background-color: color-mix(in oklab, var(--color-rose-500) 22%, transparent);
+    color: var(--color-rose-200);
+  }
+
+  /* 浅色品牌底按钮：无硬描边色调填充，卡片级主操作 */
+  .btn-brand-soft {
+    background-color: color-mix(in oklab, var(--color-brand-500) 12%, transparent);
+    border: 1px solid transparent;
+    color: var(--color-brand-800);
+  }
+  .btn-brand-soft:hover:not(:disabled) {
+    background-color: color-mix(in oklab, var(--color-brand-500) 20%, transparent);
+    color: var(--color-brand-900);
+  }
+  .dark .btn-brand-soft {
+    background-color: color-mix(in oklab, var(--color-brand-400) 14%, transparent);
+    border-color: transparent;
+    color: var(--color-brand-200);
+  }
+  .dark .btn-brand-soft:hover:not(:disabled) {
+    background-color: color-mix(in oklab, var(--color-brand-400) 22%, transparent);
+    color: var(--color-brand-100);
+  }
+
+  .btn-sky-soft {
+    background-color: color-mix(in oklab, var(--color-sky-500) 12%, transparent);
+    border: 1px solid transparent;
+    color: var(--color-sky-800);
+  }
+  .btn-sky-soft:hover:not(:disabled) {
+    background-color: color-mix(in oklab, var(--color-sky-500) 20%, transparent);
+  }
+  .dark .btn-sky-soft {
+    background-color: color-mix(in oklab, var(--color-sky-400) 14%, transparent);
+    border-color: transparent;
+    color: var(--color-sky-200);
+  }
+  .dark .btn-sky-soft:hover:not(:disabled) {
+    background-color: color-mix(in oklab, var(--color-sky-400) 22%, transparent);
+    color: var(--color-sky-100);
+  }
+
+  /* 警示按钮（琥珀实心）：用于「需手动领取」「修复」这类
+     既不是主操作、也不该用危险红的中间态动作。
+     此前散落各处手写 bg-amber-700 text-white。 */
+  .btn-warn {
+    background-color: var(--color-amber-600);
+    color: #fff;
+    box-shadow:
+      0 2px 8px -3px rgb(217 119 6 / 0.4),
+      inset 0 1px 0 rgb(255 255 255 / 0.18);
+  }
+  .btn-warn:hover:not(:disabled) {
+    background-color: var(--color-amber-700);
+    box-shadow:
+      0 6px 14px -6px rgb(217 119 6 / 0.5),
+      inset 0 1px 0 rgb(255 255 255 / 0.18);
+  }
+  .dark .btn-warn {
+    background-color: var(--color-amber-400);
+    color: var(--color-zinc-950);
+    box-shadow:
+      0 4px 12px -4px rgb(245 158 11 / 0.4),
+      inset 0 1px 0 rgb(255 255 255 / 0.28);
+  }
+  .dark .btn-warn:hover:not(:disabled) {
+    background-color: var(--color-amber-300);
+    box-shadow:
+      0 8px 18px -6px rgb(245 158 11 / 0.5),
+      inset 0 1px 0 rgb(255 255 255 / 0.3);
+  }
+
+  /* 警示浅底按钮：卡片级次要警示动作 */
+  .btn-warn-soft {
+    background-color: color-mix(in oklab, var(--color-amber-500) 13%, transparent);
+    border: 1px solid transparent;
+    color: var(--color-amber-800);
+  }
+  .btn-warn-soft:hover:not(:disabled) {
+    background-color: color-mix(in oklab, var(--color-amber-500) 21%, transparent);
+    color: var(--color-amber-900);
+  }
+  .dark .btn-warn-soft {
+    background-color: color-mix(in oklab, var(--color-amber-400) 15%, transparent);
+    border-color: transparent;
+    color: var(--color-amber-200);
+  }
+  .dark .btn-warn-soft:hover:not(:disabled) {
+    background-color: color-mix(in oklab, var(--color-amber-400) 23%, transparent);
+    color: var(--color-amber-100);
+  }
+
+  /* ---------------- 卡片表面 ---------------- */
+  .surface-card {
+    border-radius: var(--radius-card);
+    border: 1px solid rgb(15 23 42 / 0.06);
+    background-color: var(--surface-card);
+    box-shadow: var(--shadow-card);
+  }
+  .dark .surface-card {
+    border-color: rgb(255 255 255 / 0.06);
+    background-color: var(--surface-card);
+    box-shadow:
+      0 1px 2px 0 rgb(0 0 0 / 0.35),
+      0 4px 14px -2px rgb(0 0 0 / 0.28),
+      inset 0 1px 0 rgb(255 255 255 / 0.04);
+  }
+
+
+  /* ---------------- 空态（EmptyState）----------------
+     「暂无数据」不该只是一行灰字：它要么解释为什么没有，
+     要么给出一条可点的下一步。此前的空态只有居中一行 12px 灰字，
+     用户既不知道为什么空，也无从下手。 */
+  .empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 2.25rem 1.5rem;
+    text-align: center;
+  }
+  .empty-state-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    border-radius: var(--radius-control);
+    background-color: rgb(15 23 42 / 0.04);
+    color: var(--color-zinc-400);
+  }
+  .dark .empty-state-icon {
+    background-color: rgb(255 255 255 / 0.05);
+    color: var(--color-zinc-500);
+  }
+  .empty-state-title {
+    font-size: var(--text-body);
+    font-weight: 600;
+    color: var(--color-zinc-700);
+  }
+  .dark .empty-state-title {
+    color: var(--color-zinc-200);
+  }
+  .empty-state-desc {
+    max-width: 22rem;
+    font-size: var(--text-label-xs);
+    line-height: 1.5;
+    color: var(--color-zinc-500);
+  }
+  .dark .empty-state-desc {
+    color: var(--color-zinc-400);
+  }
+
+  /* ---------------- 可交互卡片：hover 时抬升，替代「只有描边」的扁平感 */
+  .surface-interactive {
+    transition:
+      box-shadow 0.2s var(--ease-soft),
+      transform 0.2s var(--ease-soft),
+      border-color 0.2s var(--ease-soft);
+  }
+  .surface-interactive:hover {
+    border-color: rgb(15 23 42 / 0.1);
+    box-shadow: var(--shadow-card-hover);
+    transform: translateY(-1px);
+  }
+  .dark .surface-interactive:hover {
+    border-color: rgb(255 255 255 / 0.11);
+    box-shadow:
+      0 10px 26px -8px rgb(0 0 0 / 0.6),
+      inset 0 1px 0 rgb(255 255 255 / 0.06);
+  }
+
+  /* ---------------- 品牌进度条 ----------------
+     此前存在三套并行实现：.meter-fill（纯渐变）、.ledger-meter（渐变+data-tone）、
+     以及 TrayPopover 手写的平涂色。结果是「同一个额度水位」在托盘是平涂、
+     在卡片是渐变、在台账又是另一种——用户看到的是三种不同语言。
+
+     现在统一为一套：.meter 是唯一的轨道，.meter-fill 是唯一的填充，
+     告警色通过 data-tone 声明（low / critical），健康态用品牌渐变。
+     .ledger-meter 保留为兼容别名，尺寸差异（4px vs 6px）用修饰类控制。 */
+  .meter {
+    position: relative;
+    height: 0.375rem;
+    width: 100%;
+    overflow: hidden;
+    border-radius: 9999px;
+    background-color: rgb(15 23 42 / 0.06);
+  }
+  .dark .meter {
+    background-color: rgb(255 255 255 / 0.08);
+  }
+  .meter-fill {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: 9999px;
+    transform-origin: left center;
+    background-image: linear-gradient(
+      90deg,
+      var(--color-brand-400),
+      var(--color-brand-600)
+    );
+    transition: transform 0.36s var(--ease-soft);
+  }
+  /* 告警态：低水位转琥珀，危急转玫红。取消渐变是刻意的——
+     告警要的是「一眼分辨」，渐变会削弱这个信号。 */
+  .meter-fill[data-tone="low"] {
+    background-image: none;
+    background-color: var(--color-amber-500);
+  }
+  .meter-fill[data-tone="critical"] {
+    background-image: none;
+    background-color: var(--color-rose-500);
+  }
+  /* 「待核验」等中性态：不用彩色，避免把「还没确认」误读成「有问题」 */
+  .meter-fill[data-tone="muted"] {
+    background-image: none;
+    background-color: var(--color-zinc-400);
+  }
+  .dark .meter-fill[data-tone="muted"] {
+    background-color: var(--color-zinc-500);
+  }
+  /* 已完成/已领取：实心成功色，与「健康水位」的渐变区分开 */
+  .meter-fill[data-tone="success"] {
+    background-image: none;
+    background-color: var(--color-emerald-500);
+  }
+  .dark .meter-fill[data-tone="success"] {
+    background-color: var(--color-emerald-400);
+  }
+  /* 台账用 4px 更细的轨道 */
+  .meter-sm {
+    height: 4px;
+  }
+
+  /* ---------------- 语义文字色 ----------------
+     .tone-* / .badge-* 已经把「好 / 坏 / 警告」收敛成语义槽位，
+     但纯文字的语义色此前只能写 text-amber-800 这类硬色，
+     靠人工在十几个文件里同步。这里补一组文字色类，
+     与徽标底色同源（badge-warn 用 amber-800，文字也用 amber-800）。 */
+  .text-tone-success {
+    color: var(--color-emerald-800);
+  }
+  .dark .text-tone-success {
+    color: var(--color-emerald-300);
+  }
+  .text-tone-warn {
+    color: var(--color-amber-800);
+  }
+  .dark .text-tone-warn {
+    color: var(--color-amber-300);
+  }
+  .text-tone-danger {
+    color: var(--color-rose-800);
+  }
+  .dark .text-tone-danger {
+    color: var(--color-rose-300);
+  }
+  .text-tone-info {
+    color: var(--color-sky-800);
+  }
+  .dark .text-tone-info {
+    color: var(--color-sky-300);
+  }
+  .text-tone-neutral {
+    color: var(--color-zinc-600);
+  }
+  .dark .text-tone-neutral {
+    color: var(--color-zinc-400);
+  }
+
+  /* ---------------- 弹窗套件（Modal Surface / Header / Body / Footer）----------------
+     统一全站弹窗的三段式骨架：固定顶栏 → 独立滚动正文 → 固定底栏。
+     暗色统一使用 --surface-elevated + 顶部 1px 内高光，告别硬编码 #141519。 */
+  .modal-surface {
+    position: relative;
+    background-color: #fff;
+    border: 1px solid rgb(15 23 42 / 0.08);
+    box-shadow: var(--shadow-float);
+  }
+  .dark .modal-surface {
+    background-color: var(--surface-elevated);
+    border-color: rgb(255 255 255 / 0.09);
+    box-shadow:
+      var(--shadow-float),
+      inset 0 1px 0 rgb(255 255 255 / 0.06);
+  }
+  .modal-surface[data-tone]::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    border-top-left-radius: inherit;
+    border-top-right-radius: inherit;
+    pointer-events: none;
+    z-index: 2;
+  }
+  .modal-surface[data-tone="brand"]::before {
+    background-image: linear-gradient(90deg, var(--color-brand-400), var(--color-brand-600));
+  }
+  .modal-surface[data-tone="warn"]::before {
+    background-color: var(--color-amber-500);
+  }
+  .modal-surface[data-tone="danger"]::before {
+    background-color: var(--color-rose-500);
+  }
+
+  .modal-header {
+    display: flex;
+    flex-shrink: 0;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 1rem 1.25rem;
+    border-bottom: 1px solid rgb(15 23 42 / 0.07);
+  }
+  .dark .modal-header {
+    border-bottom-color: rgb(255 255 255 / 0.07);
+  }
+  .modal-header-compact {
+    border-bottom: none;
+    padding-bottom: 0.25rem;
+  }
+  .modal-header-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 2rem;
+    height: 2rem;
+    border-radius: var(--radius-control);
+    background-color: rgb(15 23 42 / 0.05);
+    color: var(--color-zinc-600);
+  }
+  .dark .modal-header-icon {
+    background-color: rgb(255 255 255 / 0.07);
+    color: var(--color-zinc-300);
+  }
+  .modal-header-title {
+    font-size: var(--text-section);
+    font-weight: 600;
+    line-height: 1.35;
+    letter-spacing: -0.015em;
+    color: var(--color-zinc-900);
+  }
+  .dark .modal-header-title {
+    color: var(--color-zinc-50);
+  }
+  .modal-header-desc {
+    margin-top: 0.2rem;
+    font-size: var(--text-meta);
+    line-height: 1.45;
+    color: var(--color-zinc-500);
+  }
+  .dark .modal-header-desc {
+    color: var(--color-zinc-400);
+  }
+
+  .modal-body {
+    min-height: 0;
+    flex: 1 1 0%;
+    overflow-y: auto;
+    padding: 1rem 1.25rem;
+  }
+
+  .modal-footer {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.875rem 1.25rem;
+    border-top: 1px solid rgb(15 23 42 / 0.07);
+    background-color: rgb(15 23 42 / 0.02);
+  }
+  .dark .modal-footer {
+    border-top-color: rgb(255 255 255 / 0.07);
+    background-color: rgb(255 255 255 / 0.025);
+  }
+
+  .modal-section {
+    border-radius: var(--radius-card);
+    border: 1px solid rgb(15 23 42 / 0.07);
+    background-color: rgb(15 23 42 / 0.02);
+    padding: 0.875rem;
+  }
+  .dark .modal-section {
+    border-color: rgb(255 255 255 / 0.06);
+    background-color: rgb(255 255 255 / 0.025);
+  }
+
+  /* ---------------- 过滤芯片 ---------------- */
+  .chip {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 0.25rem;
+    border-radius: var(--radius-pill);
+    padding: 0.1875rem 0.625rem;
+    font-size: 0.6875rem;
+    font-weight: 500;
+    white-space: nowrap;
+    color: var(--color-zinc-600);
+    transition:
+      background-color 0.16s var(--ease-soft),
+      color 0.16s var(--ease-soft),
+      box-shadow 0.16s var(--ease-soft),
+      transform 0.12s var(--ease-soft);
+  }
+  .chip:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+  .chip:hover {
+    background-color: var(--color-zinc-100);
+    color: var(--color-zinc-900);
+  }
+  .dark .chip {
+    color: var(--color-zinc-400);
+  }
+  .dark .chip:hover {
+    background-color: var(--color-zinc-800);
+    color: var(--color-zinc-100);
+  }
+  .chip-active {
+    background-color: var(--color-brand-700);
+    color: #fff;
+    box-shadow: var(--shadow-brand-soft);
+  }
+  .chip-active:hover {
+    background-color: var(--color-brand-800);
+    color: #fff;
+  }
+  .dark .chip-active {
+    background-color: var(--color-brand-400);
+    color: var(--color-zinc-950);
+  }
+  .dark .chip-active:hover {
+    background-color: var(--color-brand-300);
+    color: var(--color-zinc-950);
+  }
+
+  /* 带边框的筛选芯片：用于托盘这类「一排并列筛选器」的场景。
+     纯 .chip 没有边界，落在白底上会显得漂浮、缺少可点击感；
+     而 .chip-active 是品牌色实心药丸，权重很重——
+     没有边框时两者放在一起视觉严重失衡。 */
+  .chip-outline {
+    border: 1px solid rgb(15 23 42 / 0.09);
+    background-color: #fff;
+  }
+  .chip-outline:hover {
+    border-color: rgb(15 23 42 / 0.18);
+    background-color: var(--color-zinc-50);
+  }
+  .dark .chip-outline {
+    border-color: rgb(255 255 255 / 0.1);
+    background-color: rgb(255 255 255 / 0.04);
+  }
+  .dark .chip-outline:hover {
+    border-color: rgb(255 255 255 / 0.18);
+    background-color: rgb(255 255 255 / 0.08);
+  }
+  /* 选中态改为品牌实心，边框让位给填充色。
+     必须在这里显式重声明 background / color：.chip-outline 定义在
+     .chip-active 之后且特异性相同，会覆盖选中态的背景色，而文字色仍为
+     #fff —— 结果是白底白字，整个 chip 看起来是空白药丸（托盘筛选条实测）。
+     用 .chip-outline.chip-active (0,2,0) 压住 .chip-outline (0,1,0)，
+     hover / dark 同理，否则 hover 时又会被 .chip-outline:hover 打回白底。 */
+  .chip-outline.chip-active {
+    border-color: transparent;
+    background-color: var(--color-brand-700);
+    color: #fff;
+  }
+  .chip-outline.chip-active:hover {
+    background-color: var(--color-brand-800);
+    color: #fff;
+  }
+  .dark .chip-outline.chip-active {
+    border-color: transparent;
+    background-color: var(--color-brand-400);
+    color: var(--color-zinc-950);
+  }
+  .dark .chip-outline.chip-active:hover {
+    background-color: var(--color-brand-300);
+    color: var(--color-zinc-950);
+  }
+
+  /* ---------------- 徽标 / 计数气泡 ---------------- */
+  .badge {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 0.25rem;
+    border-radius: var(--radius-pill);
+    border: 1px solid transparent;
+    padding: 0.0625rem 0.5rem;
+    font-size: 0.6875rem;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .badge-neutral {
+    background-color: rgb(15 23 42 / 0.055);
+    color: var(--color-zinc-600);
+  }
+  .dark .badge-neutral {
+    background-color: rgb(255 255 255 / 0.08);
+    color: var(--color-zinc-300);
+  }
+
+  .badge-brand {
+    background-color: color-mix(in oklab, var(--color-brand-500) 12%, transparent);
+    border-color: transparent;
+    color: var(--color-brand-800);
+  }
+  .dark .badge-brand {
+    background-color: color-mix(in oklab, var(--color-brand-400) 15%, transparent);
+    color: var(--color-brand-300);
+  }
+
+  /* 语义徽标：成功 / 警示 / 危险 / 信息。
+     此前这些色值散落在各视图手写（emerald/sky/amber 各自为政），
+     导致「同一个状态在不同页面颜色不同」。此处收敛为四个语义槽位。 */
+  .badge-success {
+    background-color: color-mix(in oklab, var(--color-emerald-500) 13%, transparent);
+    border-color: transparent;
+    color: var(--color-emerald-800);
+  }
+  .dark .badge-success {
+    background-color: color-mix(in oklab, var(--color-emerald-400) 16%, transparent);
+    color: var(--color-emerald-300);
+  }
+
+  .badge-warn {
+    background-color: color-mix(in oklab, var(--color-amber-500) 13%, transparent);
+    border-color: transparent;
+    color: var(--color-amber-800);
+  }
+  .dark .badge-warn {
+    background-color: color-mix(in oklab, var(--color-amber-400) 16%, transparent);
+    color: var(--color-amber-300);
+  }
+
+  .badge-danger {
+    background-color: color-mix(in oklab, var(--color-rose-500) 13%, transparent);
+    border-color: transparent;
+    color: var(--color-rose-800);
+  }
+  .dark .badge-danger {
+    background-color: color-mix(in oklab, var(--color-rose-400) 16%, transparent);
+    color: var(--color-rose-300);
+  }
+
+  .badge-info {
+    background-color: color-mix(in oklab, var(--color-sky-500) 13%, transparent);
+    border-color: transparent;
+    color: var(--color-sky-800);
+  }
+  .dark .badge-info {
+    background-color: color-mix(in oklab, var(--color-sky-400) 16%, transparent);
+    color: var(--color-sky-300);
+  }
+
+  /* ---------------- 语义色调（tone-*）：语义色的唯一真相 ----------------
+     此前「同一个语义状态在不同页面颜色不同」是全站最刺眼的不一致：
+     amber 出现过 /5 /8 /10 /12 /15 /20 /25 七种透明度，brand /8 /10 /12 /15 /20 /50
+     六种，rose /5 /8 /10 /12 /15 /18 /20 七种，emerald /5 /10 /12 /15 /20 /25 六种。
+     根因是这些地方各自手写 Tailwind 颜色类，而不是引用统一槽位。
+
+     .tone-* 把「淡底 + 深字」这一对关系绑定成一个类：
+       - 底色统一用 13%（暗色 16%）透明度，落在 .badge-* 的同一档上
+       - 文字统一用 800/300 这一组色阶
+     这样「警示」在任何页面都是同一个观感，改一处即全站生效。
+
+     与 .badge-* 的分工：
+       .badge-*  → 圆角药丸 + 1px 透明边框，用于独立的状态标记
+       .tone-*   → 无圆角无边框的色调块，用于行内元素、图标底、按钮
+     */
+  .tone-success {
+    background-color: color-mix(in oklab, var(--color-emerald-500) 13%, transparent);
+    color: var(--color-emerald-800);
+  }
+  .dark .tone-success {
+    background-color: color-mix(in oklab, var(--color-emerald-400) 16%, transparent);
+    color: var(--color-emerald-300);
+  }
+
+  .tone-warn {
+    background-color: color-mix(in oklab, var(--color-amber-500) 13%, transparent);
+    color: var(--color-amber-800);
+  }
+  .dark .tone-warn {
+    background-color: color-mix(in oklab, var(--color-amber-400) 16%, transparent);
+    color: var(--color-amber-300);
+  }
+
+  .tone-danger {
+    background-color: color-mix(in oklab, var(--color-rose-500) 13%, transparent);
+    color: var(--color-rose-800);
+  }
+  .dark .tone-danger {
+    background-color: color-mix(in oklab, var(--color-rose-400) 16%, transparent);
+    color: var(--color-rose-300);
+  }
+
+  .tone-info {
+    background-color: color-mix(in oklab, var(--color-sky-500) 13%, transparent);
+    color: var(--color-sky-800);
+  }
+  .dark .tone-info {
+    background-color: color-mix(in oklab, var(--color-sky-400) 16%, transparent);
+    color: var(--color-sky-300);
+  }
+
+  .tone-brand {
+    background-color: color-mix(in oklab, var(--color-brand-500) 12%, transparent);
+    color: var(--color-brand-800);
+  }
+  .dark .tone-brand {
+    background-color: color-mix(in oklab, var(--color-brand-400) 15%, transparent);
+    color: var(--color-brand-300);
+  }
+
+  /* 可交互的色调块：悬停时加深底色。
+     单独用 .tone-interactive 标记，而不是把 :hover 写进每个 tone-*，
+     因为同一个色调既用于静态提示块（不该有悬停反馈），也用于可点击的
+     行内按钮（必须有）。这样 hover 强度只有一个来源。 */
+  .tone-interactive.tone-success:hover {
+    background-color: color-mix(in oklab, var(--color-emerald-500) 21%, transparent);
+  }
+  .dark .tone-interactive.tone-success:hover {
+    background-color: color-mix(in oklab, var(--color-emerald-400) 24%, transparent);
+  }
+  .tone-interactive.tone-warn:hover {
+    background-color: color-mix(in oklab, var(--color-amber-500) 21%, transparent);
+  }
+  .dark .tone-interactive.tone-warn:hover {
+    background-color: color-mix(in oklab, var(--color-amber-400) 24%, transparent);
+  }
+  .tone-interactive.tone-danger:hover {
+    background-color: color-mix(in oklab, var(--color-rose-500) 21%, transparent);
+  }
+  .dark .tone-interactive.tone-danger:hover {
+    background-color: color-mix(in oklab, var(--color-rose-400) 24%, transparent);
+  }
+  .tone-interactive.tone-info:hover {
+    background-color: color-mix(in oklab, var(--color-sky-500) 21%, transparent);
+  }
+  .dark .tone-interactive.tone-info:hover {
+    background-color: color-mix(in oklab, var(--color-sky-400) 24%, transparent);
+  }
+  .tone-interactive.tone-brand:hover {
+    background-color: color-mix(in oklab, var(--color-brand-500) 21%, transparent);
+  }
+  .dark .tone-interactive.tone-brand:hover {
+    background-color: color-mix(in oklab, var(--color-brand-400) 24%, transparent);
+  }
+
+  /* 语义点色：状态指示灯（运行中 / 漂移 / 待重启 / 未绑定）。
+     与 .badge-* 配套，供纯色圆点使用。 */
+  .dot-success {
+    background-color: var(--color-emerald-500);
+  }
+  .dot-warn {
+    background-color: var(--color-amber-500);
+  }
+  .dot-danger {
+    background-color: var(--color-rose-500);
+  }
+  .dot-info {
+    background-color: var(--color-sky-500);
+  }
+  .dot-muted {
+    background-color: var(--color-zinc-400);
+  }
+  .dark .dot-muted {
+    background-color: var(--color-zinc-500);
+  }
+
+  /* ---------------- 标题层级 ----------------
+     统一「区块标题」与「卡片标题」的字号/字重/间距，
+     消除同一层级出现 text-base / 15px / 14px / text-sm 四种字号的情况。 */
+  .section-title {
+    font-size: var(--text-section);
+    font-weight: 600;
+    line-height: 1.35;
+    letter-spacing: -0.01em;
+    color: var(--color-zinc-900);
+  }
+  .dark .section-title {
+    color: var(--color-zinc-50);
+  }
+
+  .card-title {
+    font-size: var(--text-body);
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--color-zinc-900);
+  }
+  .dark .card-title {
+    color: var(--color-zinc-100);
+  }
+
+  /* 区块眉题：分组小标题（全部大写 + 字距），用于侧栏分组与表单分区 */
+  .eyebrow {
+    font-size: var(--text-label-xs);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--color-zinc-500);
+  }
+  .dark .eyebrow {
+    color: var(--color-zinc-400);
+  }
+
+  /* 辅助说明文字：控件下方的一行提示 */
+  .hint-text {
+    font-size: var(--text-meta);
+    line-height: 1.45;
+    color: var(--color-zinc-500);
+  }
+  .dark .hint-text {
+    color: var(--color-zinc-400);
+  }
+
+  /* ---------------- 骨架屏 ---------------- */
+  .skeleton {
+    background-color: var(--color-zinc-100);
+    background-image: linear-gradient(
+      90deg,
+      transparent,
+      rgb(255 255 255 / 0.6),
+      transparent
+    );
+    background-repeat: no-repeat;
+    background-size: 420px 100%;
+    animation: var(--animate-shimmer);
+  }
+  .dark .skeleton {
+    background-color: var(--color-zinc-800);
+    background-image: linear-gradient(
+      90deg,
+      transparent,
+      rgb(255 255 255 / 0.05),
+      transparent
+    );
+  }
+
+  /* ---------------- 溢出渐隐 ---------------- */
+  .mask-fade-r {
+    -webkit-mask-image: linear-gradient(to right, #000 82%, transparent 100%);
+    mask-image: linear-gradient(to right, #000 82%, transparent 100%);
+  }
+
+  .mask-fade-b {
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.5rem), transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 1.5rem), transparent 100%);
+  }
+
+  /* 托盘滚动区专用：渐隐高度对齐底部操作栏（约 3rem），
+     让最后一张卡片自然隐入底栏，而不是被硬切一半。 */
+  .mask-fade-b-lg {
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 3rem), transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 3rem), transparent 100%);
+  }
+
+  .scrollbar-none {
+    scrollbar-width: none;
+  }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* ---------------- 分段控件与细分隔线 ---------------- */
+  .segmented-track {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 0.625rem;
+    background-color: rgb(15 23 42 / 0.055);
+    padding: 2px;
+  }
+  .dark .segmented-track {
+    background-color: rgb(255 255 255 / 0.06);
+  }
+
+  /* ---------------- 滑动指示器（统一基元）----------------
+     全站所有「滑块式选中指示器」（分段控件、设置页标签栏、视图模式切换）
+     都走这一个基元：位置走 transform（合成层），宽度走独立的绝对定位元素。
+
+     为什么不用 transform: scaleX 拉伸宽度：那样会让圆角与阴影一起被拉扁，
+     而且基准宽度的溢出会在祖先 scroll 区域里留下多余的溢出区域。
+     这里保留 width 过渡——指示器是绝对定位的单个小组件，
+     宽度变化只影响它自己的盒子，不会像侧栏那样牵动整棵布局树。 */
+  .slide-indicator {
+    pointer-events: none;
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: var(--slide-w, 0px);
+    transform: translateX(var(--slide-x, 0px));
+    transition:
+      transform 0.22s var(--ease-soft),
+      width 0.22s var(--ease-soft);
+    will-change: transform;
+  }
+
+  /* ==========================================================================
+     品牌形态语言：错位互锁（Offset Interlock）
+     --------------------------------------------------------------------------
+     Qwitch 的图腾是「双瓣错位互锁」——深炭黑主弧 + 翡翠绿 45° 错位尖角半体。
+     这里把「45° 错位」提炼成可复用的 UI 语法，只用在语义上真正成立的位置
+     （互锁 / 切换 / 连接 / 选中），不做无差别贴图。
+
+     成本约束：错位切口一律用 clip-path（一次裁剪，不新增合成层），
+     绝不引入 filter / backdrop-filter —— 那是 Windows WebView2 的卡顿重灾区。
+     ========================================================================== */
+
+  /* 右上角 45° 错位切口：呼应图腾的错位尖角半体。
+     切口尺寸自适应：小标记上 9px 会占到三分之一，必须按比例收缩。 */
+  .qwt-cut-tr {
+    --qwt-cut: min(9px, 30%);
+    clip-path: polygon(
+      0 0,
+      calc(100% - var(--qwt-cut)) 0,
+      100% var(--qwt-cut),
+      100% 100%,
+      0 100%
+    );
+  }
+
+  /* 左下角 45° 错位切口：与 .qwt-cut-tr 互为「互锁」的一对 */
+  .qwt-cut-bl {
+    --qwt-cut: min(9px, 30%);
+    clip-path: polygon(
+      0 0,
+      100% 0,
+      100% 100%,
+      var(--qwt-cut) 100%,
+      0 calc(100% - var(--qwt-cut))
+    );
+  }
+
+  /* 互锁节点：拓扑里的节点标记。
+     形态直接取自 Qwitch 图腾本身——「冷瓷白浅色底座 + 深炭黑主弧 + 翡翠绿 45° 错位尖角半体」：
+     浅色底 + 深色字形 + 右下角翡翠楔形。
+     楔形用 clip-path 画在 ::after 上，不额外引入 DOM。 */
+  .qwt-node {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9999px;
+    background-color: #fff;
+    color: var(--color-zinc-900);
+    box-shadow: inset 0 0 0 1px rgb(15 23 42 / 0.1);
+  }
+  .qwt-node::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 46%;
+    height: 46%;
+    background-image: linear-gradient(225deg, var(--color-brand-400), var(--color-brand-600));
+    border-radius: 9999px;
+    clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  }
+  .dark .qwt-node {
+    background-color: var(--color-zinc-800);
+    color: var(--color-zinc-50);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12);
+  }
+  /* 节点尺寸档位：默认 1.5rem */
+  .qwt-node {
+    width: 1.5rem;
+    height: 1.5rem;
+    font-size: 0.75rem;
+  }
+  .qwt-node-sm {
+    width: 1.125rem;
+    height: 1.125rem;
+    font-size: 0.5625rem;
+  }
+  .qwt-node-lg {
+    width: 1.75rem;
+    height: 1.75rem;
+    font-size: 0.875rem;
+  }
+  /* 节点语义态：失败与警示也用同一形态，只换色，
+     这样「链路」的三种结局在视觉上是同一套语言。
+     换了底色就必须同时换字形颜色，否则深色字压在深色底上会读不出来。 */
+  .qwt-node[data-tone="danger"] {
+    background-color: var(--color-rose-600);
+    color: #fff;
+  }
+  .qwt-node[data-tone="danger"]::after {
+    background-image: linear-gradient(225deg, var(--color-rose-400), var(--color-rose-600));
+  }
+  .qwt-node[data-tone="warn"] {
+    background-color: var(--color-amber-600);
+    color: #fff;
+  }
+  .qwt-node[data-tone="warn"]::after {
+    background-image: linear-gradient(225deg, var(--color-amber-400), var(--color-amber-600));
+  }
+  .qwt-node[data-tone="brand"] {
+    background-color: var(--color-brand-700);
+    color: #fff;
+  }
+  .qwt-node[data-tone="brand"]::after {
+    background-image: linear-gradient(225deg, var(--color-brand-300), var(--color-brand-500));
+  }
+
+  /* 带 45° 切口的元素：clip-path 会把 outline 一并裁掉，聚焦环在缺口处会缺一段。
+     这类元素改用「内描边 + 底色留白」双层内阴影做焦点环——
+     键盘用户看到的指示同样清晰，且不会被切口切掉。 */
+  .qwt-cut-tr:focus-visible,
+  .qwt-cut-bl:focus-visible {
+    outline: none;
+    box-shadow:
+      inset 0 0 0 2px var(--color-brand-500),
+      inset 0 0 0 4px var(--surface-card);
+  }
+  .dark .qwt-cut-tr:focus-visible,
+  .dark .qwt-cut-bl:focus-visible {
+    box-shadow:
+      inset 0 0 0 2px var(--color-brand-400),
+      inset 0 0 0 4px var(--surface-canvas);
+  }
+
+  /* 错位互锁选中条：供方案列表、Agent 列表、API 服务商列表等二级导航卡复用，
+     与主侧栏 .nav-item-active::before 共享同一条 45° 斜切品牌楔形语法。 */
+  .qwt-rail-active {
+    position: relative;
+  }
+  .qwt-rail-active::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 0;
+    height: 1.5rem;
+    width: 3px;
+    translate: 0 -50%;
+    background-color: var(--color-brand-500);
+    clip-path: polygon(0 0, 100% 24%, 100% 100%, 0 100%);
+    transform-origin: center;
+    animation: var(--animate-wedge-in);
+  }
+  .dark .qwt-rail-active::before {
+    background-color: var(--color-brand-400);
+  }
+
+  .qwt-check-pop {
+    animation: var(--animate-check-pop);
+  }
+
+  .qwt-row-arrive {
+    animation: qw-row-arrive 0.9s var(--ease-soft) forwards;
+  }
+
+  .qwt-fade-in {
+    animation: qw-fade-in 0.13s var(--ease-out-fast) both;
+  }
+
+  /* 精密仪表盘微点阵背景：纯 CSS radial-gradient，零模糊、零合成层开销，
+     用于拓扑条、空状态画布、品牌铭牌等需要空间深度的表面。 */
+  .qwt-dot-grid {
+    background-image: radial-gradient(rgb(15 23 42 / 0.065) 1px, transparent 1px);
+    background-size: 14px 14px;
+  }
+  .dark .qwt-dot-grid {
+    background-image: radial-gradient(rgb(255 255 255 / 0.065) 1px, transparent 1px);
+    background-size: 14px 14px;
+  }
+
+  /* 网关 / 活跃节点呼吸脉动环：纯 transform + opacity 合成动画，无模糊。 */
+  .qwt-pulse-dot {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .qwt-pulse-dot::after {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border-radius: 9999px;
+    border: 1.5px solid var(--color-emerald-500);
+    opacity: 0;
+    animation: qw-pulse-ring 2.4s var(--ease-soft) infinite;
+    pointer-events: none;
+  }
+  .dark .qwt-pulse-dot::after {
+    border-color: var(--color-emerald-400);
+  }
+
+}
+
+/* 尊重「减少动态效果」偏好：禁用装饰性入场/悬停位移，同时保留加载旋转指示器的可读性 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .surface-interactive:hover {
+    transform: none !important;
+  }
+
+  .animate-spin {
+    animation-duration: 1.8s !important;
+    animation-iteration-count: infinite !important;
+  }
+}

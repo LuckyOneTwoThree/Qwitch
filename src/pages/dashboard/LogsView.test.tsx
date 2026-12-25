@@ -61,6 +61,24 @@ describe("LogsPanel", () => {
     expect(toggle).toHaveBeenCalledWith(2);
   });
 
+  it("virtualizes large log lists instead of mounting every row", () => {
+    const items = Array.from({ length: 500 }, (_, index) => mkLog(index + 1));
+    render(
+      <LogsPanel
+        currentLogTotal={500}
+        filteredLogs={items}
+        groupedLogs={[{ day: "今天", items }]}
+        selectedLogIds={[]}
+        setConfirmLogAction={vi.fn()}
+        toggleSelectLog={vi.fn()}
+      />
+    );
+    const boxes = screen.getAllByRole("checkbox");
+    expect(boxes.length).toBeGreaterThan(0);
+    expect(boxes.length).toBeLessThan(100);
+    expect(screen.getByText("log message 1")).toBeTruthy();
+  });
+
   it("renders no checkboxes when there are no logs", () => {
     render(
       <LogsPanel

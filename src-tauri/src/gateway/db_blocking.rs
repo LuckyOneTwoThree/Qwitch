@@ -21,7 +21,7 @@ where
     let db = Arc::clone(db);
     tokio::task::spawn_blocking(move || f(&db))
         .await
-        .map_err(|e| format!("存储层任务异常退出: {e}"))?
+        .map_err(|e| format!("ERR_GATEWAY_DB_TASK_FAILED|{e}"))?
         .map_err(|e| e.to_string())
 }
 

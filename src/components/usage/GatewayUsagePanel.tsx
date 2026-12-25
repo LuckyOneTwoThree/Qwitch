@@ -575,7 +575,7 @@ export function GatewayUsagePanel({
             onChange={setPoolFilter}
             options={[
               { value: "all", label: t("usage.allPools") },
-              ...pools.map((p) => ({ value: p.id, label: p.name })),
+              ...pools.map((p) => ({ value: p.id, label: localizeBackendError(p.name) })),
             ]}
           />
           <SelectMenu

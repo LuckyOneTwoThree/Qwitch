@@ -283,7 +283,7 @@ pub(super) fn qoder_plain_json_error(raw: &str) -> Option<(Option<String>, Strin
         .pointer("/error/message")
         .and_then(Value::as_str)
         .or_else(|| v.get("message").and_then(Value::as_str))
-        .unwrap_or("Qoder 返回错误")
+        .unwrap_or("ERR_QODER_RETURNED_ERROR")
         .to_string();
     Some((code, msg))
 }
@@ -345,7 +345,7 @@ pub(super) fn qoder_first_error(status: u16, raw: &str) -> Option<(Option<String
                     .pointer("/error/message")
                     .and_then(Value::as_str)
                     .or_else(|| v.get("message").and_then(Value::as_str))
-                    .unwrap_or("Qoder 返回错误")
+                    .unwrap_or("ERR_QODER_RETURNED_ERROR")
                     .to_string();
                 let code = v.get("code").or_else(|| v.pointer("/error/code")).map(|c| {
                     c.as_str()
@@ -400,7 +400,7 @@ pub(super) fn qoder_block_error(block: &str) -> Option<(Option<String>, String)>
                     .and_then(|e| e.get("message"))
                     .and_then(Value::as_str)
                     .or_else(|| chunk.get("message").and_then(Value::as_str))
-                    .unwrap_or("Qoder 返回错误")
+                    .unwrap_or("ERR_QODER_RETURNED_ERROR")
                     .to_string();
                 let code = chunk
                     .get("code")

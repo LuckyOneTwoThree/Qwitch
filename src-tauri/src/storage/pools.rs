@@ -21,7 +21,7 @@ use crate::storage::{crypto, QwitchDatabase, StorageError};
 /// 内置默认方案的固定 ID（不可删除，供新接入 Agent 零配置直接选用）。
 pub const DEFAULT_PLAN_ID: &str = "pool-default";
 /// 内置默认方案的初始名称（允许用户重命名，ID 保持不变）。
-pub const DEFAULT_PLAN_NAME: &str = "默认方案";
+pub const DEFAULT_PLAN_NAME: &str = "ERR_POOL_DEFAULT_PLAN_NAME";
 
 /// 实时模型目录缓存的有效期（小时）。
 ///
@@ -181,14 +181,19 @@ fn format_quota_stats(
     if crate::domain::is_api_provider_tool_id(&summary.tool_id)
         || summary.tool_id == "custom_api_key"
     {
-        return (100, "API 密钥".to_string(), Some("pool.quota.apiKey"), None);
+        return (
+            100,
+            "ERR_POOL_QUOTA_API_KEY".to_string(),
+            Some("pool.quota.apiKey"),
+            None,
+        );
     }
     if let Some(q) = &summary.latest_quota {
         if let Some(b) = q.buckets.first() {
             // 余额型桶（LobsterAI 跨池积分）没有可信总量：只报剩余，
             // 不拿「剩余 / 总量」冒充水位（否则号池里会出现「361/361 积分 · 100%」）
             if !b.has_total || b.total <= 0.0 {
-                let text = format!("剩余 {:.0} {}", b.remaining, b.unit);
+                let text = format!("ERR_POOL_QUOTA_REMAINING|{:.0} {}", b.remaining, b.unit);
                 let params = std::collections::BTreeMap::from([
                     ("remaining".to_string(), format!("{:.0}", b.remaining)),
                     ("unit".to_string(), b.unit.clone()),
@@ -207,7 +212,7 @@ fn format_quota_stats(
     }
     (
         0,
-        "尚未刷新额度".to_string(),
+        "ERR_POOL_QUOTA_NOT_REFRESHED".to_string(),
         Some("pool.quota.notRefreshed"),
         None,
     )
@@ -373,7 +378,7 @@ impl QwitchDatabase {
         let models = crate::domain::recommended_model_options_for_tool(tool_id);
         if models.is_empty() {
             return Err(StorageError::Validation(format!(
-                "工具 {tool_id} 暂无内置推荐目录"
+                "ERR_POOL_NO_PRESET_CATALOG|{tool_id}"
             )));
         }
         let now = Utc::now().to_rfc3339();
@@ -1081,8 +1086,8 @@ impl QwitchDatabase {
                 DEFAULT_PLAN_ID,
                 slug,
                 DEFAULT_PLAN_NAME,
-                "适用于多数 Agent 的通用账号与模型策略方案",
-                "默认方案",
+                "ERR_POOL_DEFAULT_PLAN_DESC",
+                "ERR_POOL_DEFAULT_PLAN_NAME",
                 now
             ],
         )?;
@@ -1261,7 +1266,7 @@ impl QwitchDatabase {
                 slug,
                 trimmed_name,
                 final_desc,
-                "自定义方案",
+                "ERR_POOL_CUSTOM_PLAN_SCENE",
                 strategy_to_str(strategy),
                 affinity_to_str(affinity_mode),
                 skip_active as i64,
@@ -1311,7 +1316,7 @@ impl QwitchDatabase {
             slug,
             name: trimmed_name.to_string(),
             description: final_desc,
-            scene_tag: "自定义方案".to_string(),
+            scene_tag: "ERR_POOL_CUSTOM_PLAN_SCENE".to_string(),
             enabled: true,
             strategy,
             affinity_mode,
@@ -1410,7 +1415,7 @@ impl QwitchDatabase {
                     DEFAULT_PLAN_ID.to_string(),
                     "default".to_string(),
                     DEFAULT_PLAN_NAME.to_string(),
-                    "默认方案".to_string(),
+                    "ERR_POOL_DEFAULT_PLAN_NAME".to_string(),
                 )
             } else {
                 let first_agent_raw = rep.id.trim_start_matches("pool-agent-");
@@ -1423,13 +1428,18 @@ impl QwitchDatabase {
                     })
                     .unwrap_or(first_agent_raw);
                 let plan_name = if group.len() > 1 {
-                    format!("{agent_display} 等方案")
+                    format!("ERR_POOL_AGENT_PLAN_NAME_MULTI|{agent_display}")
                 } else {
-                    format!("{agent_display} 方案")
+                    format!("ERR_POOL_AGENT_PLAN_NAME|{agent_display}")
                 };
                 let pid = format!("pool-plan-{}", &Uuid::new_v4().simple().to_string()[..10]);
                 let pslug = slugify_pool_name(&plan_name);
-                (pid, pslug, plan_name, "自定义方案".to_string())
+                (
+                    pid,
+                    pslug,
+                    plan_name,
+                    "ERR_POOL_CUSTOM_PLAN_SCENE".to_string(),
+                )
             };
 
             {
@@ -1995,10 +2005,10 @@ impl QwitchDatabase {
 
     fn builtin_agent_display_name(agent_id: TargetAgentId) -> &'static str {
         match agent_id {
-            TargetAgentId::ClaudeDesktop => "Claude 桌面版",
+            TargetAgentId::ClaudeDesktop => "ERR_POOL_AGENT_CLAUDE_DESKTOP",
             TargetAgentId::Opencode => "OpenCode",
             TargetAgentId::Dsh => "DeepSeek Harness",
-            TargetAgentId::CodexDesktop => "Codex 桌面版",
+            TargetAgentId::CodexDesktop => "ERR_POOL_AGENT_CODEX_DESKTOP",
             TargetAgentId::Mimo => "MiMo Code",
             TargetAgentId::Zcode => "ZCode",
             TargetAgentId::Hermes => "Hermes Agent",
@@ -2201,9 +2211,9 @@ impl QwitchDatabase {
             params![
                 dedicated_id,
                 final_slug,
-                format!("{agent_name} 专属路由"),
-                format!("直接为 {agent_name} 配置订阅工具、开放模型与同工具主备调度"),
-                "Agent 专属",
+                format!("ERR_POOL_AGENT_DEDICATED_NAME|{agent_name}"),
+                format!("ERR_POOL_AGENT_DEDICATED_DESC|{agent_name}"),
+                "ERR_POOL_AGENT_DEDICATED_SCENE",
                 strategy_to_str(strategy),
                 affinity_to_str(affinity_mode),
                 skip_active as i64,

@@ -60,6 +60,7 @@ import {
   splitModelTierId,
 } from "../../domain/modelMeta";
 import { useI18n } from "../../i18n";
+import { localizeBackendError } from "../../i18n/backendErrors";
 import { accountDisplayLabel } from "../../domain/accountLabel";
 import { localizedQuotaText } from "../../domain/quotaText";
 
@@ -781,7 +782,7 @@ export function RoutingPlansWorkspace({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                    {pool.name}
+                    {localizeBackendError(pool.name)}
                   </span>
                   {isDefault && (
                     <span className="badge badge-neutral shrink-0">
@@ -902,7 +903,7 @@ export function RoutingPlansWorkspace({
                   title={activePlanTooltipDesc}
                   className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100"
                 >
-                  {activePlan.name}
+                  {localizeBackendError(activePlan.name)}
                 </h2>
                 {activePlan.id === DEFAULT_PLAN_ID && (
                   <span
@@ -1122,7 +1123,7 @@ export function RoutingPlansWorkspace({
                     <span className="qwt-node qwt-node-sm text-[11px] font-semibold">Q</span>
                     <ArrowRight className="h-3.5 w-3.5 text-zinc-300 dark:text-zinc-600" />
                     <span className="inline-flex max-w-[160px] items-center truncate rounded-full border border-brand-200/80 bg-brand-50/75 px-2.5 py-1 text-[11px] font-medium text-brand-700 dark:border-brand-700/50 dark:bg-brand-950/40 dark:text-brand-300">
-                      {activePlan.name}
+                      {localizeBackendError(activePlan.name)}
                     </span>
                   </div>
 
@@ -1775,22 +1776,22 @@ export function RoutingPlansWorkspace({
             : clearConfirmScope === "all"
               ? boundAgents.length > 0
                 ? t("agents.plan.clearAllConfigDesc", {
-                    plan: activePlan.name,
+                    plan: localizeBackendError(activePlan.name),
                     models: activePlanTotalModels,
                     agents: boundAgents.length,
                   })
                 : t("agents.plan.clearAllConfigDescNoAgents", {
-                    plan: activePlan.name,
+                    plan: localizeBackendError(activePlan.name),
                     models: activePlanTotalModels,
                   })
               : boundAgents.length > 0
                 ? t("agents.plan.clearAllModelsDesc", {
-                    plan: activePlan.name,
+                    plan: localizeBackendError(activePlan.name),
                     models: activePlanTotalModels,
                     agents: boundAgents.length,
                   })
                 : t("agents.plan.clearAllModelsDescNoAgents", {
-                    plan: activePlan.name,
+                    plan: localizeBackendError(activePlan.name),
                     models: activePlanTotalModels,
                   })
         }

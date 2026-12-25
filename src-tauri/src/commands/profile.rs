@@ -602,12 +602,10 @@ pub async fn launch_tool_client(
     let host = Arc::clone(&state.host);
     tokio::task::spawn_blocking(move || {
         let settings = load_app_settings(&db);
-        let exe =
-            resolve_client_executable(host.as_ref(), &settings, &tool_id).ok_or_else(|| {
-                format!("未检测到 {tool_id} 客户端安装路径，请先在设置中配置客户端路径")
-            })?;
+        let exe = resolve_client_executable(host.as_ref(), &settings, &tool_id)
+            .ok_or_else(|| format!("ERR_PROFILE_CLIENT_PATH_MISSING|{tool_id}"))?;
         host.launch_client(&exe, &[])
-            .map_err(|e| format!("启动 {tool_id} 客户端失败: {e}"))?;
+            .map_err(|e| format!("ERR_PROFILE_CLIENT_START_FAILED|{tool_id} / {e}"))?;
         Ok(exe.to_string_lossy().to_string())
     })
     .await

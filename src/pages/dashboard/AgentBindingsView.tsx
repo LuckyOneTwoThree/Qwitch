@@ -72,6 +72,7 @@ const RoutingPlansWorkspace = lazy(async () => ({
   default: (await import("./RoutingPlansWorkspace")).RoutingPlansWorkspace,
 }));
 import { useI18n } from "../../i18n";
+import { localizeBackendError } from "../../i18n/backendErrors";
 
 const AGENT_RAIL_COLLAPSED_KEY = "qwitch.agents.railCollapsed";
 const AGENTS_WITH_COMPAT_OPTIONS = new Set([
@@ -1224,7 +1225,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                                 {isSelected && <Check className="h-2.5 w-2.5" />}
                               </span>
                               <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                                {plan.name}
+                                {localizeBackendError(plan.name)}
                               </span>
                             </div>
                             {isDefault && (
@@ -1613,7 +1614,7 @@ Custom Model ID: ${effectiveCustomWire}`;
               openCreatePlanModal(sourcePoolId, { bindAfterCreate: false })
             }
             onOpenRenamePlan={(pool) =>
-              setPlanRenameModal({ poolId: pool.id, name: pool.name })
+              setPlanRenameModal({ poolId: pool.id, name: localizeBackendError(pool.name) })
             }
             onOpenDeletePlan={(pool) => setPlanDeleteModal(pool)}
             onJumpToAgent={jumpToAgentDetail}

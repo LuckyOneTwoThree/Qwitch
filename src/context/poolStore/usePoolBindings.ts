@@ -328,8 +328,14 @@ export function usePoolBindings({
       setRawBindings(nextBindings);
       notify(
         exposed.length === 0
-          ? t("agents.plan.toastBoundBlank", { agent: agentName, plan: targetPool.name })
-          : t("agents.plan.toastBound", { agent: agentName, plan: targetPool.name }),
+          ? t("agents.plan.toastBoundBlank", {
+              agent: agentName,
+              plan: localizeBackendError(targetPool.name),
+            })
+          : t("agents.plan.toastBound", {
+              agent: agentName,
+              plan: localizeBackendError(targetPool.name),
+            }),
         "success"
       );
       void syncWorkspaceCommand("bind_agent_to_plan_cmd", {

@@ -426,12 +426,8 @@ fn resolve_trusted_adapters_and_hashes(
 
     // 先检查全部所需票据都存在且合法（通过预先校验后再一次性消费），避免中途报错留下半消费状态。
     if !plugins_needing_ticket.is_empty() {
-        let tickets_map = tickets.ok_or_else(|| {
-            format!(
-                "插件 {} 缺少原生信任确认：请在设置页重新点击启用并在系统弹窗中确认",
-                plugins_needing_ticket[0]
-            )
-        })?;
+        let tickets_map = tickets
+            .ok_or_else(|| format!("ERR_PLUGIN_TRUST_REQUIRED|{}", plugins_needing_ticket[0]))?;
         for id in &plugins_needing_ticket {
             if !tickets_map.contains_key(id) {
                 return Err(format!("ERR_PLUGIN_TRUST_REQUIRED|{id}"));
@@ -979,7 +975,7 @@ pub async fn reconcile_active_accounts(
                     "reconcile",
                     "success",
                     None,
-                    &format!("{tool_id} 客户端已登出，已清除 {cleared} 个账号的「本机使用中」标记"),
+                    &format!("ERR_SETTINGS_CLIENT_LOGGED_OUT|{tool_id} / {cleared}"),
                     Some("log.msg.settings.clientLoggedOut"),
                     Some(&crate::storage::log_params(&[
                         ("toolId", &tool_id),
@@ -1245,7 +1241,7 @@ pub(crate) async fn sync_active_local_credential_if_fresher(
             "keepalive",
             "success",
             None,
-            &format!("已从本机活跃客户端同步 {} 的最新凭据", summary.label),
+            &format!("ERR_SETTINGS_SYNCED_FROM_CLIENT|{}", summary.label),
             Some("log.msg.keepalive.syncedFromClient"),
             Some(&crate::storage::log_params(&[("label", &summary.label)])),
         );
@@ -1371,7 +1367,7 @@ mod plugin_trust_ticket_tests {
             &store,
         )
         .expect_err("resigning modified plugin without ticket must be rejected");
-        assert!(err.contains("缺少原生信任确认"));
+        assert!(err.contains("ERR_PLUGIN_TRUST_REQUIRED"));
 
         // 签发并携带原生确认票据后允许重签为 new_hash，且票据一次性消费
         let ticket = issue_plugin_trust_ticket(&store, "ext_demo", "new_hash");

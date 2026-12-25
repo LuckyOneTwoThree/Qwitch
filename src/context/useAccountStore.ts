@@ -1193,7 +1193,9 @@ export function useAccountStore({
         setSwitchDialog((prev) => ({ ...prev, account: target, phase: "done" }));
         // 快照写入成功 ≠ 客户端已确认存活：两者分开播报，不一律报成功
         if (result && result.livenessConfirmed === false) {
-          const note = result.note ? t("toast.accountNoteSuffix", { note: result.note }) : "";
+          const note = result.note
+            ? t("toast.accountNoteSuffix", { note: localizeBackendError(result.note) })
+            : "";
           showToast(
             t("toast.accountSwitchedUnconfirmed", { label: target.label, note }),
             "warning"

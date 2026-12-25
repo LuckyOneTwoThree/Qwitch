@@ -453,7 +453,7 @@ pub(crate) fn first_sse_error_frame(raw: &str) -> Option<(u16, String)> {
             .get("message")
             .and_then(Value::as_str)
             .or_else(|| err.as_str())
-            .unwrap_or("上游流式错误")
+            .unwrap_or("ERR_GATEWAY_UPSTREAM_STREAM_ERROR")
             .to_string();
         let code = match err.get("type").and_then(Value::as_str) {
             Some("rate_limit_cooldown") => 429,

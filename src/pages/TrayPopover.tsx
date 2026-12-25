@@ -51,6 +51,7 @@ import { SelectMenu } from "../components/ui/SelectMenu";
 import { useSlidingIndicator } from "../components/ui/useSlidingIndicator";
 import { useClientStatusPolling } from "./dashboard/useClientStatusPolling";
 import { formatNumber, useI18n } from "../i18n";
+import { localizeBackendError } from "../i18n/backendErrors";
 import { accountDisplayLabel } from "../domain/accountLabel";
 import type { ToolId } from "../types/qwitch";
 import type { AgentBinding, TrayNavigateTarget } from "../types/pool";
@@ -934,7 +935,7 @@ export function TrayPopover({
                             ? [{ value: "", label: t("tray.noModelOption"), disabled: true }]
                             : exposed.map((m) => ({
                                 value: m.key,
-                                label: `★ ${m.collision ? m.displayName : `${m.displayName} · ${m.poolName}`}`,
+                                label: `★ ${m.collision ? m.displayName : `${m.displayName} · ${localizeBackendError(m.poolName)}`}`,
                               }))
                         }
                         onChange={(val) => {

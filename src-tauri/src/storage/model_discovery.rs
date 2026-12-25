@@ -1576,13 +1576,19 @@ fn extract_doubao_rate(item: &Value) -> Option<f64> {
 
 /// 豆包推理强度名称 → 统一档位名；未知名称返回 None。
 fn doubao_effort_name(raw: &str) -> Option<&'static str> {
-    match raw.trim() {
-        "低" => Some("low"),
-        "中" => Some("medium"),
-        "高" => Some("high"),
-        "极高" => Some("xhigh"),
-        "最高" => Some("max"),
-        _ => None,
+    let raw = raw.trim();
+    if raw == "低" {
+        Some("low")
+    } else if raw == "中" {
+        Some("medium")
+    } else if raw == "高" {
+        Some("high")
+    } else if raw == "极高" {
+        Some("xhigh")
+    } else if raw == "最高" {
+        Some("max")
+    } else {
+        None
     }
 }
 
@@ -2758,7 +2764,7 @@ pub async fn test_api_provider_connection(
             inference_verified: false,
             credential_rejected: false,
             http_status: None,
-            error: Some("请先输入或添加一把 API Key 再测试连接".into()),
+            error: Some("ERR_MODEL_DISCOVERY_API_KEY_REQUIRED".into()),
         };
     };
 
@@ -2779,10 +2785,7 @@ pub async fn test_api_provider_connection(
             inference_verified: false,
             credential_rejected: false,
             http_status: None,
-            error: Some(
-                "Base URL 仅支持 https:// 或本机 http://（局域网地址需开启「允许局域网 HTTP」）"
-                    .into(),
-            ),
+            error: Some("ERR_MODEL_DISCOVERY_BASE_URL_INVALID".into()),
         };
     }
 

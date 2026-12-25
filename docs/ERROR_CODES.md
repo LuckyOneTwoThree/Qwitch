@@ -2,16 +2,32 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 1085 个错误码。
+共 1240 个错误码。
 
 ## account
 
 | Key | zh-CN | en |
 |---|---|---|
+| `account_alias_restored` | 已恢复账号 {detail} | Restored account {detail} |
+| `account_alias_set` | 已将账号 {detail} 别名设置 | Alias set for account {detail} |
+| `account_batch_aborted` | 批量任务异常终止，已中断 | Batch task terminated unexpectedly; aborted |
 | `account_capture_failed` | 采集账号失败：{detail} | Failed to capture the account: {detail} |
+| `account_chain_claim_stage` | 纯网络账号领取完成，正在进入桌面冷切领取… | Network-only claims complete; entering desktop cold-switch claims… |
 | `account_delete_failed` | 删除账号失败：{detail} | Failed to delete the account: {detail} |
+| `account_deleted` | 已删除账号 {detail} | Deleted account {detail} |
+| `account_import_credential_updated` | 补充/更新凭据 {detail} | Credentials updated: {detail} |
+| `account_import_external_profile` | 从外部设备 profile 导入 {detail} | Imported from external device profile: {detail} |
+| `account_import_local` | 从本机导入 {detail} | Imported from local client: {detail} |
+| `account_import_manual_credential` | 通过手动凭据添加 {detail} | Added via manual credentials: {detail} |
+| `account_import_snapshot_updated` | 补充/更新账号快照 {detail} | Account snapshot updated: {detail} |
+| `account_query_failed` | {detail} 查询失败 | {detail}: query failed |
 | `account_quota_persist_failed` | 额度已查询但落盘失败：{detail} | Quota was fetched but could not be persisted: {detail} |
+| `account_quota_refreshed` | 已刷新 {detail} 的最新额度 | Refreshed the latest quota for {detail} |
+| `account_refresh_failed` | {detail} 刷新凭据失败 | {detail}: failed to refresh credentials |
+| `account_refresh_persist_failed` | {detail} 刷新后的凭据落盘失败 | {detail}: failed to persist refreshed credentials |
 | `account_rename_failed` | 重命名账号失败：{detail} | Failed to rename the account: {detail} |
+| `account_snapshot_captured` | 已采集 {detail} 的本机会话快照 | Captured local session snapshot for {detail} |
+| `account_status_changed` | 已将账号 {detail} 状态切换 | Account status changed: {detail} |
 | `account_status_update_failed` | 更新账号状态失败：{detail} | Failed to update the account status: {detail} |
 
 ## accounts
@@ -69,6 +85,7 @@
 | `api_model_list_serialize_failed` | 序列化模型列表失败：{detail} | Failed to serialize the model list: {detail} |
 | `api_provider_base_url_empty` | Base URL 不能为空 | Base URL cannot be empty. |
 | `api_provider_delete_failed` | 删除 API 厂商失败：{detail} | Failed to delete the API provider: {detail} |
+| `api_provider_key_required_for_new_url` | 已修改 Base URL 且未填写 Key：为避免把已有 Key 发往新地址，请先填入该地址使用的 Key 再测试 | The Base URL was changed and no Key was entered: to avoid sending the existing Key to a new address, enter the Key for that address before testing |
 | `api_provider_list_failed` | 读取 API 厂商失败：{detail} | Failed to read API providers: {detail} |
 | `api_provider_name_empty` | 厂商名称不能为空 | The provider name cannot be empty. |
 | `api_provider_save_failed` | 保存 API 厂商失败：{detail} | Failed to save the API provider: {detail} |
@@ -99,6 +116,10 @@
 
 | Key | zh-CN | en |
 |---|---|---|
+| `background_keepalive_credential_expired` | {detail} 后台保活检测到凭据已失效 | {detail} background keepalive detected expired credentials |
+| `background_keepalive_renew_failed` | {detail} 后台保活续期失败，已安排稍后重试 | {detail} background keepalive renewal failed; retry scheduled |
+| `background_renew_persist_failed` | {detail} 后台续期后的凭据落库失败（重启后会回退旧令牌） | {detail} failed to persist credentials after background renewal (the old token will be restored after restart) |
+| `background_renewed` | 后台已自动续期 {detail} 的登录态 | Background task automatically renewed the login session for {detail} |
 | `background_task_failed` | 后台任务执行失败：{detail} | Background task failed: {detail} |
 
 ## backup
@@ -504,9 +525,15 @@
 
 | Key | zh-CN | en |
 |---|---|---|
+| `gateway_account_cooldown` | 上游报告该账号暂时无法使用相关服务，已置入冷却（{detail}） | Upstream reported that this account cannot use the service temporarily; placed in cooldown ({detail}) |
 | `gateway_account_missing_token` | 账号 {detail} 缺少有效 API Token | Account {detail} has no valid API token. |
 | `gateway_account_unusable` | 上游报告账号暂时不可用（HTTP {detail}），已置入冷却并切换下一账号 | Upstream reports the account is temporarily unusable (HTTP {detail}); cooling down and switching to the next account |
 | `gateway_agent_paused` | 该 Agent 已被手动暂停（重启应用后自动恢复） | This agent was paused manually (automatically resumed on app restart). |
+| `gateway_all_candidates_failed` | 全部候选均失败 | All candidates failed |
+| `gateway_all_candidates_failed_summary` | 全部候选账号均失败：{detail} | All candidate accounts failed: {detail} |
+| `gateway_all_failed_hint` | 常见原因：上游账号限流/并发会话数已满、凭据过期，或模型映射不匹配。 | Common causes: upstream account rate limiting or full concurrent sessions, expired credentials, or a model mapping mismatch. |
+| `gateway_auth_expired_hint` | 请在对应客户端重新登录以刷新临时凭据，再回 Qwitch 重新导入该账号 | Sign in again in the corresponding client to refresh temporary credentials, then re-import the account in Qwitch |
+| `gateway_auth_expired_summary` | 凭据失效（{detail}），请重新登录或导入该账号 | Credentials expired ({detail}); sign in again or re-import the account |
 | `gateway_auth_reuse` | 401 复用并发单飞已刷新的最新凭据重试 | Retried with the latest credential already refreshed by the concurrent single-flight on 401 |
 | `gateway_both_no_account` | 主模型与显式降级模型均无可用账号：{detail} | Neither the primary model nor the explicit fallback has an available account: {detail} |
 | `gateway_cache_affinity` | 同会话亲和命中 Prompt Cache（自动跳过已冷却号并粘住 {detail}） | Session affinity hit Prompt Cache (skipped cooled accounts and stuck to {detail}) |
@@ -514,23 +541,33 @@
 | `gateway_codearts_header_timeout_180` | 码道上游响应头超时（180s） | CodeArts upstream response headers timed out (180s). |
 | `gateway_codearts_request_failed` | 码道上游请求失败：{detail} | CodeArts upstream request failed: {detail} |
 | `gateway_codearts_serialize_failed` | 序列化码道请求体失败：{detail} | Failed to serialize the CodeArts request body: {detail} |
+| `gateway_codex_native_account` | Codex 自有登录态 | Codex native session |
+| `gateway_codex_native_pool` | Codex 自有账号直通 | Codex native account passthrough |
 | `gateway_codex_timeout_120` | Codex 自有账号直通上游响应头超时（120s） | Codex direct upstream response headers timed out (120s). |
 | `gateway_codex_upstream_failed` | Codex 自有账号直通上游失败：{detail} | Codex direct upstream request failed: {detail} |
 | `gateway_codex_writeback_failed` | 回写 Codex 客户端响应失败：{detail} | Failed to write the response back to the Codex client: {detail} |
+| `gateway_cooldown_retry` | 号池 {detail} 的账号暂时都在冷却中，请稍候重试；若持续出现请检查号池额度与限流 | All accounts in pool {detail} are cooling down; retry shortly. If this persists, check pool quota and rate limits |
 | `gateway_credential_expired` | 凭据失效：HTTP {detail} | Credential expired: HTTP {detail} |
+| `gateway_db_task_failed` | 存储层任务异常退出: {detail} | Storage task exited abnormally: {detail} |
 | `gateway_desktop_active_skip` | 桌面端正在运行且开启了「跳过桌面端活跃账号」护栏，已自动避让以免与官方客户端互踢 | The desktop client is running with the 'skip active desktop account' guard on; Qwitch stepped aside to avoid kicking it out |
+| `gateway_dispatch_account` | 号池调度 | Pool scheduler |
 | `gateway_downstream_disconnected` | 下游连接中断：{detail} | Downstream connection interrupted: {detail} |
 | `gateway_empty_turn_follow_up` | 空回合自动追问一次（{detail}） | Empty turn; automatically followed up once ({detail}) |
 | `gateway_explicit_fallback_429` | 显式降级 {detail}：旧模型最后可用账号触发 429 | Explicit fallback {detail}: the last available account for the original model hit 429 |
 | `gateway_explicit_fallback_ok` | 显式降级模型「{detail}」返回成功 | Explicit fallback model {detail} succeeded |
 | `gateway_failover_429` | 首选号并发限流 HTTP 429，已置入冷却（{detail}）并触发首字节前 Failover | Primary account hit HTTP 429; cooling it down ({detail}) and failing over before first byte |
 | `gateway_fallback_disabled` | 显式降级链路 {detail}：主模型无可用账号，降级模型已被用户在模型策略中禁用 | Explicit fallback chain {detail}: the primary model has no available account and the fallback was disabled in model policy |
+| `gateway_force_refresh_writeback_failed` | 401 单飞强制刷新凭据成功，但回写加密库失败（已留痕） | 401: forced single-flight credential refresh succeeded, but writing back to the encrypted store failed (logged) |
+| `gateway_force_refresh_writeback_ok` | 401 单飞强制刷新凭据并回写加密库 | 401: forced single-flight credential refresh completed and written back to the encrypted store |
 | `gateway_http_error` | 上游 HTTP 错误：{detail} | Upstream HTTP error: {detail} |
 | `gateway_missing_model_field` | 缺少 model 字段 | The model field is missing. |
 | `gateway_model_disabled` | 模型「{detail}」已在号池中被禁用 | Model {detail} is disabled in this pool |
 | `gateway_model_not_available` | 号池里没有可用的模型：{detail}；请在「Agent 绑定」里为对应工具勾选并开放该模型 | No available model in the pool: {detail}. Select and expose it under Agent Bindings. |
 | `gateway_model_not_enabled` | 账号已在号池里但尚未开放任何模型：{detail}；请在「Agent 绑定」中勾选模型后再请求 | The account is in the pool but exposes no models: {detail}. Enable a model under Agent Bindings and retry. |
 | `gateway_model_not_open` | 账号没有开放该模型：{detail}；请在「Agent 绑定」中勾选模型 | The account does not expose this model: {detail}. Enable it under Agent Bindings. |
+| `gateway_moderation_hint` | 所有候选账号都被豆包内容安全审核拦截（已逐个重试）。请精简或改写提示词后重试，或更换模型。 | All candidate accounts were blocked by Doubao content moderation (each was retried). Shorten or rewrite the prompt and retry, or switch models. |
+| `gateway_no_account_hint` | 请在号池里确认该模型仍有可用账号（未禁用/未过期），或稍后再试 | Confirm the pool still has an available account for this model (not disabled or expired), or try again later |
+| `gateway_no_candidate_account` | 无可用候选账号 | No candidate account available |
 | `gateway_no_member` | 无可用成员 | No available member |
 | `gateway_policy_hit` | 按梯队与策略命中 {detail} | Matched {detail} by tier and policy |
 | `gateway_pool_tool_no_account` | 号池里没有可用账号：{detail} | No available account in the pool: {detail} |
@@ -547,6 +584,10 @@
 | `gateway_primary_fallback` | 主模型不可用，按显式降级配置由「{detail}」接管 | Primary model unavailable; explicit fallback {detail} took over |
 | `gateway_rate_limited_429` | HTTP 429 限流，置入 {detail} 冷却并切换下一账号 | HTTP 429 rate limited; cooling down for {detail} and switching to the next account |
 | `gateway_refresh_401` | 上游返回 401，RefreshSingleFlight 已按 account_id 单飞刷新并加密写回 qwitch.db | Upstream returned 401; RefreshSingleFlight refreshed by account_id and encrypted the write-back to qwitch.db |
+| `gateway_refresh_persist_failed` | {detail} 刷新后的凭据落库失败（本次请求已用新令牌，重启后会回退旧令牌） | {detail}: failed to persist refreshed credentials (this request uses the new token; the old token returns after restart) |
+| `gateway_refresh_reuse_retry` | HTTP {detail} 复用并发单飞已刷新的最新凭据重试 | HTTP {detail}: retrying with the latest credentials refreshed by the concurrent single-flight |
+| `gateway_refresh_writeback_failed` | HTTP {detail} 凭据过期单飞刷新成功，但回写加密库失败（已留痕） | HTTP {detail}: expired-credential single-flight refresh succeeded, but writing back to the encrypted store failed (logged) |
+| `gateway_refresh_writeback_ok` | HTTP {detail} 凭据过期单飞刷新并回写加密库 | HTTP {detail}: expired-credential single-flight refresh completed and written back to the encrypted store |
 | `gateway_retry_new_token` | 使用新 Token 原地重试「{detail}」成功 | Retried {detail} in place with the new token and succeeded |
 | `gateway_route_ok` | 真实网关路由成功返回（HTTP {detail}） | Real gateway route succeeded with HTTP {detail} |
 | `gateway_session_cap` | 并发会话数已达上限，请关闭码道桌面端或其它并发会话后重试（冷却 {detail}） | Concurrent session limit reached; close CodeArts desktop or other sessions and retry (cooldown {detail}) |
@@ -562,9 +603,23 @@
 | `gateway_takeover_ok` | 已由 {detail} 接管，并严格锁定模型 | Taken over by {detail} with the model locked |
 | `gateway_tool_args_invalid` | 工具参数不是合法 JSON，已按空对象下发：{detail} | Tool arguments were not valid JSON; sent as an empty object: {detail} |
 | `gateway_tools_unsupported` | 当前请求包含 tools 工具调用，出口插件「{detail}」声明不支持 tools，已自动跳过 | This request contains tool calls but egress plugin {detail} declares no tools support; skipped it |
+| `gateway_trace_anthropic_to_openai` | 跨协议增量流式（Anthropic 上游 → OpenAI 客户端） | Cross-protocol incremental streaming (Anthropic upstream → OpenAI client) |
+| `gateway_trace_openai_to_anthropic` | 跨协议增量流式（OpenAI 上游 → Anthropic 客户端） | Cross-protocol incremental streaming (OpenAI upstream → Anthropic client) |
+| `gateway_trace_passthrough` | 网关实时流式透传成功（首字节后锁定上游） | Gateway real-time streaming passthrough succeeded (upstream locked after first byte) |
+| `gateway_trace_priv_buffered` | 网关缓冲转换后转发（上游私有 SSE → OpenAI chunk，非逐帧透传） | Gateway buffered conversion (private upstream SSE → OpenAI chunk; not frame-by-frame passthrough) |
+| `gateway_trace_priv_streaming` | 私有上游逐帧转换后转发（Trae/Qoder 原生 SSE → OpenAI chunk，正文增量下发） | Private upstream frame-by-frame conversion (Trae/Qoder native SSE → OpenAI chunk; incremental body) |
+| `gateway_trace_responses_from_anthropic` | 跨协议增量流式（Anthropic 上游 → Responses 客户端） | Cross-protocol incremental streaming (Anthropic upstream → Responses client) |
+| `gateway_trace_responses_from_openai` | 跨协议增量流式（OpenAI 上游 → Responses 客户端） | Cross-protocol incremental streaming (OpenAI upstream → Responses client) |
+| `gateway_trace_responses_priv_buffered` | 跨协议增量流式（OpenAI 上游 → Responses 客户端）｜上游为读全量再转换，正文成块到达 | Cross-protocol incremental streaming (OpenAI upstream → Responses client) \| upstream is read in full before conversion; body arrives in blocks |
+| `gateway_trace_responses_priv_streaming` | 跨协议增量流式（OpenAI 上游 → Responses 客户端）｜私有上游已逐帧转换，正文增量到达 | Cross-protocol incremental streaming (OpenAI upstream → Responses client) \| private upstream converted frame by frame; body arrives incrementally |
+| `gateway_upstream_error_frame` | 上游返回错误帧 | Upstream returned an error frame |
+| `gateway_upstream_frame_too_large` | 上游 SSE 单帧超过大小上限，已中断 | Upstream SSE frame exceeded the size limit; aborted |
 | `gateway_upstream_header_timeout_180` | 上游响应头超时（180s） | Upstream response headers timed out (180s). |
 | `gateway_upstream_request_failed` | 上游请求失败：{detail} | Upstream request failed: {detail} |
 | `gateway_upstream_risk_challenge` | 上游风控/人机验证（HTTP {detail}），置入冷却并切换下一账号 | Upstream risk control / captcha challenge (HTTP {detail}); cooling down and switching to the next account |
+| `gateway_upstream_stream_error` | 上游流式错误 | Upstream streaming error |
+| `gateway_upstream_stream_interrupted` | 上游流式传输中断：{detail} | Upstream stream interrupted: {detail} |
+| `gateway_upstream_stream_too_large` | 上游流式响应超过大小上限，已中断 | Upstream streaming response exceeded the size limit; aborted |
 | `gateway_upstream_unreachable` | 上游请求未到达或传输失败：{detail} | Upstream request never arrived or transport failed: {detail} |
 | `gateway_vision_unsupported` | 当前请求包含图片输入，出口插件「{detail}」不支持视觉模态，已自动跳过 | This request contains image inputs but egress plugin {detail} does not support vision; skipped it |
 
@@ -594,6 +649,9 @@
 | Key | zh-CN | en |
 |---|---|---|
 | `import_dir_parse_failed` | 解析导入目录失败：{detail} | Failed to parse the import directory: {detail} |
+| `import_quota_query_failed` | {detail} 导入后查额失败 | {detail} failed to query quota after import |
+| `import_refresh_before_quota_failed` | {detail} 导入后查额前刷新凭据失败 | {detail} failed to refresh credentials before querying quota after import |
+| `import_refresh_persist_failed` | {detail} 导入后刷新凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌） | {detail} failed to persist refreshed credentials after import (the new token is used in memory; the old token will be restored after restart) |
 
 ## inference
 
@@ -822,6 +880,8 @@
 | `model_catalog_request_failed` | 请求模型目录失败：{detail} | Failed to request the model catalog: {detail} |
 | `model_catalog_source_rejected` | 拒绝写入非权威来源的模型目录（source 必须为 live / client） | Refused to store a model catalog from a non-authoritative source (source must be live or client) |
 | `model_catalog_unsupported` | 工具 {detail} 暂不支持实时模型目录探测 | Tool {detail} does not support live model catalog discovery yet |
+| `model_discovery_api_key_required` | 请先输入或添加一把 API Key 再测试连接 | Enter or add an API Key before testing the connection |
+| `model_discovery_base_url_invalid` | Base URL 仅支持 https:// 或本机 http://（局域网地址需开启「允许局域网 HTTP」） | Base URL only supports https:// or local http:// (enable \"Allow LAN HTTP\" for LAN addresses) |
 | `model_infer_http_client_failed` | 构造推理探测 HTTP 客户端失败：{detail} | Failed to build the inference probe HTTP client: {detail} |
 | `model_probe_http_client_failed` | 构造模型探测 HTTP 客户端失败：{detail} | Failed to build the model probe HTTP client: {detail} |
 
@@ -831,19 +891,33 @@
 |---|---|---|
 | `oauth_authcode_missing` | LobsterAI 授权回调缺少 authCode，请重试 | The LobsterAI auth callback is missing authCode; try again |
 | `oauth_blank_auth_url_failed` | 构造空白授权初始地址失败：{detail} | Failed to build the blank authorization start URL: {detail} |
+| `oauth_callback_replayed` | 该授权回调已被使用过，已拒绝重复提交 | This authorization callback was already used; duplicate submission rejected |
+| `oauth_callback_state_unavailable` | 内置授权回调校验失败（内部状态不可用），已拒绝该请求 | Built-in authorization callback validation failed (internal state unavailable); request rejected |
 | `oauth_claude_login_incomplete` | claude auth login 未完成（状态：{detail}） | claude auth login did not complete (status: {detail}). |
 | `oauth_claude_login_wait_failed` | 等待 claude auth login 失败：{detail} | Failed while waiting for claude auth login: {detail} |
+| `oauth_claude_timeout` | Claude 授权登录超时（5 分钟未完成），请重试 | Claude authorization timed out (not completed within 5 minutes); try again |
+| `oauth_codearts_missing_code` | CodeArts 授权回调缺少 code 参数，请重试 | The CodeArts authorization callback is missing the code parameter; try again |
+| `oauth_codearts_token_exchange_failed` | 交换 CodeArts 授权令牌失败: {detail} | Failed to exchange the CodeArts authorization token: {detail} |
+| `oauth_doubao_work_timeout` | 豆包工作内置授权登录超时（4.5 分钟未完成），请重试 | Doubao Work built-in authorization timed out (not completed within 4.5 minutes); try again |
+| `oauth_github_copilot_timeout` | GitHub Copilot 设备码授权已超时，请重新发起授权 | GitHub Copilot device-code authorization timed out; start authorization again |
+| `oauth_import_credential_updated` | 通过内置授权补充/更新 {detail} | Updated via built-in authorization: {detail} |
+| `oauth_import_done` | 通过内置授权导入 {detail} | Imported via built-in authorization: {detail} |
 | `oauth_invalid_uid` | 授权返回的账号 UID 无效（疑似非字符串身份字段），已拒绝导入 | Authorization returned an invalid account UID (the identity field may not be a string); import rejected |
+| `oauth_lobsterai_token_exchange_failed` | 交换 LobsterAI 授权令牌失败: {detail} | Failed to exchange the LobsterAI authorization token: {detail} |
+| `oauth_minimax_timeout` | MiniMax 内置授权登录已超时，请重新发起授权 | MiniMax built-in authorization timed out; start authorization again |
 | `oauth_navigation_failed` | 导航至授权页失败：{detail} | Failed to navigate to the authorization page: {detail} |
+| `oauth_qoder_cn_timeout` | Qoder CN 内置授权登录超时（4.5 分钟未完成），请重试 | Qoder CN built-in authorization timed out (not completed within 4.5 minutes); try again |
 | `oauth_save_failed` | 保存账号失败：{detail} | Failed to save the account: {detail} |
 | `oauth_state_mismatch` | LobsterAI 内置授权回调校验失败（状态参数不匹配），已拒绝该请求 | LobsterAI built-in auth callback validation failed (state mismatch); request rejected |
 | `oauth_tool_mismatch` | 授权返回的工具类型不匹配：{detail} | Authorization returned a mismatched tool type: {detail} |
 | `oauth_trae_callback_listen_failed` | 启动 Trae 本地回调监听失败：{detail} | Failed to start the local Trae callback listener: {detail} |
 | `oauth_trae_callback_port_failed` | 获取 Trae 回调端口失败：{detail} | Failed to get the Trae callback port: {detail} |
+| `oauth_trae_cn_timeout` | Trae CN 内置授权登录超时（5 分钟未完成），请重试 | Trae CN built-in authorization timed out (not completed within 5 minutes); try again |
 | `oauth_url_not_allowed` | 授权入口地址不在官方 HTTPS 白名单内：{detail} | The auth entry URL is not on the official HTTPS allowlist: {detail} |
 | `oauth_url_parse_failed` | URL 解析失败：{detail} | Failed to parse the URL: {detail} |
 | `oauth_webview_unsupported` | 工具 {detail} 暂不支持内置 WebView 授权 | Tool {detail} does not support built-in WebView authorization yet |
 | `oauth_window_open_failed` | 打开内置授权窗口失败：{detail} | Failed to open the built-in authorization window: {detail} |
+| `oauth_workbuddy_timeout` | WorkBuddy 内置授权登录超时（4.5 分钟未完成），请重试 | WorkBuddy built-in authorization timed out (not completed within 4.5 minutes); try again |
 
 ## opencode
 
@@ -1061,10 +1135,24 @@
 
 | Key | zh-CN | en |
 |---|---|---|
+| `pool_agent_claude_desktop` | Claude 桌面版 | Claude Desktop |
+| `pool_agent_codex_desktop` | Codex 桌面版 | Codex Desktop |
+| `pool_agent_dedicated_desc` | 直接为 {detail} 配置订阅工具、开放模型与同工具主备调度 | Configure subscription tools, exposed models, and primary/backup scheduling for {detail} directly |
+| `pool_agent_dedicated_name` | {detail} 专属路由 | {detail} dedicated routing |
+| `pool_agent_dedicated_scene` | Agent 专属 | Agent Dedicated |
+| `pool_agent_plan_name` | {detail} 方案 | {detail} Plan |
+| `pool_agent_plan_name_multi` | {detail} 等方案 | {detail} and others Plan |
+| `pool_custom_plan_scene` | 自定义方案 | Custom Plan |
+| `pool_default_plan_desc` | 适用于多数 Agent 的通用账号与模型策略方案 | General account and model policy plan for most Agents |
+| `pool_default_plan_name` | 默认方案 | Default Plan |
 | `pool_model_cache_write_failed` | 写入模型缓存失败：{detail} | Failed to write the model cache: {detail} |
 | `pool_needs_active_member` | 号池至少需要 1 个有效可用账号成员 | A pool needs at least one usable account member |
+| `pool_no_preset_catalog` | 工具 {detail} 暂无内置推荐目录 | Tool {detail} has no built-in recommended catalog |
 | `pool_not_found` | 找不到号池 {detail} | Pool not found: {detail} |
 | `pool_probe_cache_task_failed` | 写入探测缓存任务失败：{detail} | Failed to write the probe cache task: {detail} |
+| `pool_quota_api_key` | API 密钥 | API Key |
+| `pool_quota_not_refreshed` | 尚未刷新额度 | Quota not refreshed yet |
+| `pool_quota_remaining` | 剩余 {detail} | Remaining {detail} |
 
 ## port
 
@@ -1090,7 +1178,9 @@
 | `profile_archive_invalid` | 无效的 ZIP 导出包：{detail} | Invalid ZIP export archive: {detail} |
 | `profile_archive_metadata_failed` | 读取压缩包信息失败：{detail} | Failed to read archive metadata: {detail} |
 | `profile_archive_open_failed` | 打开导出包失败：{detail} | Failed to open the export archive: {detail} |
+| `profile_client_path_missing` | 未检测到 {detail} 客户端安装路径，请先在设置中配置客户端路径 | Could not detect the {detail} client installation path; configure the client path in Settings first |
 | `profile_client_path_not_found` | 未检测到 {detail} 客户端安装路径，请先在设置中配置 | Could not detect the {detail} client installation path; configure it in Settings first. |
+| `profile_client_start_failed` | 启动客户端失败: {detail} | Failed to start client: {detail} |
 | `profile_dir_create_failed` | 创建 profile 目录失败：{detail} | Failed to create the profile directory: {detail} |
 | `profile_dir_empty` | profile_dir 不能为空 | profile_dir must not be empty |
 | `profile_empty` | 设备导出包或目录为空 | The device export archive or folder is empty |
@@ -1157,6 +1247,7 @@
 | `qoder_refresh_missing_token` | Qoder 刷新响应缺少 token | Qoder refresh response is missing token |
 | `qoder_refresh_parse_failed` | 解析 Qoder 刷新响应失败: {detail} | Failed to parse Qoder refresh response: {detail} |
 | `qoder_refresh_token_expired` | Qoder 刷新令牌已失效，请重新扫码/授权登录 | Qoder refresh token has expired; scan the QR code or authorize again |
+| `qoder_returned_error` | Qoder 返回错误 | Qoder returned an error |
 | `qoder_rsa_public_key_parse_failed` | 解析 Qoder RSA 公钥失败：{detail} | Failed to parse the Qoder RSA public key: {detail} |
 | `qoder_rsa_wrap_failed` | RSA 包裹 AES 密钥失败：{detail} | Failed to wrap the AES key with RSA: {detail} |
 | `qoder_snapshot_missing` | 该账号缺少本机 auth.v1.dat 快照，无法写入客户端会话 | This account is missing the local auth.v1.dat snapshot; cannot write the client session |
@@ -1186,6 +1277,45 @@
 | `safe_storage_plaintext_empty` | {detail} 待加密内容为空 | {detail} content to encrypt is empty |
 | `safe_storage_unsupported` | 当前平台不支持读取客户端 safeStorage 凭据（仅 macOS 可复现） | This platform does not support reading client safeStorage credentials (reproducible on macOS only). |
 
+## scheduler
+
+| Key | zh-CN | en |
+|---|---|---|
+| `scheduler_claim_done` | 串行领取完成：成功 / 跳过 / 异常 = {detail} | Serial claim complete: succeeded / skipped / failed = {detail} |
+| `scheduler_cold_switch_claim_done` | 冷切领取完成：成功 / 跳过 / 异常 = {detail} | Cold-switch claim complete: succeeded / skipped / failed = {detail} |
+| `scheduler_cold_switch_failed` | {detail} 冷切号失败，已跳过领取 | {detail}: cold switch failed; claim skipped |
+| `scheduler_credential_read_failed` | 读取账号凭据失败: {detail} | Failed to read account credentials: {detail} |
+| `scheduler_credential_read_failed_label` | {detail} 读取账号凭据失败 | {detail}: failed to read account credentials |
+| `scheduler_initializing_queue` | 正在初始化批量队列… | Initializing batch queue… |
+| `scheduler_note_breaker` | ，{detail} 个工具因风控熔断中止 | , {detail} tool(s) aborted by risk-control breaker |
+| `scheduler_note_device_limit` | ，设备日额度限制跳过 {detail} 个账号 | , {detail} account(s) skipped due to device daily limit |
+| `scheduler_note_switch_failed` | （{detail} 个账号冷切失败） | ({detail} account(s) failed cold switch) |
+| `scheduler_operation_aborted` | {detail} 操作中止 | {detail} operation aborted |
+| `scheduler_preparing_cold_switch` | 正在准备串行冷切领取… | Preparing serial cold-switch claims… |
+| `scheduler_quota_refreshed` | 已刷新 {detail} 的最新额度 | Refreshed the latest quota for {detail} |
+| `scheduler_refresh_done` | 额度刷新完成：成功 / 跳过 / 异常 = {detail} | Quota refresh complete: succeeded / skipped / failed = {detail} |
+| `scheduler_refresh_persist_failed` | {detail} 刷新后的凭据落盘失败（后续操作仍将继续） | {detail}: failed to persist refreshed credentials (subsequent operations will continue) |
+| `scheduler_restoring_desktop` | 正在切回原桌面端账号… | Switching the desktop client back to the original account… |
+| `scheduler_skip_already_claimed` | {detail} 今日已领取，幂等校验自动跳过 | {detail} already claimed today; skipped by idempotency check |
+| `scheduler_skip_device_limit` | {detail} 所属设备今天已完成签到（该活动按设备每日限领），已跳过 | {detail}: this device already checked in today (the campaign allows one claim per device per day); skipped |
+| `scheduler_skip_inactive` | {detail} 状态非激活，已跳过签到 | {detail} is inactive; check-in skipped |
+| `scheduler_skip_no_activity` | {detail} 当前无可用签到活动，已自动跳过 | {detail} has no available check-in campaign; skipped automatically |
+| `scheduler_skip_no_adapter` | {detail} 适配器尚未注册 | {detail}: adapter is not registered |
+| `scheduler_skip_no_snapshot` | {detail} 缺少本机快照，无法冷切领取，请先在账号卡片「补快照」或重新导入本机 | {detail} has no local snapshot, so cold-switch claim is unavailable; use \"Capture snapshot\" on the account card or re-import the local client first |
+| `scheduler_skip_not_authorized` | {detail} 尚未完成在线授权，已自动跳过签到 | {detail} has not completed online authorization; check-in skipped automatically |
+| `scheduler_skip_risk_breaker` | {detail} 所属工具已触发风控熔断，本批次自动跳过 | {detail}: this tool's risk-control breaker is open; skipped for this batch |
+| `scheduler_skip_risk_breaker_cold_switch` | 同工具本批次已触发熔断，已自动跳过冷切领取 | This tool's breaker is open for this batch; cold-switch claim skipped automatically |
+| `scheduler_skip_unknown_status` | {detail} 签到状态未知，为防重复请求已跳过 | {detail}: check-in status is unknown; skipped to avoid duplicate requests |
+| `scheduler_switching_desktop` | 正在切换桌面端到 {detail}… | Switching the desktop client to {detail}… |
+| `scheduler_switching_device_cooldown` | 切换设备身份，冷却中… | Switching device identity; cooling down… |
+
+## settings
+
+| Key | zh-CN | en |
+|---|---|---|
+| `settings_client_logged_out` | {detail} 客户端已登出，已清除本机使用中标记 | {detail} client logged out; cleared active-on-client markers |
+| `settings_synced_from_client` | 已从本机活跃客户端同步 {detail} 的最新凭据 | Synced the latest credentials for {detail} from the active local client |
+
 ## single
 
 | Key | zh-CN | en |
@@ -1198,29 +1328,55 @@
 | Key | zh-CN | en |
 |---|---|---|
 | `storage_account_note_empty` | 账号备注不能为空 | The account note cannot be empty. |
+| `storage_api_provider_id_prefix` | API 厂商 ID 必须以 api_ 开头: {detail} | API provider ID must start with api_: {detail} |
+| `storage_credential_already_bound` | 该凭据对应的账号已绑定在列表中，请勿重复绑定 | The account for this credential is already bound in the list; do not bind it again |
+| `storage_credential_decrypt_failed` | {detail} 凭据解密失败（主密钥不匹配或数据损坏），请检查密钥状态后重试 | {detail} credential decryption failed (master key mismatch or data corruption); check the key state and try again |
+| `storage_credential_owner_mismatch` | 凭据归属不匹配：目标账号 {detail}。已拒绝绑定，请先在客户端切换到目标账号，或在对应账号卡片上操作。 | Credential owner mismatch: {detail}. Binding refused; switch the client to the target account first, or operate from the corresponding account card. |
+| `storage_credential_tool_mismatch` | 凭据工具类型不匹配（期望 / 实际）：{detail} | Credential tool type mismatch (expected / actual): {detail} |
 | `storage_crypto` | 凭据加解密失败：{detail} | Credential encryption failed: {detail} |
+| `storage_key_fingerprint_conflict` | 当前主密钥可以解密既有凭据，但与本地指纹文件冲突：{detail}/key_id。已拒绝启动；若刚从备份重建数据库且确认主密钥正确，请清理该 key_id 文件后重试。 | The current master key can decrypt existing credentials but conflicts with the local fingerprint file: {detail}/key_id. Startup was refused; if the database was just rebuilt from a backup and the master key is confirmed correct, remove that key_id file and try again. |
+| `storage_key_fingerprint_decrypt_mismatch` | key_id 指纹匹配但当前主密钥无法解密任何抽样账号凭据（指纹与数据不一致）。已拒绝启动，请检查 {detail}/key_id、{detail}/master.key 或系统钥匙串后恢复完整备份。 | The key_id fingerprint matches, but the current master key cannot decrypt any sampled account credentials (fingerprint and data disagree). Startup was refused; check {detail}/key_id, {detail}/master.key, or the system keychain and restore a complete backup. |
 | `storage_key_fingerprint_replace_failed` | 替换密钥指纹文件失败：{detail} | Failed to replace the key fingerprint file: {detail} |
+| `storage_key_fingerprint_write_failed` | 写入密钥指纹临时文件失败: {detail} | Failed to write the key fingerprint temp file: {detail} |
+| `storage_master_key_mismatch` | 主密钥与本地密钥指纹 (key_id) 及数据库凭据均不匹配。已拒绝启动，请从系统钥匙串或 {detail}/master.key 备份恢复原密钥。 | The master key matches neither the local key fingerprint (key_id) nor the database credentials. Startup was refused; restore the original key from the system keychain or the {detail}/master.key backup. |
+| `storage_master_key_no_fingerprint` | 主密钥无法解密既有账号凭据且缺少密钥指纹记录。已拒绝启动，请恢复原系统钥匙串条目或 {detail}/master.key 备份。 | The master key cannot decrypt existing account credentials and no key fingerprint record exists. Startup was refused; restore the original system keychain entry or the {detail}/master.key backup. |
 | `storage_migration_backup_copy_failed` | 迁移前备份数据库失败：{detail} | Failed to back up the database before migration: {detail} |
 | `storage_migration_backup_db_failed` | 创建迁移备份库失败：{detail} | Failed to create the migration backup database: {detail} |
 | `storage_migration_backup_file_failed` | 创建迁移备份文件失败：{detail} | Failed to create the migration backup file: {detail} |
 | `storage_migration_backup_init_failed` | 迁移前备份初始化失败：{detail} | Failed to initialize the pre-migration backup: {detail} |
 | `storage_not_found` | 记录不存在：{detail} | Record not found: {detail} |
+| `storage_schema_too_new` | 数据库由更高版本的 Qwitch 创建（schema v{detail}）。已保留全部数据文件且未做任何修改，请升级应用后再打开。 | Database was created by a newer Qwitch (schema v{detail}). All data files were preserved untouched; upgrade the app before opening it. |
 | `storage_serde` | 数据格式解析失败：{detail} | Failed to parse stored data: {detail} |
 | `storage_sqlite` | 数据库操作失败：{detail} | Database operation failed: {detail} |
+| `storage_unknown_account` | 未知账号 | Unknown account |
 
 ## switch
 
 | Key | zh-CN | en |
 |---|---|---|
+| `switch_active_flag_save_failed` | 切号已生效但本地活跃状态落盘失败：{detail} | The switch took effect but persisting the local active state failed: {detail} |
 | `switch_active_state_persist_failed` | 切号已生效，但本地活跃状态记录失败：{detail}；不影响使用，可刷新界面重试 | The switch took effect, but the local active state could not be saved: {detail}. This does not affect usage; refresh the UI and retry. |
 | `switch_alive_timeout` | 客户端启动后 12 秒内未确认存活：{detail}；若仍无法启动请手动检查或重启系统 | The client did not become alive within 12 seconds: {detail}. Check or restart it manually if it still fails. |
+| `switch_backup_failed_restarted` | 备份客户端会话失败（已尝试重新拉起原客户端）: {detail} | Failed to back up the client session (attempted to relaunch the original client): {detail} |
+| `switch_backup_failed_unchanged` | 备份客户端会话失败（客户端未做任何改动）: {detail} | Failed to back up the client session (the client was left unchanged): {detail} |
 | `switch_batch_busy` | 已有批量查额或签到任务正在进行，请等待完成后再试 | A batch quota or check-in task is already running; wait for it to finish and retry. |
+| `switch_client_not_found` | 未检测到 {detail} 客户端安装路径，请在设置中配置自定义路径后再切换 | Client installation path for {detail} was not found; configure a custom path in Settings before switching |
+| `switch_codearts_reclaim_lookup_failed` | 码道切号回吸：查找被切走账号失败：{detail}；下次切回该账号可能需要重新登录 | CodeArts switch reclaim: failed to look up the outgoing account: {detail}; switching back to this account may require signing in again |
+| `switch_codearts_reclaim_read_failed` | 码道切号回吸：读取被切走账号凭据失败：{detail}；下次切回该账号可能需要重新登录 | CodeArts switch reclaim: failed to read the outgoing account's credentials: {detail}; switching back to this account may require signing in again |
+| `switch_codearts_reclaim_snapshot_failed` | 码道切号前回吸本机会话失败（快照读取）：{detail}；若该账号 refreshToken 已被客户端轮换，下次切回可能需要重新登录 | CodeArts pre-switch reclaim failed (snapshot read): {detail}; if the client already rotated this account's refreshToken, switching back may require signing in again |
+| `switch_codearts_reclaim_writeback_failed` | 码道切号回吸：最新本机会话写回账号库失败：{detail}；下次切回该账号可能需要重新登录 | CodeArts switch reclaim: failed to write the latest local session back to the account store: {detail}; switching back to this account may require signing in again |
+| `switch_done` | 已将本机客户端切换至 {detail} | Switched the local client to {detail} |
+| `switch_failed` | {detail} 切号失败 | {detail}: account switch failed |
 | `switch_in_progress` | 切号进行中，请等待当前切换完成后再试 | An account switch is already running; wait for it to finish and retry. |
 | `switch_launch_failed` | 拉起客户端失败：{detail} | Failed to launch the client: {detail} |
+| `switch_liveness_unconfirmed` | 已写入目标账号会话并拉起客户端，但未确认到客户端主进程存活；若客户端未正常打开请手动启动 | The target account session was written and the client was launched, but the client main process could not be confirmed alive; start it manually if it did not open |
 | `switch_relaunch_failed` | 重新拉起客户端失败：{detail} | Failed to relaunch the client: {detail} |
 | `switch_relaunch_ok` | 已尝试重新拉起客户端 | Tried to relaunch the client. |
 | `switch_restore_failed` | 原会话恢复失败（{detail}），请手动重新登录客户端 | Failed to restore the original session ({detail}). Sign in to the client manually. |
 | `switch_restore_ok` | 已恢复原会话 | The original session was restored. |
+| `switch_rollback_rt_bind_failed` | 写盘失败已回滚磁盘会话，且预刷新得到的新 RT 落库失败（账号可能需要重新登录）：{detail} | Disk write failed and the disk session was rolled back, and saving the new RT from the pre-refresh also failed (the account may require signing in again): {detail} |
+| `switch_rollback_rt_saved` | 写盘失败已回滚磁盘会话；预刷新得到的新 RT 已落库，避免账号因旧 RT 失效而永久不可用 | Disk write failed and the disk session was rolled back; the new RT from the pre-refresh was saved so the account does not become permanently unusable when the old RT expires |
+| `switch_rt_persist_failed` | 预刷新 token 已写入磁盘但写回账号库失败：{detail}；库内凭据将滞后于磁盘，下次保活会重新回吸 | The pre-refreshed token was written to disk but failed to save back to the account store: {detail}; stored credentials will lag behind disk and the next keep-alive will reclaim them |
 | `switch_session_aux_restore_failed` | 恢复附属日志失败：{detail} | Failed to restore the auxiliary log: {detail} |
 | `switch_session_backup_failed` | 备份会话文件失败：{detail}，已中止切号 | Failed to back up the session file: {detail}. Account switch aborted. |
 | `switch_session_cleanup_failed` | 清理新增会话文件失败：{detail} | Failed to clean up the newly created session file: {detail} |
@@ -1235,6 +1391,11 @@
 | `switch_session_temp_file_failed` | 创建临时备份文件失败：{detail} | Failed to create the temporary backup file: {detail} |
 | `switch_session_temp_session_file_failed` | 创建临时会话文件失败：{detail} | Failed to create the temporary session file: {detail} |
 | `switch_session_write_failed` | 写入临时会话文件失败：{detail} | Failed to write the temporary session file: {detail} |
+| `switch_trae_reclaim_lookup_failed` | Trae 切号回吸：查找在登账号失败：{detail}；下次切回该账号可能需要重新登录 | Trae switch reclaim: failed to look up the active account: {detail}; switching back to this account may require signing in again |
+| `switch_trae_reclaim_read_failed` | Trae 切号回吸：读取在登账号凭据失败：{detail}；下次切回该账号可能需要重新登录 | Trae switch reclaim: failed to read the active account's credentials: {detail}; switching back to this account may require signing in again |
+| `switch_trae_reclaim_snapshot_failed` | Trae 切号前回吸本机会话失败（快照读取）：{detail}；若该账号 refreshToken 已被客户端轮换，下次切回可能需要重新登录 | Trae pre-switch reclaim failed (snapshot read): {detail}; if the client already rotated this account's refreshToken, switching back may require signing in again |
+| `switch_trae_reclaim_target_writeback_failed` | Trae 切号回吸：目标账号最新本机会话写回账号库失败：{detail}；库内凭据保持原值 | Trae switch reclaim: failed to write the target account's latest local session back to the account store: {detail}; stored credentials remain unchanged |
+| `switch_trae_reclaim_writeback_failed` | Trae 切号回吸：最新本机会话写回账号库失败：{detail}；下次切回该账号可能需要重新登录 | Trae switch reclaim: failed to write the latest local session back to the account store: {detail}; switching back to this account may require signing in again |
 | `switch_unsupported` | 适配器 {detail} 不支持桌面端切号 | Adapter {detail} does not support desktop account switching. |
 | `switch_write_session_failed` | 写入新会话失败：{detail} | Failed to write the new session: {detail} |
 
@@ -1255,6 +1416,12 @@
 | `tool_session_snapshot_unsupported` | 工具 {detail} 暂不支持采集本机会话快照 | Tool {detail} does not support capturing a local session snapshot yet |
 | `tool_token_import_unsupported` | 适配器 {detail} 不支持凭据粘贴导入 | Adapter {detail} does not support credential paste import |
 | `tool_unknown` | 未知工具适配器：{detail} | Unknown tool adapter: {detail} |
+
+## trae
+
+| Key | zh-CN | en |
+|---|---|---|
+| `trae_returned_error` | Trae 返回错误 | Trae returned an error |
 
 ## trust
 
@@ -1296,6 +1463,7 @@
 | `update_download_page_unsupported` | 当前平台不支持打开下载页 | Opening the download page is not supported on this platform |
 | `update_elevated_launch_failed` | 启动提权安装程序失败：{detail} | Failed to start the elevated installer: {detail} |
 | `update_fallback_check_failed` | 备用检查失败：{detail} | Fallback update check failed: {detail} |
+| `update_fallback_missing_location` | 备用检查失败：GitHub 返回 HTTP {detail} 且缺少跳转地址 | Fallback check failed: GitHub returned HTTP {detail} without a redirect location |
 | `update_fallback_redirect_blocked` | 备用检查失败：版本跳转地址不在 GitHub Release 白名单内 | Fallback check failed: the version redirect URL is not on the GitHub Release allowlist |
 | `update_fallback_tag_unparsed` | 备用检查失败：无法从跳转地址解析版本标签 | Fallback check failed: could not parse a version tag from the redirect URL |
 | `update_hint_macos` | 当前 macOS 包未签名或未公证，无法安全自替换。请下载对应架构的 DMG，退出 Qwitch 后将应用拖入 /Applications 覆盖，并执行 xattr -cr /Applications/Qwitch.app。 | This macOS build is not signed or notarized for self-replacement. Download the DMG for your architecture, quit Qwitch, drag the app to /Applications, then run xattr -cr /Applications/Qwitch.app. |
@@ -1306,7 +1474,9 @@
 | `update_installer_launch_failed` | 启动安装程序失败：{detail} | Failed to start the installer: {detail} |
 | `update_installer_read_failed` | 读取安装包失败：{detail} | Failed to read the installer: {detail} |
 | `update_latest_unconfirmed` | 无法确认最新版本，已中止自动安装：{detail} | Could not confirm the latest version; auto-install was aborted: {detail} |
+| `update_no_asset_for_platform` | 最新版本 {detail} 没有适用于本平台的安装包 | The latest version {detail} has no installer for this platform |
 | `update_open_download_page_failed` | 打开下载页失败：{detail} | Failed to open the download page: {detail} |
+| `update_redirect_limit` | 更新下载重定向次数过多 | Too many redirects while downloading the update |
 | `update_release_parse_failed` | 解析版本信息失败：{detail} | Failed to parse release metadata: {detail} |
 | `update_repo_not_github` | 更新地址必须是官方 github.com 仓库地址 | The update URL must point to the official github.com repository |
 | `update_repo_not_official` | 更新地址不属于官方 Qwitch 仓库 | The update URL is not the official Qwitch repository |

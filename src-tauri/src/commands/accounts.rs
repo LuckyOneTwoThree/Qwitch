@@ -182,7 +182,7 @@ pub async fn import_local_account(
     let (log_msg, log_key) = if target_id.is_some() {
         (
             format!(
-                "补充/更新账号快照 {} ({})",
+                "ERR_ACCOUNT_IMPORT_SNAPSHOT_UPDATED|{} / {}",
                 summary.label, summary.uid_masked
             ),
             "log.msg.import.snapshotUpdated",
@@ -190,14 +190,17 @@ pub async fn import_local_account(
     } else if is_external_profile {
         (
             format!(
-                "从外部设备 profile 导入 {} ({})",
+                "ERR_ACCOUNT_IMPORT_EXTERNAL_PROFILE|{} / {}",
                 summary.label, summary.uid_masked
             ),
             "log.msg.import.fromExternalProfile",
         )
     } else {
         (
-            format!("从本机导入 {} ({})", summary.label, summary.uid_masked),
+            format!(
+                "ERR_ACCOUNT_IMPORT_LOCAL|{} / {}",
+                summary.label, summary.uid_masked
+            ),
             "log.msg.import.fromLocal",
         )
     };
@@ -360,13 +363,16 @@ pub async fn add_account_by_token(
 
     let (log_msg, log_key) = if target_id.is_some() {
         (
-            format!("补充/更新凭据 {} ({})", summary.label, summary.uid_masked),
+            format!(
+                "ERR_ACCOUNT_IMPORT_CREDENTIAL_UPDATED|{} / {}",
+                summary.label, summary.uid_masked
+            ),
             "log.msg.import.credentialUpdated",
         )
     } else {
         (
             format!(
-                "通过手动凭据添加 {} ({})",
+                "ERR_ACCOUNT_IMPORT_MANUAL_CREDENTIAL|{} / {}",
                 summary.label, summary.uid_masked
             ),
             "log.msg.import.manualCredential",
@@ -444,7 +450,7 @@ pub async fn capture_local_session(
         "success",
         None,
         &format!(
-            "已采集 {} ({}) 的本机会话快照",
+            "ERR_ACCOUNT_SNAPSHOT_CAPTURED|{} / {}",
             summary.label, summary.uid_masked
         ),
         Some("log.msg.import.snapshotCaptured"),
@@ -528,7 +534,7 @@ pub async fn refresh_account_quota(
                         "query",
                         "failed",
                         Some(&UnifiedErrorCode::InternalError),
-                        &format!("{} 刷新后的凭据落盘失败：{e}", summary.label),
+                        &format!("ERR_ACCOUNT_REFRESH_PERSIST_FAILED|{} / {e}", summary.label),
                         Some("log.msg.refreshRebindFailed"),
                         Some(&crate::storage::log_params(&[
                             ("label", &summary.label),
@@ -559,7 +565,7 @@ pub async fn refresh_account_quota(
                     "query",
                     "failed",
                     Some(&code),
-                    &format!("{} 刷新凭据失败：{message}", summary.label),
+                    &format!("ERR_ACCOUNT_REFRESH_FAILED|{} / {message}", summary.label),
                     // 失败行接键：zh/tw 原文（含 adapter 详情），en 按「动作 + 码摘要」
                     Some("log.msg.operationFailed"),
                     Some(&crate::storage::log_params(&[("label", &summary.label)])),
@@ -674,7 +680,7 @@ pub async fn refresh_account_quota(
                 "success",
                 None,
                 &format!(
-                    "已刷新 {} ({}) 的最新额度",
+                    "ERR_ACCOUNT_QUOTA_REFRESHED|{} / {}",
                     summary.label, summary.uid_masked
                 ),
                 Some("log.msg.query.refreshed"),
@@ -706,7 +712,7 @@ pub async fn refresh_account_quota(
                 "query",
                 "failed",
                 Some(&code),
-                &format!("{} 查询失败：{message}", summary.label),
+                &format!("ERR_ACCOUNT_QUERY_FAILED|{} / {message}", summary.label),
                 // 失败行接键：zh/tw 原文（含 adapter 详情），en 按「动作 + 码摘要」
                 Some("log.msg.operationFailed"),
                 Some(&crate::storage::log_params(&[("label", &summary.label)])),
@@ -737,7 +743,10 @@ pub async fn delete_account(
             "import",
             "success",
             None,
-            &format!("已删除账号 {} ({})", summary.label, summary.uid_masked),
+            &format!(
+                "ERR_ACCOUNT_DELETED|{} / {}",
+                summary.label, summary.uid_masked
+            ),
             Some("log.msg.import.accountDeleted"),
             Some(&crate::storage::log_params(&[
                 ("label", &summary.label),
@@ -766,12 +775,6 @@ pub async fn update_account_status(
         db.update_account_status(&aid, status.clone())
             .map_err(|e| e.to_string())?;
         if let Ok(summary) = db.get_account_summary(&aid) {
-            let status_label = match status {
-                AccountStatus::Active => "正常",
-                AccountStatus::Expired => "凭据过期",
-                AccountStatus::RiskPaused => "风控暂停",
-                AccountStatus::Disabled => "已停用",
-            };
             let status_slug = match status {
                 AccountStatus::Active => "active",
                 AccountStatus::Expired => "expired",
@@ -785,7 +788,7 @@ pub async fn update_account_status(
                 "success",
                 None,
                 &format!(
-                    "已将账号 {} ({}) 状态切换为{status_label}",
+                    "ERR_ACCOUNT_STATUS_CHANGED|{} / {} / {status_slug}",
                     summary.label, summary.uid_masked
                 ),
                 Some("log.msg.import.statusChanged"),
@@ -822,7 +825,7 @@ pub async fn rename_account(
         let (log_msg, log_key) = if restoring {
             (
                 format!(
-                    "已恢复账号 ({}) 为原用户名 {}",
+                    "ERR_ACCOUNT_ALIAS_RESTORED|{} / {}",
                     summary.uid_masked, summary.label
                 ),
                 "log.msg.import.aliasRestored",
@@ -830,7 +833,7 @@ pub async fn rename_account(
         } else {
             (
                 format!(
-                    "已将账号 ({}) 别名设置为 {}",
+                    "ERR_ACCOUNT_ALIAS_SET|{} / {}",
                     summary.uid_masked, summary.label
                 ),
                 "log.msg.import.aliasSet",
@@ -1158,8 +1161,7 @@ pub async fn claim_daily_batch(
                     if event.phase == "done" && !event.running {
                         event.running = true;
                         event.phase = "checking".into();
-                        event.summary_text =
-                            Some("纯网络账号领取完成，正在进入桌面冷切领取…".into());
+                        event.summary_text = Some("ERR_ACCOUNT_CHAIN_CLAIM_STAGE".into());
                     }
                     let _ = self.0.emit("qwitch://batch-progress", event);
                 }
@@ -1245,7 +1247,7 @@ pub async fn claim_daily_batch(
                 &app,
                 "claim",
                 total_for_terminal,
-                "批量任务异常终止，已中断",
+                "ERR_ACCOUNT_BATCH_ABORTED",
             );
         }
     });

@@ -177,12 +177,14 @@ pub fn default_account_label(envelope: &CredentialEnvelope) -> String {
     if !envelope.uid.trim().is_empty() {
         return crypto::mask_uid(&envelope.uid);
     }
-    format!("{} 账号", envelope.tool_id)
+    format!("{}{}", envelope.tool_id, AUTO_LABEL_SUFFIX)
 }
 
 /// 仅当 label 是「{tool_id} 账号」兜底自动标签时，返回结构化渲染键与参数。
+const AUTO_LABEL_SUFFIX: &str = include_str!("auto_label_suffix.txt");
+
 fn auto_label_meta(label: &str, tool_id: &str, is_auto: bool) -> (Option<String>, Option<String>) {
-    if is_auto && label == format!("{tool_id} 账号") {
+    if is_auto && label == format!("{tool_id}{AUTO_LABEL_SUFFIX}") {
         (
             Some("account.autoLabel".to_string()),
             Some(serde_json::json!({ "tool": tool_id }).to_string()),
@@ -288,8 +290,7 @@ impl QwitchDatabase {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version > SCHEMA_VERSION {
             return Err(StorageError::Validation(format!(
-                "数据库由更高版本的 Qwitch 创建（schema v{version}，当前构建支持到 v{SCHEMA_VERSION}）。\
-                 已保留全部数据文件且未做任何修改，请升级应用后再打开。"
+                "ERR_STORAGE_SCHEMA_TOO_NEW|{version} > {SCHEMA_VERSION}"
             )));
         }
         if version >= SCHEMA_VERSION {
@@ -400,73 +401,7 @@ impl QwitchDatabase {
     fn init_schema(&self) -> Result<(), StorageError> {
         let mut conn = self.conn();
         let prior_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        conn.execute_batch(
-            "
-            PRAGMA foreign_keys = ON;
-            PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
-            PRAGMA busy_timeout = 5000;
-            -- WAL 增长治理：限制单次 WAL 文件大小，配合周期性 PASSIVE checkpoint，
-            -- 避免长时间运行后 -wal 无限增长（实测曾达主库体积的 20 倍）。
-            PRAGMA journal_size_limit = 4194304;
-            -- 每 1000 页（约 4MB，默认页大小 4096）触发一次自动 checkpoint
-            PRAGMA wal_autocheckpoint = 1000;
-            -- 删除的记录所在页用 0 覆写，避免已删除的凭据/日志残留在空闲页
-            PRAGMA secure_delete = ON;
-
-            CREATE TABLE IF NOT EXISTS accounts (
-                id TEXT PRIMARY KEY,
-                tool_id TEXT NOT NULL,
-                label TEXT NOT NULL,
-                uid_masked TEXT NOT NULL,
-                uid_hash TEXT NOT NULL,
-                email_masked TEXT,
-                status TEXT NOT NULL DEFAULT 'active',
-                is_active_on_client INTEGER NOT NULL DEFAULT 0,
-                has_local_snapshot INTEGER NOT NULL DEFAULT 1,
-                has_api_token INTEGER NOT NULL DEFAULT 1,
-                device_id_masked TEXT,
-                device_type TEXT,
-                encrypted_credential BLOB NOT NULL,
-                last_claimed_at TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                UNIQUE(tool_id, uid_hash)
-            );
-
-            CREATE TABLE IF NOT EXISTS quota_snapshots (
-                id TEXT PRIMARY KEY,
-                account_id TEXT NOT NULL,
-                plan_name TEXT,
-                claim_status TEXT NOT NULL DEFAULT 'unknown',
-                buckets_json TEXT NOT NULL,
-                fetched_at TEXT NOT NULL,
-                FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS action_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                account_id TEXT,
-                tool_id TEXT NOT NULL,
-                action_type TEXT NOT NULL,
-                result_status TEXT NOT NULL,
-                error_code TEXT,
-                message_sanitized TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                archived_at TEXT
-            );
-
-            CREATE TABLE IF NOT EXISTS app_settings (
-                key TEXT PRIMARY KEY,
-                value_json TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_accounts_tool ON accounts(tool_id);
-            CREATE INDEX IF NOT EXISTS idx_quota_account ON quota_snapshots(account_id, fetched_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_logs_created ON action_logs(created_at DESC);
-            ",
-        )?;
+        conn.execute_batch(include_str!("schema_core.sql"))?;
         exec_add_column(
             &conn,
             "ALTER TABLE accounts ADD COLUMN has_local_snapshot INTEGER NOT NULL DEFAULT 1",
@@ -496,10 +431,10 @@ impl QwitchDatabase {
         {
             let mut stmt = conn.prepare(
                 "SELECT id, tool_id FROM accounts
-                 WHERE label_key IS NULL AND label = tool_id || ' 账号'",
+                 WHERE label_key IS NULL AND label = tool_id || ?1",
             )?;
             let rows: Vec<(String, String)> = stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .query_map(params![AUTO_LABEL_SUFFIX], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<Result<Vec<_>, _>>()?;
             drop(stmt);
             for (id, tool_id) in rows {
@@ -528,171 +463,7 @@ impl QwitchDatabase {
         );
 
         // v0.6 号池网关与 Agent 指向表（增量扩展，不影响已有 4 张核心表）
-        conn.execute_batch(
-            "
-            CREATE TABLE IF NOT EXISTS account_pools (
-                id TEXT PRIMARY KEY,
-                slug TEXT NOT NULL UNIQUE,
-                name TEXT NOT NULL,
-                description TEXT NOT NULL DEFAULT '',
-                scene_tag TEXT NOT NULL DEFAULT '自定义',
-                strategy TEXT NOT NULL DEFAULT 'quota_first',
-                affinity_mode TEXT NOT NULL DEFAULT 'auto_cache',
-                skip_active_client_account INTEGER NOT NULL DEFAULT 0,
-                cooldown_seconds INTEGER NOT NULL DEFAULT 60,
-                auto_refresh_on_401 INTEGER NOT NULL DEFAULT 1,
-                fallback_api_key_enabled INTEGER NOT NULL DEFAULT 1,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                today_requests INTEGER NOT NULL DEFAULT 0,
-                today_failovers INTEGER NOT NULL DEFAULT 0,
-                cache_hit_rate INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS pool_model_policies (
-                pool_id TEXT NOT NULL,
-                model_id TEXT NOT NULL,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                fallback_model_id TEXT,
-                claude_alias_id TEXT,
-                default_thinking TEXT,
-                PRIMARY KEY (pool_id, model_id),
-                FOREIGN KEY (pool_id) REFERENCES account_pools(id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS pool_members (
-                id TEXT PRIMARY KEY,
-                pool_id TEXT NOT NULL,
-                account_id TEXT NOT NULL,
-                supported_models_json TEXT NOT NULL,
-                tier TEXT NOT NULL DEFAULT 't1_primary',
-                priority INTEGER NOT NULL DEFAULT 0,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                last_latency_ms INTEGER,
-                FOREIGN KEY (pool_id) REFERENCES account_pools(id) ON DELETE CASCADE,
-                FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
-                UNIQUE(pool_id, account_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS agent_bindings (
-                agent_id TEXT PRIMARY KEY,
-                mounted_pool_ids_json TEXT NOT NULL DEFAULT '[]',
-                default_model_key TEXT,
-                binding_token_hash TEXT NOT NULL DEFAULT '',
-                options_json TEXT NOT NULL DEFAULT '{}',
-                status TEXT NOT NULL DEFAULT 'unbound',
-                last_hit_at TEXT,
-                last_checked_at TEXT,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS agent_config_stashes (
-                agent_id TEXT NOT NULL,
-                file_path TEXT NOT NULL,
-                original_existed INTEGER NOT NULL,
-                original_content_encrypted BLOB,
-                captured_at TEXT NOT NULL,
-                PRIMARY KEY (agent_id, file_path)
-            );
-
-            CREATE TABLE IF NOT EXISTS gateway_request_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                trace_id TEXT NOT NULL,
-                agent_id TEXT NOT NULL,
-                pool_id TEXT NOT NULL,
-                pool_name TEXT NOT NULL,
-                incoming_protocol TEXT NOT NULL,
-                upstream_protocol TEXT NOT NULL,
-                requested_model TEXT NOT NULL,
-                final_account_label TEXT NOT NULL,
-                final_tool_id TEXT NOT NULL,
-                final_model TEXT NOT NULL,
-                status TEXT NOT NULL,
-                cache_affinity_hit INTEGER NOT NULL DEFAULT 0,
-                ttft_ms INTEGER NOT NULL DEFAULT 0,
-                total_tokens INTEGER NOT NULL DEFAULT 0,
-                attempts_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS account_discovered_models (
-                account_id   TEXT PRIMARY KEY,
-                tool_id      TEXT NOT NULL,
-                models_json  TEXT NOT NULL,
-                updated_at   TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS plugin_states (
-                plugin_id TEXT PRIMARY KEY,
-                kind TEXT NOT NULL,
-                source TEXT NOT NULL,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                added INTEGER NOT NULL DEFAULT 1,
-                pinned_hash TEXT,
-                overrides_builtin INTEGER NOT NULL DEFAULT 0,
-                migrated_from_v1 INTEGER NOT NULL DEFAULT 0,
-                permissions TEXT NOT NULL DEFAULT '[]',
-                installed_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS plugin_builtin_restore (
-                plugin_id TEXT PRIMARY KEY,
-                added INTEGER NOT NULL,
-                enabled INTEGER NOT NULL,
-                saved_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS plugin_capability_probes (
-                egress_plugin_id TEXT NOT NULL,
-                model_id TEXT NOT NULL,
-                probe_json TEXT NOT NULL,
-                verified_at TEXT NOT NULL,
-                error_summary TEXT,
-                PRIMARY KEY (egress_plugin_id, model_id)
-            );
-
-            -- 插件展示优先级：出口/入口各自独立排序，hybrid 在两个方向各有一行。
-            CREATE TABLE IF NOT EXISTS plugin_orders (
-                direction TEXT NOT NULL,
-                plugin_id TEXT NOT NULL,
-                position INTEGER NOT NULL,
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (direction, plugin_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS api_providers (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                preset_id TEXT,
-                base_url TEXT NOT NULL,
-                wire_protocol TEXT NOT NULL DEFAULT 'openai_chat',
-                auth_scheme TEXT NOT NULL DEFAULT 'bearer',
-                auth_header_name TEXT,
-                extra_headers_json TEXT NOT NULL DEFAULT '{}',
-                models_path TEXT,
-                manual_models_json TEXT NOT NULL DEFAULT '[]',
-                allow_lan_http INTEGER NOT NULL DEFAULT 0,
-                accent_color TEXT,
-                icon TEXT,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                last_test_status TEXT,
-                last_test_latency_ms INTEGER,
-                last_test_error TEXT,
-                last_tested_at TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_pool_members_pool ON pool_members(pool_id, priority ASC);
-            CREATE INDEX IF NOT EXISTS idx_pool_members_account ON pool_members(account_id);
-            CREATE INDEX IF NOT EXISTS idx_gateway_logs_id ON gateway_request_logs(id DESC);
-            -- 今日趋势按 created_at 区间查流水；没有这条索引时只能全表扫，
-            -- 而该表是滚动表，扫全表既慢又容易被误读成数据丢失。
-            CREATE INDEX IF NOT EXISTS idx_gateway_logs_created ON gateway_request_logs(created_at);
-            ",
-        )?;
+        conn.execute_batch(include_str!("schema_pools.sql"))?;
         conn.execute_batch(
             "DROP INDEX IF EXISTS idx_gateway_logs_id;
              CREATE INDEX IF NOT EXISTS idx_gateway_logs_trace_id ON gateway_request_logs(trace_id);",
@@ -1179,7 +950,7 @@ impl QwitchDatabase {
 
         if existing_tool_id != incoming.tool_id {
             return Err(StorageError::Crypto(format!(
-                "凭据工具类型不匹配：期望 {existing_tool_id}，实际 {}",
+                "ERR_STORAGE_CREDENTIAL_TOOL_MISMATCH|{existing_tool_id} / {}",
                 incoming.tool_id
             )));
         }
@@ -1201,9 +972,9 @@ impl QwitchDatabase {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("未知账号");
+                .unwrap_or("ERR_STORAGE_UNKNOWN_ACCOUNT");
             return Err(StorageError::Crypto(format!(
-                "凭据归属不匹配：目标账号 {existing_label}（{}），本机当前账号 {incoming_name}（{}）。已拒绝绑定，请先在客户端切换到目标账号，或在对应账号卡片上操作。",
+                "ERR_STORAGE_CREDENTIAL_OWNER_MISMATCH|{existing_label} ({}) / {incoming_name} ({})",
                 crypto::mask_uid(&old_env.uid),
                 crypto::mask_uid(&incoming.uid)
             )));
@@ -1238,7 +1009,7 @@ impl QwitchDatabase {
             .optional()?;
         if conflict.is_some() {
             return Err(StorageError::Crypto(
-                "该凭据对应的账号已绑定在列表中，请勿重复绑定".into(),
+                "ERR_STORAGE_CREDENTIAL_ALREADY_BOUND".into(),
             ));
         }
 
@@ -1670,7 +1441,7 @@ impl QwitchDatabase {
                 // 解密失败不等于凭据过期：可能是主密钥不匹配或数据损坏，
                 // 静默标记 Expired 会掩盖密钥事故并误导用户重新授权
                 return Err(StorageError::Crypto(format!(
-                    "{} ({}): 凭据解密失败（主密钥不匹配或数据损坏），请检查密钥状态后重试 ({e})",
+                    "ERR_STORAGE_CREDENTIAL_DECRYPT_FAILED|{} ({}) / {e}",
                     summary.label, summary.uid_masked
                 )));
             }
@@ -2104,7 +1875,7 @@ impl QwitchDatabase {
         if let Err(e) = write_result {
             let _ = std::fs::remove_file(&tmp);
             return Err(StorageError::Crypto(format!(
-                "写入密钥指纹临时文件失败: {e}"
+                "ERR_STORAGE_KEY_FINGERPRINT_WRITE_FAILED|{e}"
             )));
         }
 
@@ -2152,8 +1923,7 @@ impl QwitchDatabase {
             if existing == fingerprint {
                 if has_accounts && !any_sample_decrypts {
                     return Err(StorageError::Crypto(format!(
-                        "key_id 指纹匹配但当前主密钥无法解密任何抽样账号凭据（指纹与数据不一致）。\
-                         已拒绝启动，请检查 {data_dir_str}/key_id、{data_dir_str}/master.key 或系统钥匙串后恢复完整备份。"
+                        "ERR_STORAGE_KEY_FINGERPRINT_DECRYPT_MISMATCH|{data_dir_str}"
                     )));
                 }
                 return Ok(());
@@ -2164,20 +1934,17 @@ impl QwitchDatabase {
             }
             if any_sample_decrypts {
                 return Err(StorageError::Crypto(format!(
-                    "当前主密钥可以解密既有凭据，但与本地指纹文件冲突：{data_dir_str}/key_id。\
-                     已拒绝启动；若刚从备份重建数据库且确认主密钥正确，请清理该 key_id 文件后重试。"
+                    "ERR_STORAGE_KEY_FINGERPRINT_CONFLICT|{data_dir_str}"
                 )));
             }
             return Err(StorageError::Crypto(format!(
-                "主密钥与本地密钥指纹 (key_id) 及数据库凭据均不匹配。\
-                 已拒绝启动，请从系统钥匙串或 {data_dir_str}/master.key 备份恢复原密钥。"
+                "ERR_STORAGE_MASTER_KEY_MISMATCH|{data_dir_str}"
             )));
         }
 
         if has_accounts && !any_sample_decrypts {
             return Err(StorageError::Crypto(format!(
-                "主密钥无法解密既有账号凭据且缺少密钥指纹记录。\
-                 已拒绝启动，请恢复原系统钥匙串条目或 {data_dir_str}/master.key 备份。"
+                "ERR_STORAGE_MASTER_KEY_NO_FINGERPRINT|{data_dir_str}"
             )));
         }
 

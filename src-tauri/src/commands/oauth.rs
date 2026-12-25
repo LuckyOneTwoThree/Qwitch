@@ -339,12 +339,12 @@ async fn persist_oauth_envelope(
                 .unwrap_or(envelope_to_save);
             let log_msg = if target_account_id.is_some() {
                 format!(
-                    "通过内置授权补充/更新 {} ({})",
+                    "ERR_OAUTH_IMPORT_CREDENTIAL_UPDATED|{} / {}",
                     summary.label, summary.uid_masked
                 )
             } else {
                 format!(
-                    "通过内置授权导入 {} ({})",
+                    "ERR_OAUTH_IMPORT_DONE|{} / {}",
                     summary.label, summary.uid_masked
                 )
             };
@@ -950,16 +950,14 @@ pub async fn start_webview_oauth(
                         match consume_oauth_nonce(&consumed_nonces, &expected_nonce) {
                             Ok(true) => {}
                             Ok(false) => {
-                                let _ = app_nav.emit(
-                                    "qwitch://oauth-error",
-                                    "该授权回调已被使用过，已拒绝重复提交",
-                                );
+                                let _ = app_nav
+                                    .emit("qwitch://oauth-error", "ERR_OAUTH_CALLBACK_REPLAYED");
                                 return false;
                             }
                             Err(()) => {
                                 let _ = app_nav.emit(
                                     "qwitch://oauth-error",
-                                    "内置授权回调校验失败（内部状态不可用），已拒绝该请求",
+                                    "ERR_OAUTH_CALLBACK_STATE_UNAVAILABLE",
                                 );
                                 return false;
                             }
@@ -1000,7 +998,7 @@ pub async fn start_webview_oauth(
                                     let _ = app_clone.emit(
                                         "qwitch://oauth-error",
                                         crate::storage::crypto::sanitize_log_message(&format!(
-                                            "交换 LobsterAI 授权令牌失败: {e}"
+                                            "ERR_OAUTH_LOBSTERAI_TOKEN_EXCHANGE_FAILED|{e}"
                                         )),
                                     );
                                     if flow_seq_clone.load(Ordering::SeqCst) == flow_id {
@@ -1059,7 +1057,7 @@ pub async fn start_webview_oauth(
                 let Some(code) = find_param("code") else {
                     let err_msg = find_param("error_description")
                         .or_else(|| find_param("error"))
-                        .unwrap_or_else(|| "CodeArts 授权回调缺少 code 参数，请重试".into());
+                        .unwrap_or_else(|| "ERR_OAUTH_CODEARTS_MISSING_CODE".into());
                     let _ = app_nav.emit("qwitch://oauth-error", err_msg);
                     let app_c = app_nav.clone();
                     let win_c = win_label_nav.clone();
@@ -1114,7 +1112,7 @@ pub async fn start_webview_oauth(
                             let _ = app_clone.emit(
                                 "qwitch://oauth-error",
                                 crate::storage::crypto::sanitize_log_message(&format!(
-                                    "交换 CodeArts 授权令牌失败: {e}"
+                                    "ERR_OAUTH_CODEARTS_TOKEN_EXCHANGE_FAILED|{e}"
                                 )),
                             );
                             if flow_seq_clone.load(Ordering::SeqCst) == flow_id {
@@ -1242,7 +1240,7 @@ pub async fn start_webview_oauth(
 
                     let has_payload = trae_callback_has_payload(&cb_url);
                     if !has_payload {
-                        let body = "<!doctype html><meta charset=\"utf-8\"><p>未收到授权凭据，请返回重试。</p>";
+                        let body = include_str!("oauth_callback_missing.html");
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\n{cors_headers}Content-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
@@ -1251,7 +1249,7 @@ pub async fn start_webview_oauth(
                         continue;
                     }
 
-                    let body = "<!doctype html><meta charset=\"utf-8\"><p>Trae 授权已接收，正在返回 Qwitch...</p>";
+                    let body = include_str!("oauth_callback_trae_received.html");
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\n{cors_headers}Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
@@ -1302,10 +1300,8 @@ pub async fn start_webview_oauth(
 
                 if !finished && flow_seq.load(Ordering::SeqCst) == flow_id {
                     if let Some(win) = app_handle.get_webview_window(&win_label) {
-                        let _ = app_handle.emit(
-                            "qwitch://oauth-error",
-                            "Trae CN 内置授权登录超时（5 分钟未完成），请重试",
-                        );
+                        let _ =
+                            app_handle.emit("qwitch://oauth-error", "ERR_OAUTH_TRAE_CN_TIMEOUT");
                         let _ = win.close();
                     }
                 }
@@ -1372,10 +1368,8 @@ pub async fn start_webview_oauth(
                 }
                 if !finished && flow_seq.load(Ordering::SeqCst) == flow_id {
                     if let Some(win) = app_handle.get_webview_window(&win_label) {
-                        let _ = app_handle.emit(
-                            "qwitch://oauth-error",
-                            "WorkBuddy 内置授权登录超时（4.5 分钟未完成），请重试",
-                        );
+                        let _ =
+                            app_handle.emit("qwitch://oauth-error", "ERR_OAUTH_WORKBUDDY_TIMEOUT");
                         let _ = win.close();
                     }
                 }
@@ -1442,10 +1436,8 @@ pub async fn start_webview_oauth(
                 }
                 if !finished && flow_seq.load(Ordering::SeqCst) == flow_id {
                     if let Some(win) = app_handle.get_webview_window(&win_label) {
-                        let _ = app_handle.emit(
-                            "qwitch://oauth-error",
-                            "Qoder CN 内置授权登录超时（4.5 分钟未完成），请重试",
-                        );
+                        let _ =
+                            app_handle.emit("qwitch://oauth-error", "ERR_OAUTH_QODER_CN_TIMEOUT");
                         let _ = win.close();
                     }
                 }
@@ -1463,10 +1455,8 @@ pub async fn start_webview_oauth(
                     }
                     if auth.is_expired() {
                         if flow_seq.load(Ordering::SeqCst) == flow_id {
-                            let _ = app_handle.emit(
-                                "qwitch://oauth-error",
-                                "MiniMax 内置授权登录已超时，请重新发起授权",
-                            );
+                            let _ = app_handle
+                                .emit("qwitch://oauth-error", "ERR_OAUTH_MINIMAX_TIMEOUT");
                             if let Some(win) = app_handle.get_webview_window(&win_label) {
                                 let _ = win.close();
                             }
@@ -1551,10 +1541,8 @@ pub async fn start_webview_oauth(
                     }
                     if auth.is_expired() {
                         if flow_seq.load(Ordering::SeqCst) == flow_id {
-                            let _ = app_handle.emit(
-                                "qwitch://oauth-error",
-                                "GitHub Copilot 设备码授权已超时，请重新发起授权",
-                            );
+                            let _ = app_handle
+                                .emit("qwitch://oauth-error", "ERR_OAUTH_GITHUB_COPILOT_TIMEOUT");
                             if let Some(win) = app_handle.get_webview_window(&win_label) {
                                 let _ = win.close();
                             }
@@ -1650,10 +1638,8 @@ pub async fn start_webview_oauth(
                         .await;
                         ClaudeSubAdapter::cleanup_isolated_dir(&session.config_dir);
                         if flow_seq.load(Ordering::SeqCst) == flow_id {
-                            let _ = app_handle.emit(
-                                "qwitch://oauth-error",
-                                "Claude 授权登录超时（5 分钟未完成），请重试",
-                            );
+                            let _ =
+                                app_handle.emit("qwitch://oauth-error", "ERR_OAUTH_CLAUDE_TIMEOUT");
                             if let Some(win) = app_handle.get_webview_window(&win_label) {
                                 let _ = win.close();
                             }
@@ -1822,10 +1808,8 @@ pub async fn start_webview_oauth(
                 }
                 if !finished && flow_seq.load(Ordering::SeqCst) == flow_id {
                     if let Some(win) = app_handle.get_webview_window(&win_label) {
-                        let _ = app_handle.emit(
-                            "qwitch://oauth-error",
-                            "豆包工作内置授权登录超时（4.5 分钟未完成），请重试",
-                        );
+                        let _ = app_handle
+                            .emit("qwitch://oauth-error", "ERR_OAUTH_DOUBAO_WORK_TIMEOUT");
                         let _ = win.close();
                     }
                 }

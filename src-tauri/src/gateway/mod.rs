@@ -716,8 +716,11 @@ impl GatewayRuntime {
     pub fn cycle_bridge_runtime(&self) -> (String, String) {
         let curr = self.runtime_state().bridge_runtime;
         let next = match curr.as_str() {
-            "bun_ready" => ("node_ready".into(), "Node v22 (回退)".into()),
-            "node_ready" => ("missing".into(), "未检测到运行时".into()),
+            "bun_ready" => (
+                "node_ready".into(),
+                "ERR_INGRESS_RUNTIME_NODE_FALLBACK|v22".into(),
+            ),
+            "node_ready" => ("missing".into(), "ERR_INGRESS_RUNTIME_MISSING".into()),
             _ => ("bun_ready".into(), "Bun 1.2.15".into()),
         };
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());

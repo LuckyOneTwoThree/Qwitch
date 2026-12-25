@@ -885,7 +885,11 @@ fn reimport_preserves_custom_label_and_paused_status_and_rejects_uid_mismatch() 
     let err = db
         .bind_account_credential(&key, &acc.id, None, &env_b)
         .expect_err("must reject");
-    assert!(err.to_string().contains("凭据归属不匹配"));
+    assert!(
+        err.to_string()
+            .contains("ERR_STORAGE_CREDENTIAL_OWNER_MISMATCH|"),
+        "unexpected error: {err}"
+    );
     let summary = db.get_account_summary(&acc.id).expect("summary");
     assert_eq!(
         summary.uid_masked,
@@ -2226,7 +2230,8 @@ fn schema_version_guard_snapshots_before_upgrade_and_refuses_downgrade() {
         Err(e) => e,
     };
     assert!(
-        err.to_string().contains("更高版本"),
+        err.to_string()
+            .starts_with("ERR_STORAGE_SCHEMA_TOO_NEW|999 > "),
         "错误信息应说明版本不匹配，实际：{err}"
     );
     assert!(snapshots(&dir).is_empty(), "拒绝打开时不应产生快照");

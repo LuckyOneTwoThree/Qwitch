@@ -179,7 +179,7 @@ impl QwitchDatabase {
         {
             if !is_api_provider_tool_id(explicit_id) {
                 return Err(StorageError::Validation(format!(
-                    "API 厂商 ID 必须以 api_ 开头: {explicit_id}"
+                    "ERR_STORAGE_API_PROVIDER_ID_PREFIX|{explicit_id}"
                 )));
             }
             let found = self.get_api_provider(explicit_id)?;
@@ -752,9 +752,9 @@ impl QwitchDatabase {
             }
             *provider_id = candidate;
             *provider_name = if idx == 0 {
-                "自定义 API".to_string()
+                "Custom API".to_string()
             } else {
-                format!("自定义 API {suffix}")
+                format!("Custom API {suffix}")
             };
             let protocol = if *is_anthropic {
                 "anthropic_messages"

@@ -194,8 +194,8 @@ pub fn compute_uid_hash(tool_id: &str, uid: &str) -> String {
 /// 不知道 `master_key` 的情况下离线枚举/彩虹表反查 UID。旧库通过
 /// `QwitchDatabase::migrate_uid_hash` 一次性平滑迁移到该算法。
 pub fn compute_uid_hash_hmac(master_key: &[u8; 32], tool_id: &str, uid: &str) -> String {
-    let mut mac =
-        <Hmac<Sha256> as Mac>::new_from_slice(master_key).expect("HMAC-SHA256 接受任意长度密钥");
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(master_key)
+        .expect("HMAC-SHA256 accepts keys of any length");
     mac.update(tool_id.as_bytes());
     mac.update(b":");
     mac.update(uid.as_bytes());

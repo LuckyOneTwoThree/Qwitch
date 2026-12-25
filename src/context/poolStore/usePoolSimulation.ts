@@ -165,7 +165,7 @@ export function usePoolSimulation({
       if (eligible.length === 0) {
         status = "failed";
         attempts.push({
-          accountLabel: pool.name,
+          accountLabel: localizeBackendError(pool.name),
           toolId: "custom_api_key",
           model: requestedModel,
           outcome: "429_cooldown",
@@ -341,7 +341,7 @@ export function usePoolSimulation({
         timestamp: formatTimeHms(new Date(now)),
         agentId: input.agentId,
         poolId: pool.id,
-        poolName: pool.name,
+        poolName: localizeBackendError(pool.name),
         incomingProtocol,
         upstreamProtocol,
         requestedModel,

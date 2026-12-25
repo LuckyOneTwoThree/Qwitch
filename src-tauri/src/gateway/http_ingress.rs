@@ -1104,11 +1104,11 @@ pub(super) async fn handle_http_connection(
                                     timestamp: now_local_hms(),
                                     agent_id: TargetAgentId::CodexDesktop.into(),
                                     pool_id: "codex-native".into(),
-                                    pool_name: "Codex 自有账号直通".into(),
+                                    pool_name: "ERR_GATEWAY_CODEX_NATIVE_POOL".into(),
                                     incoming_protocol: ir_req.incoming_protocol,
                                     upstream_protocol: WireProtocolKind::OpenaiResponses,
                                     requested_model: ir_req.model.clone(),
-                                    final_account_label: "Codex 自有登录态".into(),
+                                    final_account_label: "ERR_GATEWAY_CODEX_NATIVE_ACCOUNT".into(),
                                     final_account_id: "codex-native".into(),
                                     final_tool_id: "codex".into(),
                                     final_model: ir_req.model.clone(),
@@ -1133,7 +1133,7 @@ pub(super) async fn handle_http_connection(
                                     cache_unknown: false,
                                     simulated: false,
                                     attempts: vec![RoutingAttempt {
-                                        account_label: "Codex 自有登录态".into(),
+                                        account_label: "ERR_GATEWAY_CODEX_NATIVE_ACCOUNT".into(),
                                         tool_id: "codex".into(),
                                         model: ir_req.model.clone(),
                                         tier: None,
@@ -1384,7 +1384,7 @@ pub(super) async fn handle_http_connection(
         let tool_id = infer_trace_tool_id(&requested_model, &plan.skipped_attempts);
         let attempts = if plan.skipped_attempts.is_empty() {
             vec![RoutingAttempt {
-                account_label: "号池调度".into(),
+                account_label: "ERR_GATEWAY_DISPATCH_ACCOUNT".into(),
                 tool_id: tool_id.clone(),
                 model: requested_model.clone(),
                 tier: None,
@@ -1405,7 +1405,7 @@ pub(super) async fn handle_http_connection(
             incoming_protocol: ir_req.incoming_protocol,
             upstream_protocol: WireProtocolKind::OpenaiChat,
             requested_model,
-            final_account_label: "无可用候选账号".into(),
+            final_account_label: "ERR_GATEWAY_NO_CANDIDATE_ACCOUNT".into(),
             final_account_id: String::new(),
             final_tool_id: tool_id,
             final_model: "—".into(),
@@ -1428,10 +1428,7 @@ pub(super) async fn handle_http_connection(
         let resp = if let Some(secs) = cooldown_retry_after_secs {
             // 429 + Retry-After 是「可重试」语义：Claude Code / Codex / opencode 等
             // 客户端会按退避重试，而 503 往往被当成致命错误直接终止会话。
-            let friendly = format!(
-                "{} 的账号暂时都在冷却中（约 {secs} 秒后恢复），请稍候重试；若持续出现请检查号池额度与限流",
-                pool.name
-            );
+            let friendly = format!("ERR_GATEWAY_COOLDOWN_RETRY|{} / {secs}", pool.name);
             let err = json!({
                 "error": {
                     "message": friendly,
@@ -1456,7 +1453,7 @@ pub(super) async fn handle_http_connection(
             let err = json!({
                 "error": { "message": msg.clone(), "type": "no_available_account" },
                 "message": msg,
-                "hint": "请在号池里确认该模型仍有可用账号（未禁用/未过期），或稍后再试",
+                "hint": "ERR_GATEWAY_NO_ACCOUNT_HINT",
             });
             write_http_response(
                 stream,
@@ -1655,19 +1652,17 @@ pub(super) async fn handle_http_connection(
                                     if matches!(cand.tool_id.as_str(), "trae_cn" | "qoder_cn") =>
                                 {
                                     if priv_streaming_enabled() {
-                                        "私有上游逐帧转换后转发（Trae/Qoder 原生 SSE → OpenAI chunk，正文增量下发）"
+                                        "ERR_GATEWAY_TRACE_PRIV_STREAMING"
                                     } else {
-                                        "网关缓冲转换后转发（上游私有 SSE → OpenAI chunk，非逐帧透传）"
+                                        "ERR_GATEWAY_TRACE_PRIV_BUFFERED"
                                     }
                                 }
-                                StreamKind::Passthrough => {
-                                    "网关实时流式透传成功（首字节后锁定上游）"
-                                }
+                                StreamKind::Passthrough => "ERR_GATEWAY_TRACE_PASSTHROUGH",
                                 StreamKind::OpenAiClientAnthropicUpstream => {
-                                    "跨协议增量流式（Anthropic 上游 → OpenAI 客户端）"
+                                    "ERR_GATEWAY_TRACE_ANTHROPIC_TO_OPENAI"
                                 }
                                 StreamKind::AnthropicClientOpenAiUpstream => {
-                                    "跨协议增量流式（OpenAI 上游 → Anthropic 客户端）"
+                                    "ERR_GATEWAY_TRACE_OPENAI_TO_ANTHROPIC"
                                 }
                                 // 同上：跨协议桥接本身是增量的，但 Trae / Qoder 的上游
                                 // 要先被网关转成 OpenAI chunk。逐帧转换开启时正文也是增量
@@ -1677,16 +1672,16 @@ pub(super) async fn handle_http_connection(
                                     if matches!(cand.tool_id.as_str(), "trae_cn" | "qoder_cn") =>
                                 {
                                     if priv_streaming_enabled() {
-                                        "跨协议增量流式（OpenAI 上游 → Responses 客户端）｜私有上游已逐帧转换，正文增量到达"
+                                        "ERR_GATEWAY_TRACE_RESPONSES_PRIV_STREAMING"
                                     } else {
-                                        "跨协议增量流式（OpenAI 上游 → Responses 客户端）｜上游为读全量再转换，正文成块到达"
+                                        "ERR_GATEWAY_TRACE_RESPONSES_PRIV_BUFFERED"
                                     }
                                 }
                                 StreamKind::ResponsesFromOpenAi => {
-                                    "跨协议增量流式（OpenAI 上游 → Responses 客户端）"
+                                    "ERR_GATEWAY_TRACE_RESPONSES_FROM_OPENAI"
                                 }
                                 StreamKind::ResponsesFromAnthropic => {
-                                    "跨协议增量流式（Anthropic 上游 → Responses 客户端）"
+                                    "ERR_GATEWAY_TRACE_RESPONSES_FROM_ANTHROPIC"
                                 }
                             };
                             attempts.push(RoutingAttempt {
@@ -2155,7 +2150,7 @@ pub(super) async fn handle_http_connection(
                                                 outcome: RoutingAttemptOutcome::Refreshed401,
                                                 latency_ms: t_hop.elapsed().as_millis() as u64,
                                                 detail: format!(
-                                                    "HTTP {code} 复用并发单飞已刷新的最新凭据重试"
+                                                    "ERR_GATEWAY_REFRESH_REUSE_RETRY|{code}"
                                                 ),
                                             });
                                             stream_res = send_upstream_stream(
@@ -2199,7 +2194,7 @@ pub(super) async fn handle_http_connection(
                                                     let account_id = cand.account_id.clone();
                                                     let tool_id = cand.tool_id.clone();
                                                     let detail = format!(
-                                                        "{} 刷新后的凭据落库失败（本次请求已用新令牌，重启后会回退旧令牌）：{e}",
+                                                        "ERR_GATEWAY_REFRESH_PERSIST_FAILED|{} / {e}",
                                                         cand.label
                                                     );
                                                     db_best_effort(&db, "append_action_log", move |db| {
@@ -2226,11 +2221,11 @@ pub(super) async fn handle_http_connection(
                                                 latency_ms: t_hop.elapsed().as_millis() as u64,
                                                 detail: if bind_err.is_some() {
                                                     format!(
-                                                        "HTTP {code} 凭据过期单飞刷新成功，但回写加密库失败（已留痕）"
+                                                        "ERR_GATEWAY_REFRESH_WRITEBACK_FAILED|{code}"
                                                     )
                                                 } else {
                                                     format!(
-                                                        "HTTP {code} 凭据过期单飞刷新并回写加密库"
+                                                        "ERR_GATEWAY_REFRESH_WRITEBACK_OK|{code}"
                                                     )
                                                 },
                                             });
@@ -2516,7 +2511,7 @@ pub(super) async fn handle_http_connection(
                                         let account_id = cand.account_id.clone();
                                         let tool_id = cand.tool_id.clone();
                                         let detail = format!(
-                                            "{} 刷新后的凭据落库失败（本次请求已用新令牌，重启后会回退旧令牌）：{e}",
+                                            "ERR_GATEWAY_REFRESH_PERSIST_FAILED|{} / {e}",
                                             cand.label
                                         );
                                         db_best_effort(&db, "append_action_log", move |db| {
@@ -2544,10 +2539,9 @@ pub(super) async fn handle_http_connection(
                                         outcome: RoutingAttemptOutcome::Refreshed401,
                                         latency_ms: t_hop.elapsed().as_millis() as u64,
                                         detail: if bind_err.is_some() {
-                                            "401 单飞强制刷新凭据成功，但回写加密库失败（已留痕）"
-                                                .into()
+                                            "ERR_GATEWAY_FORCE_REFRESH_WRITEBACK_FAILED".into()
                                         } else {
-                                            "401 单飞强制刷新凭据并回写加密库".into()
+                                            "ERR_GATEWAY_FORCE_REFRESH_WRITEBACK_OK".into()
                                         },
                                     });
                                     continue;
@@ -2882,7 +2876,7 @@ pub(super) async fn handle_http_connection(
                     .find(|a| a.outcome == RoutingAttemptOutcome::Cooldown429)
                     .map(|a| a.detail.clone())
             })
-            .unwrap_or_else(|| "无可用候选账号".to_string());
+            .unwrap_or_else(|| "ERR_GATEWAY_NO_CANDIDATE_ACCOUNT".to_string());
         let moderation_details: Vec<&String> = attempts
             .iter()
             .filter(|a| {
@@ -2911,7 +2905,7 @@ pub(super) async fn handle_http_connection(
             incoming_protocol: ir_req.incoming_protocol,
             upstream_protocol: WireProtocolKind::OpenaiChat,
             requested_model,
-            final_account_label: "全部候选均失败".into(),
+            final_account_label: "ERR_GATEWAY_ALL_CANDIDATES_FAILED".into(),
             final_account_id: String::new(),
             final_tool_id,
             final_model: "—".into(),
@@ -2937,7 +2931,7 @@ pub(super) async fn handle_http_connection(
             let first_label = &auth_expired_hits[0].0;
             let first_reason = &auth_expired_hits[0].1;
             let summary =
-                format!("凭据失效（{first_label}）：{first_reason}，请重新登录或导入该账号");
+                format!("ERR_GATEWAY_AUTH_EXPIRED_SUMMARY|{first_label} / {first_reason}");
             let payload = serde_json::json!({
                 "error": {
                     "message": summary,
@@ -2947,7 +2941,7 @@ pub(super) async fn handle_http_connection(
                 "error_type": "auth_expired",
                 "account": first_label,
                 "reason": first_reason,
-                "hint": "请在对应客户端重新登录以刷新临时凭据，再回 Qwitch 重新导入该账号",
+                "hint": "ERR_GATEWAY_AUTH_EXPIRED_HINT",
             })
             .to_string();
             write_http_response(
@@ -2960,7 +2954,7 @@ pub(super) async fn handle_http_connection(
             .await
         } else {
             // 抽一条最具体的失败明细，让客户端直接看到真实原因。
-            let summary = format!("全部候选账号均失败：{first_detail}");
+            let summary = format!("ERR_GATEWAY_ALL_CANDIDATES_FAILED_SUMMARY|{first_detail}");
             // 全部失败且失败明细清一色是豆包内容审核话术：这是**请求内容**被上游概率性
             // 审核拦截，不是账号坏了、也不是网关挂了。给客户端一个可区分的 error_type，
             // 免得用户以为要去重新登录，也免得把审核话术当成正常回复显示。
@@ -2973,7 +2967,7 @@ pub(super) async fn handle_http_connection(
                     "message": crate::gateway::doubao::DOUBAO_MODERATION_ERROR,
                     "error_type": "content_filter",
                     "detail": first_detail,
-                    "hint": "所有候选账号都被豆包内容安全审核拦截（已逐个重试）。请精简或改写提示词后重试，或更换模型。",
+                    "hint": "ERR_GATEWAY_MODERATION_HINT",
                 })
                 .to_string();
                 write_http_response(
@@ -2993,7 +2987,7 @@ pub(super) async fn handle_http_connection(
                     "message": summary,
                     "error_type": "all_candidates_failed",
                     "detail": first_detail,
-                    "hint": "常见原因：上游账号限流/并发会话数已满、凭据过期，或模型映射不匹配。",
+                    "hint": "ERR_GATEWAY_ALL_FAILED_HINT",
                 })
                 .to_string();
                 write_http_response(

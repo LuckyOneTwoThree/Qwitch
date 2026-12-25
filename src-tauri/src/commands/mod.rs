@@ -392,10 +392,7 @@ fn log_import_rebind_failed(
         "query",
         "failed",
         Some(&UnifiedErrorCode::InternalError),
-        &format!(
-            "{} 导入后刷新凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）：{e}",
-            summary.label
-        ),
+        &format!("ERR_IMPORT_REFRESH_PERSIST_FAILED|{} / {e}", summary.label),
         Some("log.msg.import.rebindFailed"),
         Some(&crate::storage::log_params(&[
             ("label", &summary.label),
@@ -467,7 +464,10 @@ pub(crate) async fn record_import_quota_check(
                 "query",
                 "failed",
                 Some(&code),
-                &format!("{} 导入后查额前刷新凭据失败：{message}", summary.label),
+                &format!(
+                    "ERR_IMPORT_REFRESH_BEFORE_QUOTA_FAILED|{} / {message}",
+                    summary.label
+                ),
                 // 失败行接键：zh/tw 原文（含 adapter 详情），en 按「动作 + 码摘要」
                 Some("log.msg.operationFailed"),
                 Some(&crate::storage::log_params(&[("label", &summary.label)])),
@@ -529,7 +529,10 @@ pub(crate) async fn record_import_quota_check(
                 "query",
                 "failed",
                 Some(&code),
-                &format!("{} 导入后查额失败：{message}", summary.label),
+                &format!(
+                    "ERR_IMPORT_QUOTA_QUERY_FAILED|{} / {message}",
+                    summary.label
+                ),
                 // 失败行接键：zh/tw 原文（含 adapter 详情），en 按「动作 + 码摘要」
                 Some("log.msg.operationFailed"),
                 Some(&crate::storage::log_params(&[("label", &summary.label)])),

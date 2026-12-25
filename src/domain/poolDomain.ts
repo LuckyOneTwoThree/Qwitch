@@ -1,5 +1,6 @@
 import { isApiProviderToolId } from "../types/apiProvider";
 import { t, type MessageKey } from "../i18n";
+import { localizeBackendError } from "../i18n/backendErrors";
 import type {
   AccountPool,
   AgentBinding,
@@ -673,10 +674,10 @@ export function computeAgentExposedModels(
       : policy.modelId;
     let displayName = scopedTid
       ? collision
-        ? `${getExposedVendorName(scopedTid)} · ${humanLabel} · ${pool.name}`
+        ? `${getExposedVendorName(scopedTid)} · ${humanLabel} · ${localizeBackendError(pool.name)}`
         : `${getExposedVendorName(scopedTid)} · ${humanLabel}`
       : collision
-        ? `${policy.modelId} · ${pool.name}`
+        ? `${policy.modelId} · ${localizeBackendError(pool.name)}`
         : policy.modelId;
     const wireModelId = buildWireModelId(pool, policy, collision, wireCollision);
     // 显示名前缀撞车时，展示名补上内部 tool id，界面才能区分两个同名厂商。

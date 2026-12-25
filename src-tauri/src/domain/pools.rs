@@ -889,8 +889,8 @@ pub fn tool_short_display_name(tool_id: &str) -> &'static str {
         return provider.short_name;
     }
     match tool_id {
-        "custom_api_key" => "标准 API",
-        _ => "订阅工具",
+        "custom_api_key" => "Standard API",
+        _ => "Subscription tool",
     }
 }
 
@@ -900,7 +900,7 @@ pub fn tool_display_name(tool_id: &str) -> String {
         return provider.display_name.to_string();
     }
     match tool_id {
-        "custom_api_key" => "标准 API".to_string(),
+        "custom_api_key" => "Standard API".to_string(),
         _ => crate::plugins::registry::global_plugin_display_name(tool_id)
             .unwrap_or_else(|| tool_id.to_string()),
     }
@@ -1710,7 +1710,7 @@ pub fn compute_pool_serving_accounts(
         parts.push(format!("T3×{t3}"));
     }
     let tier_summary = if parts.is_empty() {
-        "无成员".to_string()
+        "No members".to_string()
     } else {
         parts.join(" · ")
     };
@@ -3021,7 +3021,7 @@ mod tests {
         );
         assert_eq!(
             names.get("custom_api_key").map(String::as_str),
-            Some("标准 API")
+            Some("Standard API")
         );
         // 每个条目都必须与后端单点解析一致，前端才不会与 `/v1/models` 漂移。
         for (tool_id, name) in &names {

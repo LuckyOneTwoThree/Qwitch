@@ -41,6 +41,7 @@ export const routingMessages = {
   "routing.outcome.httpError": "Upstream Error",
   "routing.outcome.incompatible": "Incompatible",
   "routing.outcome.activeSkip": "Active Avoided",
+  "routing.outcome.followUp": "Empty-turn Follow-up",
   "routing.affinityHitLabel": "Affinity Cache",
   "routing.channelsReady": "Channels",
   "routing.poolCount": "· {count} pools",

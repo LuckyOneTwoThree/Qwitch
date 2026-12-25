@@ -260,7 +260,7 @@ function TraceInspectorContent({
             const stepToneClass =
               att.outcome === "ok"
                 ? "border-emerald-500/40 tone-success dark:border-emerald-400/40"
-                : att.outcome === "401_refreshed"
+                : att.outcome === "401_refreshed" || att.outcome === "follow_up"
                   ? "border-sky-500/40 tone-info"
                   : att.outcome === "auth_expired" || att.outcome === "http_error"
                     ? "border-rose-500/40 tone-danger"
@@ -290,7 +290,7 @@ function TraceInspectorContent({
                     // 同一屏里出现两套「失败色」。
                     att.outcome === "ok"
                       ? "bg-emerald-500/[0.045] dark:bg-emerald-500/[0.06]"
-                      : att.outcome === "401_refreshed"
+                      : att.outcome === "401_refreshed" || att.outcome === "follow_up"
                         ? "bg-sky-500/[0.045] dark:bg-sky-500/[0.06]"
                         : att.outcome === "auth_expired" || att.outcome === "http_error"
                           ? "bg-rose-500/[0.05] dark:bg-rose-500/[0.07]"
@@ -323,7 +323,7 @@ function TraceInspectorContent({
                           className={`badge whitespace-nowrap ${
                             att.outcome === "ok"
                               ? "badge-success"
-                              : att.outcome === "401_refreshed"
+                              : att.outcome === "401_refreshed" || att.outcome === "follow_up"
                                 ? "badge-info"
                                 : att.outcome === "auth_expired"
                                   ? "badge-danger"
@@ -344,9 +344,11 @@ function TraceInspectorContent({
                                   ? t("routing.outcome.expired")
                                   : att.outcome === "http_error"
                                     ? t("routing.outcome.httpError")
-                                    : att.outcome === "skipped_incompatible"
-                                      ? t("routing.outcome.incompatible")
-                                      : t("routing.outcome.activeSkip")}
+                                    : att.outcome === "follow_up"
+                                      ? t("routing.outcome.followUp")
+                                      : att.outcome === "skipped_incompatible"
+                                        ? t("routing.outcome.incompatible")
+                                        : t("routing.outcome.activeSkip")}
                         </span>
                         <span className="font-mono text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400">
                           {att.latencyMs}ms

@@ -743,6 +743,7 @@ pub(crate) async fn run_trae_stream(
     sink: SseSink,
     retry_ctx: Option<super::trae::TraeRetryCtx>,
     trace_path: Option<std::path::PathBuf>,
+    follow_up: Option<super::FollowUpTracker>,
 ) {
     if !sink.send(writer.role_frame()).await {
         return;
@@ -750,6 +751,7 @@ pub(crate) async fn run_trae_stream(
     let mut reader = reader;
     let mut resp = Some(resp);
     let mut retried = false;
+    let mut follow_up_started: Option<std::time::Instant> = None;
     // 排障落盘：把上游原始事件块追加到指定文件（只在本地排障时开）。
     let trace_file = trace_path.and_then(|p| {
         let _ = std::fs::write(&p, b"");
@@ -859,6 +861,14 @@ pub(crate) async fn run_trae_stream(
             }
         }
         if let Some(msg) = interrupted {
+            if let Some(started) = follow_up_started.take() {
+                if let Some(tracker) = follow_up.as_ref() {
+                    tracker.record(super::FollowUpRecord {
+                        latency_ms: started.elapsed().as_millis() as u64,
+                        detail: "ERR_GATEWAY_EMPTY_TURN_FOLLOW_UP|interrupted".into(),
+                    });
+                }
+            }
             // 上游中断：补发已解析出的正文与调用，但不伪造正常收尾，随后给一帧错误。
             let tail = writer.settle_aborted();
             if !sink.send(tail).await {
@@ -874,16 +884,36 @@ pub(crate) async fn run_trae_stream(
             if let Some(ctx) = retry_ctx.as_ref() {
                 retried = true;
                 writer.reset_for_retry();
+                let started = std::time::Instant::now();
                 match retry_trae_turn(ctx).await {
                     Ok((r2, rd2)) => {
+                        follow_up_started = Some(started);
                         resp = Some(r2);
                         reader = rd2;
                         continue;
                     }
                     Err(_) => {
+                        if let Some(tracker) = follow_up.as_ref() {
+                            tracker.record(super::FollowUpRecord {
+                                latency_ms: started.elapsed().as_millis() as u64,
+                                detail: "ERR_GATEWAY_EMPTY_TURN_FOLLOW_UP|failed".into(),
+                            });
+                        }
                         // 追问失败：照实交回空回合，客户端自己决定要不要重试。
                     }
                 }
+            }
+        }
+        if let Some(started) = follow_up_started.take() {
+            let still_empty = writer.is_empty_turn();
+            if let Some(tracker) = follow_up.as_ref() {
+                tracker.record(super::FollowUpRecord {
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    detail: format!(
+                        "ERR_GATEWAY_EMPTY_TURN_FOLLOW_UP|{}",
+                        if still_empty { "empty" } else { "ok" }
+                    ),
+                });
             }
         }
         let tail = writer.settle();

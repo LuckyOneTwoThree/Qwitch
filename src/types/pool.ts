@@ -146,7 +146,7 @@ export interface RoutingAttempt {
   toolId: string;
   model: string;
   tier?: MemberTier;
-  outcome: "ok" | "429_cooldown" | "401_refreshed" | "auth_expired" | "skipped_active" | "skipped_incompatible" | "http_error";
+  outcome: "ok" | "429_cooldown" | "401_refreshed" | "auth_expired" | "skipped_active" | "skipped_incompatible" | "http_error" | "follow_up";
   latencyMs: number;
   detail: string;
 }

@@ -19,6 +19,7 @@ use super::urlguard::{
     is_denied_custom_header, is_denied_custom_header_for, validate_custom_base_url,
     validate_custom_base_url_with_lan,
 };
+use super::FollowUpTracker;
 use crate::adapter::common::{limited_redirect_streaming_http_client, streaming_http_client};
 use crate::domain::{
     resolve_vendor_wire_model_id, upstream_model_protocol, CredentialEnvelope, CredentialPayload,
@@ -171,6 +172,7 @@ pub(super) async fn send_upstream_stream(
     ir_req: &IrRequest,
     upstream_model: &str,
     auth_patch_tx: Option<&crate::plugins::egress::AuthPatchSender>,
+    follow_up: &FollowUpTracker,
 ) -> Result<reqwest::Response, String> {
     if !crate::plugins::registry::global_is_plugin_enabled(&member.tool_id) {
         return Err(format!(
@@ -180,7 +182,14 @@ pub(super) async fn send_upstream_stream(
     }
     if let Some(transport) = crate::plugins::registry::global_egress_transport(&member.tool_id) {
         return transport
-            .send_stream_with_patch(member, cred, ir_req, upstream_model, auth_patch_tx)
+            .send_stream_with_patch_and_follow_up(
+                member,
+                cred,
+                ir_req,
+                upstream_model,
+                auth_patch_tx,
+                follow_up,
+            )
             .await;
     }
     if !standard_http_fallback_allowed(&member.tool_id) {

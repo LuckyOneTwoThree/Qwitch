@@ -111,6 +111,8 @@ export const errMessages = {
   "err.gateway_upstream_unreachable": "上游请求未到达或传输失败：{detail}",
   "err.gateway_auth_reuse": "401 复用并发单飞已刷新的最新凭据重试",
   "err.gateway_route_ok": "真实网关路由成功返回（HTTP {detail}）",
+  "err.gateway_empty_turn_follow_up": "空回合自动追问一次（{detail}）",
+  "err.gateway_tool_args_invalid": "工具参数不是合法 JSON，已按空对象下发：{detail}",
   "err.gateway_stream_interrupted": "流中断：{detail}",
   "err.gateway_downstream_disconnected": "下游连接中断：{detail}",
   "err.gateway_model_disabled": "模型「{detail}」已在号池中被禁用",

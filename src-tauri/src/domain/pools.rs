@@ -554,6 +554,10 @@ pub enum RoutingAttemptOutcome {
     /// 轨迹自相矛盾。现单独成类，detail 里保留真实状态码与响应片段。
     #[serde(rename = "http_error")]
     HttpError,
+    /// 空回合自动追问：同一账号在首轮「只思考、没作答」后追加的一次上游请求。
+    /// 它不是故障转移，不计入 Failover 判定；detail 标明追问结果。
+    #[serde(rename = "follow_up")]
+    FollowUp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

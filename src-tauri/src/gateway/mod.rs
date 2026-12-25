@@ -4,6 +4,7 @@ mod codex_signin;
 mod db_blocking;
 #[path = "../providers/doubaowork/protocol.rs"]
 pub(crate) mod doubao;
+mod follow_up;
 mod http_ingress;
 mod io_frames;
 pub mod ir;
@@ -41,13 +42,15 @@ use crate::domain::{
 use crate::storage::QwitchDatabase;
 
 use db_blocking::{db_best_effort, db_call};
+pub(crate) use follow_up::FollowUpRecord;
+pub use follow_up::FollowUpTracker;
 use http_ingress::handle_http_connection;
 use io_frames::write_http_response;
 pub(crate) use io_frames::{format_reqwest_error_chain, read_bounded_response_text};
 pub(crate) use qoder::send_qoder_stream;
 use routing::{log_db_result, now_local_hms, record_affinity_inner, scoped_affinity_session_key};
 use scheduler::select_candidates_for_request_with_context;
-pub(crate) use trae::send_trae_stream;
+pub(crate) use trae::{send_trae_stream, send_trae_stream_with_tracker};
 pub(crate) use upstream_call::{
     call_minimax_buffered, call_standard_http_buffered, call_workbuddy_buffered,
     send_workbuddy_stream,

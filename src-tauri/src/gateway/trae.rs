@@ -15,7 +15,7 @@ use super::trae_agent_v3;
 use super::{
     declared_tool_name, extract_bearer_and_base_url, is_complete_json, merge_tool_arguments,
     priv_streaming_enabled, privstream, reasoning, synthetic_response, textcalls,
-    validate_custom_base_url,
+    validate_custom_base_url, FollowUpRecord, FollowUpTracker,
 };
 use crate::domain::{resolve_trae_route_meta, CredentialEnvelope, PoolMember, TraeRouteMeta};
 
@@ -458,6 +458,7 @@ pub(super) async fn send_trae_stream_buffered(
     cred: &CredentialEnvelope,
     ir_req: &IrRequest,
     wire_model: &str,
+    follow_up: Option<&FollowUpTracker>,
 ) -> Result<reqwest::Response, String> {
     use crate::adapter::trae::TraeAdapter;
 
@@ -546,6 +547,7 @@ pub(super) async fn send_trae_stream_buffered(
     // 退避重试，但它要重发整段（Agent 场景 16k+）上下文；在网关内追问一次更省，
     // 且能保住已有的思考，不让这一轮白烧。追问只有一次，再空就照实交回给客户端。
     if turn.is_empty(&tool_names) {
+        let started = std::time::Instant::now();
         let mut retry_body = body.clone();
         // request_id 每请求唯一，重发必须换新的（session_id 保持不变，仍是同一对话）
         retry_body["request_id"] = json!(Uuid::new_v4().to_string());
@@ -558,16 +560,26 @@ pub(super) async fn send_trae_stream_buffered(
             let merged = merge_trae_consecutive_roles(std::mem::take(msgs));
             *msgs = merged;
         }
+        let mut follow_up_detail = "failed";
         if let Ok(resp) =
             send_with_head_timeout(trae_request_builder(&ctx, &retry_body), "Trae ").await
         {
             if resp.status().is_success() {
                 if let Ok(next_raw) = read_bounded_response_text(resp, "Trae").await {
                     if trae_first_error(200, &next_raw).is_none() {
-                        turn.absorb(parse_trae_sse(&next_raw));
+                        let next_turn = parse_trae_sse(&next_raw);
+                        let still_empty = next_turn.is_empty(&tool_names);
+                        turn.absorb(next_turn);
+                        follow_up_detail = if still_empty { "empty" } else { "ok" };
                     }
                 }
             }
+        }
+        if let Some(tracker) = follow_up {
+            tracker.record(FollowUpRecord {
+                latency_ms: started.elapsed().as_millis() as u64,
+                detail: format!("ERR_GATEWAY_EMPTY_TURN_FOLLOW_UP|{follow_up_detail}"),
+            });
         }
     }
 
@@ -611,10 +623,22 @@ pub(crate) async fn send_trae_stream(
     ir_req: &IrRequest,
     wire_model: &str,
 ) -> Result<reqwest::Response, String> {
+    send_trae_stream_with_tracker(client, member, cred, ir_req, wire_model, None).await
+}
+
+pub(crate) async fn send_trae_stream_with_tracker(
+    client: &reqwest::Client,
+    member: &PoolMember,
+    cred: &CredentialEnvelope,
+    ir_req: &IrRequest,
+    wire_model: &str,
+    follow_up: Option<&FollowUpTracker>,
+) -> Result<reqwest::Response, String> {
     use crate::adapter::trae::TraeAdapter;
 
     if !priv_streaming_enabled() {
-        return send_trae_stream_buffered(client, member, cred, ir_req, wire_model).await;
+        return send_trae_stream_buffered(client, member, cred, ir_req, wire_model, follow_up)
+            .await;
     }
 
     let (token_opt, custom_base, _extra) = extract_bearer_and_base_url(cred);
@@ -772,6 +796,7 @@ pub(crate) async fn send_trae_stream(
         sink,
         Some(ctx),
         trace_path,
+        follow_up.cloned(),
     ));
     privstream::sse_response(rx)
 }

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -17,10 +18,11 @@ use super::codex_signin::{forward_codex_own_signin_request, resolve_codex_own_au
 use super::db_blocking::{db_best_effort, db_call};
 use super::io_frames::{read_bounded_response_text, write_http_response};
 use super::ir::{
-    declared_tool_names, parse_anthropic_messages_request, parse_openai_chat_request,
-    parse_openai_responses_request, to_anthropic_messages_response, to_anthropic_messages_sse,
-    to_openai_chat_response, to_openai_chat_sse, to_openai_responses_response,
-    to_openai_responses_sse, tool_calls_disabled, IrPart, IrRequest, IrResponse, IrRole,
+    collect_tool_arg_parse_failures, declared_tool_names, parse_anthropic_messages_request,
+    parse_openai_chat_request, parse_openai_responses_request, to_anthropic_messages_response,
+    to_anthropic_messages_sse, to_openai_chat_response, to_openai_chat_sse,
+    to_openai_responses_response, to_openai_responses_sse, tool_calls_disabled, IrPart, IrRequest,
+    IrResponse, IrRole, ToolArgParseFailure,
 };
 use super::relay::{
     relay_anthropic_to_openai_chat, relay_anthropic_to_responses, relay_openai_chat_to_anthropic,
@@ -43,7 +45,7 @@ use super::upstream_classify::{
 };
 use super::upstream_send::send_upstream_stream;
 use super::urlguard::is_valid_loopback_host;
-use super::{priv_streaming_enabled, spawn_auth_patch_sink, GatewayRuntime};
+use super::{priv_streaming_enabled, spawn_auth_patch_sink, FollowUpTracker, GatewayRuntime};
 use super::{reasoning, textguard};
 use crate::adapter::ToolAdapter;
 use crate::agent_wiring::{agent_id_from_token, agent_id_str_from_token};
@@ -65,10 +67,11 @@ pub(super) const HEADER_READ_TOTAL_TIMEOUT_SECS: u64 = 30;
 pub(super) const BODY_READ_TOTAL_TIMEOUT_SECS: u64 = 120;
 
 /// 按优先级提取稳定会话亲和键：
-/// 1. `x-conversation-id` 请求头
-/// 2. `x-session-id` 请求头
-/// 3. 请求体 `prompt_cache_key`（Codex / OpenAI Responses）
-/// 4. 请求体 `conversation`（字符串或 `{ "id": "..." }` 对象）
+/// 1. 显式会话请求头：`x-conversation-id` / `x-session-id` / `session_id` /
+///    `conversation_id`（Codex）/ `x-opencode-session` / `x-session-affinity`
+/// 2. 请求体 `prompt_cache_key`（Codex / OpenAI Responses）
+/// 3. 请求体 `conversation`（字符串或 `{ "id": "..." }` 对象）
+/// 4. 请求体 `metadata.session_id` / `metadata.conversation_id`（含 camelCase 变体）
 /// 5. 请求体 `metadata.user_id`（Claude Code 携带 `session_<uuid>`）
 pub(super) fn extract_session_key(
     headers: &HashMap<String, String>,
@@ -78,11 +81,18 @@ pub(super) fn extract_session_key(
         let trimmed = s.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_string())
     };
-    if let Some(v) = headers.get("x-conversation-id").and_then(|s| non_empty(s)) {
-        return Some(v);
-    }
-    if let Some(v) = headers.get("x-session-id").and_then(|s| non_empty(s)) {
-        return Some(v);
+    const SESSION_HEADERS: &[&str] = &[
+        "x-conversation-id",
+        "x-session-id",
+        "session_id",
+        "conversation_id",
+        "x-opencode-session",
+        "x-session-affinity",
+    ];
+    for name in SESSION_HEADERS {
+        if let Some(v) = headers.get(*name).and_then(|s| non_empty(s)) {
+            return Some(v);
+        }
     }
     if let Some(v) = body
         .get("prompt_cache_key")
@@ -97,6 +107,20 @@ pub(super) fn extract_session_key(
             .or_else(|| conv.get("id").and_then(Value::as_str))
             .and_then(non_empty);
         if let Some(v) = conv_id {
+            return Some(v);
+        }
+    }
+    for ptr in [
+        "/metadata/session_id",
+        "/metadata/sessionId",
+        "/metadata/conversation_id",
+        "/metadata/conversationId",
+    ] {
+        if let Some(v) = body
+            .pointer(ptr)
+            .and_then(Value::as_str)
+            .and_then(non_empty)
+        {
             return Some(v);
         }
     }
@@ -130,39 +154,90 @@ fn strip_system_reminders(input: &str) -> String {
 }
 
 /// 当客户端未携带任何显式会话头/标识时，基于稳定对话前缀派生确定性指纹。
-/// 仅哈希 `caller_agent_id` 与首条非空用户文本（剥离 `<system-reminder>`），
-/// 不纳入易变的 `system_prompt`（时间戳 / git 状态 / 打开文件），避免多轮漂移。
-/// 首条非空用户文本 < 12 字符时统一返回 `None`，保证第 1 轮与后续轮判定一致不跳变。
+///
+/// 哈希维度：
+/// - `caller_agent_id` 与首条非空用户文本（剥离 `<system-reminder>`）；
+/// - 首条用户文本之前/同条消息里的图片输入（媒体类型 + URL 或 base64 内容），
+///   让「同首句、不同截图」的两个会话不会撞到同一账号；
+/// - 请求体里跨轮稳定的会话特征：`user`、`safety_identifier` 与 `metadata`
+///   （键排序后规范化哈希）。`metadata.user_id` 等显式会话字段已在上层
+///   `extract_session_key` 命中，不会走到这里。
+///
+/// 不纳入易变的 `system_prompt`（时间戳 / git 状态 / 打开文件）与逐轮增长的
+/// `messages`，避免多轮漂移。首条非空用户文本 < 12 字符时统一返回 `None`，
+/// 保证第 1 轮与后续轮判定一致不跳变。
 pub(super) fn derive_conversation_fingerprint(
     caller_agent_id: &str,
     ir_req: &IrRequest,
 ) -> Option<String> {
-    let first_user_text = ir_req
-        .messages
-        .iter()
-        .filter(|m| m.role == IrRole::User)
-        .find_map(|m| {
-            let joined = m
-                .parts
-                .iter()
-                .filter_map(|p| match p {
-                    IrPart::Text(t) => Some(t.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("");
-            let cleaned = strip_system_reminders(&joined);
-            let trimmed = cleaned.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
-        })?;
+    let mut first_user_text: Option<String> = None;
+    let mut image_parts: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    for m in ir_req.messages.iter().filter(|m| m.role == IrRole::User) {
+        for p in &m.parts {
+            if let IrPart::Image {
+                media_type,
+                data_base64,
+                url,
+            } = p
+            {
+                image_parts.push((media_type.clone(), data_base64.clone(), url.clone()));
+            }
+        }
+        let joined = m
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                IrPart::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("");
+        let cleaned = strip_system_reminders(&joined);
+        let trimmed = cleaned.trim();
+        if !trimmed.is_empty() {
+            first_user_text = Some(trimmed.to_string());
+            break;
+        }
+    }
+    let first_user_text = first_user_text?;
     if first_user_text.chars().count() < 12 {
         return None;
     }
-    use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(caller_agent_id.as_bytes());
     hasher.update(b"\0");
     hasher.update(first_user_text.as_bytes());
+    for (media_type, data_base64, url) in &image_parts {
+        hasher.update(b"\0img\0");
+        hasher.update(media_type.as_bytes());
+        if let Some(url) = url {
+            hasher.update(b"\0url\0");
+            hasher.update(url.as_bytes());
+        }
+        if let Some(data) = data_base64 {
+            hasher.update(b"\0data\0");
+            hasher.update(data.as_bytes());
+        }
+    }
+    if let Some(body) = ir_req.raw_body.as_ref() {
+        for key in ["user", "safety_identifier"] {
+            if let Some(v) = body
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                hasher.update(b"\0");
+                hasher.update(key.as_bytes());
+                hasher.update(b"\0");
+                hasher.update(v.as_bytes());
+            }
+        }
+        if let Some(meta) = body.get("metadata").filter(|v| v.is_object()) {
+            hasher.update(b"\0metadata\0");
+            hash_json_canonical(&mut hasher, meta);
+        }
+    }
     let digest = hasher.finalize();
     let mut out = String::with_capacity(19);
     out.push_str("fp_");
@@ -171,6 +246,47 @@ pub(super) fn derive_conversation_fingerprint(
         let _ = write!(&mut out, "{b:02x}");
     }
     Some(out)
+}
+
+/// 键排序后的规范化 JSON 哈希，避免对象键顺序不同导致指纹漂移。
+fn hash_json_canonical(hasher: &mut Sha256, value: &Value) {
+    match value {
+        Value::Null => {
+            hasher.update(b"n");
+        }
+        Value::Bool(b) => {
+            hasher.update(b"b");
+            hasher.update([u8::from(*b)]);
+        }
+        Value::Number(n) => {
+            hasher.update(b"#");
+            hasher.update(n.to_string().as_bytes());
+        }
+        Value::String(s) => {
+            hasher.update(b"s");
+            hasher.update((s.len() as u64).to_be_bytes());
+            hasher.update(s.as_bytes());
+        }
+        Value::Array(items) => {
+            hasher.update(b"[");
+            for item in items {
+                hash_json_canonical(hasher, item);
+            }
+            hasher.update(b"]");
+        }
+        Value::Object(map) => {
+            hasher.update(b"{");
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            for key in keys {
+                hasher.update((key.len() as u64).to_be_bytes());
+                hasher.update(key.as_bytes());
+                hasher.update(b":");
+                hash_json_canonical(hasher, &map[key]);
+            }
+            hasher.update(b"}");
+        }
+    }
 }
 
 pub(super) fn conn_read_timeout() -> std::time::Duration {
@@ -591,10 +707,6 @@ pub(super) async fn handle_http_connection(
                 detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
             }],
         };
-        db_best_effort(&db, "append_paused_trace", move |db| {
-            db.append_and_finalize_routing_trace(&trace)
-        })
-        .await;
         let body = if path == "/v1/messages" {
             json!({
                 "type": "error",
@@ -612,7 +724,7 @@ pub(super) async fn handle_http_connection(
                 }
             })
         };
-        return write_http_response(
+        let resp = write_http_response(
             stream_from_reader(reader),
             "403 Forbidden",
             "application/json",
@@ -620,6 +732,8 @@ pub(super) async fn handle_http_connection(
             &[],
         )
         .await;
+        spawn_trace_write(&db, "append_paused_trace", trace);
+        return resp;
     }
 
     let is_chunked = headers
@@ -1010,13 +1124,7 @@ pub(super) async fn handle_http_connection(
                                         detail: format!("HTTP {code} -> {}", own_auth.upstream_url),
                                     }],
                                 };
-                                let trace_for_db = trace.clone();
-                                db_best_effort(
-                                    &db,
-                                    "append_and_finalize_routing_trace",
-                                    move |db| db.append_and_finalize_routing_trace(&trace_for_db),
-                                )
-                                .await;
+                                spawn_trace_write(&db, "append_and_finalize_routing_trace", trace);
                                 return Ok(());
                             }
                             Err(msg) => {
@@ -1293,12 +1401,7 @@ pub(super) async fn handle_http_connection(
             simulated: false,
             attempts,
         };
-        let trace_for_db = trace.clone();
-        db_best_effort(&db, "append_and_finalize_routing_trace", move |db| {
-            db.append_and_finalize_routing_trace(&trace_for_db)
-        })
-        .await;
-        if let Some(secs) = cooldown_retry_after_secs {
+        let resp = if let Some(secs) = cooldown_retry_after_secs {
             // 429 + Retry-After 是「可重试」语义：Claude Code / Codex / opencode 等
             // 客户端会按退避重试，而 503 往往被当成致命错误直接终止会话。
             let friendly = format!(
@@ -1317,28 +1420,31 @@ pub(super) async fn handle_http_connection(
                 "retry_after": secs,
             });
             let retry_after = secs.to_string();
-            return write_http_response(
+            write_http_response(
                 stream,
                 "429 Too Many Requests",
                 "application/json",
                 err.to_string().as_bytes(),
                 &[("Retry-After", retry_after.as_str())],
             )
-            .await;
-        }
-        let err = json!({
-            "error": { "message": msg.clone(), "type": "no_available_account" },
-            "message": msg,
-            "hint": "请在号池里确认该模型仍有可用账号（未禁用/未过期），或稍后再试",
-        });
-        return write_http_response(
-            stream,
-            "503 Service Unavailable",
-            "application/json",
-            err.to_string().as_bytes(),
-            &[],
-        )
-        .await;
+            .await
+        } else {
+            let err = json!({
+                "error": { "message": msg.clone(), "type": "no_available_account" },
+                "message": msg,
+                "hint": "请在号池里确认该模型仍有可用账号（未禁用/未过期），或稍后再试",
+            });
+            write_http_response(
+                stream,
+                "503 Service Unavailable",
+                "application/json",
+                err.to_string().as_bytes(),
+                &[],
+            )
+            .await
+        };
+        spawn_trace_write(&db, "append_and_finalize_routing_trace", trace);
+        return resp;
     }
 
     let mut attempts = plan.skipped_attempts;
@@ -1479,6 +1585,7 @@ pub(super) async fn handle_http_connection(
                     )
                 });
                 let mut cancel_wait_opt = Some(cancel_rx.clone());
+                let follow_up = FollowUpTracker::new();
                 let mut stream_res = tokio::select! {
                     _ = wait_for_cancel(&mut cancel_wait_opt) => {
                         attempts.push(RoutingAttempt {
@@ -1498,6 +1605,7 @@ pub(super) async fn handle_http_connection(
                         &ir_req,
                         &plan.effective_model,
                         auth_patch_tx.as_ref(),
+                        &follow_up,
                     ) => r,
                 };
                 loop {
@@ -1603,6 +1711,7 @@ pub(super) async fn handle_http_connection(
                                             a.outcome,
                                             RoutingAttemptOutcome::SkippedActive
                                                 | RoutingAttemptOutcome::SkippedIncompatible
+                                                | RoutingAttemptOutcome::FollowUp
                                         )
                                     })
                                     .count()
@@ -1696,6 +1805,12 @@ pub(super) async fn handle_http_connection(
                                     .await
                                 }
                             };
+                            append_follow_up_attempts(
+                                &mut attempts,
+                                cand,
+                                &plan.effective_model,
+                                follow_up.take(),
+                            );
                             let duration_ms = t_start.elapsed().as_millis() as u64;
                             let hop_duration_ms = t_hop.elapsed().as_millis() as u64;
                             match relay_res {
@@ -1764,9 +1879,7 @@ pub(super) async fn handle_http_connection(
                                     trace_for_db.status = final_status;
                                     trace_for_db.cache_reported = outcome.usage.cache_reported;
                                     trace_for_db.cache_unknown = outcome.usage.cache_unknown;
-                                    if outcome.interrupted.is_some() {
-                                        trace_for_db.attempts = attempts.clone();
-                                    }
+                                    trace_for_db.attempts = attempts.clone();
                                     trace_for_db.input_tokens = outcome.usage.input;
                                     trace_for_db.output_tokens = outcome.usage.output;
                                     trace_for_db.cache_read_tokens = outcome.usage.cache_read;
@@ -2027,6 +2140,7 @@ pub(super) async fn handle_http_connection(
                                                 &ir_req,
                                                 &plan.effective_model,
                                                 auth_patch_tx.as_ref(),
+                                                &follow_up,
                                             )
                                             .await;
                                             continue;
@@ -2102,6 +2216,7 @@ pub(super) async fn handle_http_connection(
                                                     &ir_req,
                                                     &plan.effective_model,
                                                     auth_patch_tx.as_ref(),
+                                                    &follow_up,
                                                 )
                                                 .await;
                                                 continue;
@@ -2169,6 +2284,7 @@ pub(super) async fn handle_http_connection(
                                     &ir_req,
                                     &plan.effective_model,
                                     auth_patch_tx.as_ref(),
+                                    &follow_up,
                                 )
                                 .await;
                                 continue;
@@ -2204,6 +2320,7 @@ pub(super) async fn handle_http_connection(
                                 &ir_req,
                                 &plan.effective_model,
                                 auth_patch_tx.as_ref(),
+                                &follow_up,
                             )
                             .await;
                             continue;
@@ -2258,6 +2375,7 @@ pub(super) async fn handle_http_connection(
             let mut transient_retried = false;
             let mut auth_refresh_skipped_frozen = false;
             let mut auth_refresh_transient_err: Option<String> = None;
+            let follow_up = FollowUpTracker::new();
             let res = loop {
                 let mut cancel_wait_opt = Some(cancel_rx.clone());
                 let mut attempt_res = tokio::select! {
@@ -2279,6 +2397,7 @@ pub(super) async fn handle_http_connection(
                         &ir_req,
                         &plan.effective_model,
                         auth_patch_tx.as_ref(),
+                        &follow_up,
                     ) => r,
                 };
                 // 先还原 2xx 错误体，再判「是否需要单飞刷新」——顺序反了就会漏掉
@@ -2457,6 +2576,12 @@ pub(super) async fn handle_http_connection(
                         latency_ms: hop_ms,
                         detail: format!("ERR_GATEWAY_ROUTE_OK|{code}"),
                     });
+                    append_follow_up_attempts(
+                        &mut attempts,
+                        cand,
+                        &plan.effective_model,
+                        follow_up.take(),
+                    );
                     runtime.record_upstream_success(
                         &caller_agent_id,
                         &cand.account_id,
@@ -2694,10 +2819,6 @@ pub(super) async fn handle_http_connection(
                 simulated: false,
                 attempts,
             };
-            db_best_effort(&db, "append_midflight_paused_trace", move |db| {
-                db.append_and_finalize_routing_trace(&trace)
-            })
-            .await;
             let body = if path == "/v1/messages" {
                 json!({
                     "type": "error",
@@ -2715,7 +2836,7 @@ pub(super) async fn handle_http_connection(
                     }
                 })
             };
-            return write_http_response(
+            let resp = write_http_response(
                 stream,
                 "403 Forbidden",
                 "application/json",
@@ -2723,6 +2844,8 @@ pub(super) async fn handle_http_connection(
                 &[],
             )
             .await;
+            spawn_trace_write(&db, "append_midflight_paused_trace", trace);
+            return resp;
         }
         // 而不是永远只有一句误导性的 "All pool candidates failed before first byte"。
         let first_detail = attempts
@@ -2743,6 +2866,7 @@ pub(super) async fn handle_http_connection(
                     a.outcome,
                     RoutingAttemptOutcome::SkippedActive
                         | RoutingAttemptOutcome::SkippedIncompatible
+                        | RoutingAttemptOutcome::FollowUp
                 )
             })
             .map(|a| &a.detail)
@@ -2782,14 +2906,9 @@ pub(super) async fn handle_http_connection(
             simulated: false,
             attempts,
         };
-        let trace_for_db = trace.clone();
-        db_best_effort(&db, "append_and_finalize_routing_trace", move |db| {
-            db.append_and_finalize_routing_trace(&trace_for_db)
-        })
-        .await;
         // 若本次失败全部/主要源于凭据失效，返回可操作的 503 与精确文案，
         // 而不是误导性的 502 "first byte"。
-        if !auth_expired_hits.is_empty() {
+        let resp = if !auth_expired_hits.is_empty() {
             let first_label = &auth_expired_hits[0].0;
             let first_reason = &auth_expired_hits[0].1;
             let summary =
@@ -2806,60 +2925,64 @@ pub(super) async fn handle_http_connection(
                 "hint": "请在对应客户端重新登录以刷新临时凭据，再回 Qwitch 重新导入该账号",
             })
             .to_string();
-            return write_http_response(
+            write_http_response(
                 stream,
                 "503 Service Unavailable",
                 "application/json",
                 payload.as_bytes(),
                 &[],
             )
-            .await;
-        }
-        // 抽一条最具体的失败明细，让客户端直接看到真实原因。
-        let summary = format!("全部候选账号均失败：{first_detail}");
-        // 全部失败且失败明细清一色是豆包内容审核话术：这是**请求内容**被上游概率性
-        // 审核拦截，不是账号坏了、也不是网关挂了。给客户端一个可区分的 error_type，
-        // 免得用户以为要去重新登录，也免得把审核话术当成正常回复显示。
-        if moderation_blocked {
-            let payload = serde_json::json!({
-                "error": {
+            .await
+        } else {
+            // 抽一条最具体的失败明细，让客户端直接看到真实原因。
+            let summary = format!("全部候选账号均失败：{first_detail}");
+            // 全部失败且失败明细清一色是豆包内容审核话术：这是**请求内容**被上游概率性
+            // 审核拦截，不是账号坏了、也不是网关挂了。给客户端一个可区分的 error_type，
+            // 免得用户以为要去重新登录，也免得把审核话术当成正常回复显示。
+            if moderation_blocked {
+                let payload = serde_json::json!({
+                    "error": {
+                        "message": crate::gateway::doubao::DOUBAO_MODERATION_ERROR,
+                        "type": "content_filter",
+                    },
                     "message": crate::gateway::doubao::DOUBAO_MODERATION_ERROR,
-                    "type": "content_filter",
-                },
-                "message": crate::gateway::doubao::DOUBAO_MODERATION_ERROR,
-                "error_type": "content_filter",
-                "detail": first_detail,
-                "hint": "所有候选账号都被豆包内容安全审核拦截（已逐个重试）。请精简或改写提示词后重试，或更换模型。",
-            })
-            .to_string();
-            return write_http_response(
-                stream,
-                "502 Bad Gateway",
-                "application/json",
-                payload.as_bytes(),
-                &[],
-            )
-            .await;
-        }
-        let payload = serde_json::json!({
-            "error": {
-                "message": summary,
-                "type": "all_candidates_failed",
-            },
-            "message": summary,
-            "error_type": "all_candidates_failed",
-            "detail": first_detail,
-            "hint": "常见原因：上游账号限流/并发会话数已满、凭据过期，或模型映射不匹配。",
-        })
-        .to_string();
-        return write_http_response(
-            stream,
-            "502 Bad Gateway",
-            "application/json",
-            payload.as_bytes(),
-            &[],
-        )
-        .await;
+                    "error_type": "content_filter",
+                    "detail": first_detail,
+                    "hint": "所有候选账号都被豆包内容安全审核拦截（已逐个重试）。请精简或改写提示词后重试，或更换模型。",
+                })
+                .to_string();
+                write_http_response(
+                    stream,
+                    "502 Bad Gateway",
+                    "application/json",
+                    payload.as_bytes(),
+                    &[],
+                )
+                .await
+            } else {
+                let payload = serde_json::json!({
+                    "error": {
+                        "message": summary,
+                        "type": "all_candidates_failed",
+                    },
+                    "message": summary,
+                    "error_type": "all_candidates_failed",
+                    "detail": first_detail,
+                    "hint": "常见原因：上游账号限流/并发会话数已满、凭据过期，或模型映射不匹配。",
+                })
+                .to_string();
+                write_http_response(
+                    stream,
+                    "502 Bad Gateway",
+                    "application/json",
+                    payload.as_bytes(),
+                    &[],
+                )
+                .await
+            }
+        };
+        spawn_trace_write(&db, "append_and_finalize_routing_trace", trace);
+        return resp;
     };
 
     record_session_affinity(
@@ -2909,6 +3032,7 @@ pub(super) async fn handle_http_connection(
                     a.outcome,
                     RoutingAttemptOutcome::SkippedActive
                         | RoutingAttemptOutcome::SkippedIncompatible
+                        | RoutingAttemptOutcome::FollowUp
                 )
             })
             .count()
@@ -2942,7 +3066,7 @@ pub(super) async fn handle_http_connection(
     };
     // 先把响应发给客户端，再落库：两次存储写入（轨迹 + 号池统计）都要抢同一把 DB 互斥锁，
     // 批量查额持锁时会把客户端响应时延拖住。落库改为响应之后的 fire-and-forget。
-    let trace_for_db = trace.clone();
+    let mut trace_for_db = trace.clone();
     let pool_id = pool.id.clone();
     let failover_success = trace.status == RoutingTraceStatus::FailoverSuccess;
 
@@ -2956,31 +3080,49 @@ pub(super) async fn handle_http_connection(
         )
         .await
     } else if ir_req.stream {
-        let sse = match ir_req.incoming_protocol {
-            WireProtocolKind::AnthropicMessages => to_anthropic_messages_sse(&ir_resp),
-            WireProtocolKind::OpenaiResponses => to_openai_responses_sse(&ir_resp),
-            WireProtocolKind::OpenaiChat => to_openai_chat_sse(&ir_resp),
-        };
+        let (sse, tool_arg_failures) =
+            collect_tool_arg_parse_failures(|| match ir_req.incoming_protocol {
+                WireProtocolKind::AnthropicMessages => to_anthropic_messages_sse(&ir_resp),
+                WireProtocolKind::OpenaiResponses => to_openai_responses_sse(&ir_resp),
+                WireProtocolKind::OpenaiChat => to_openai_chat_sse(&ir_resp),
+            });
+        let invalid_header = tool_arg_failure_header(&tool_arg_failures);
+        if !tool_arg_failures.is_empty() {
+            append_tool_arg_failure_note(&mut trace_for_db.attempts, &tool_arg_failures);
+        }
+        let mut extra_headers: Vec<(&str, &str)> = vec![("Cache-Control", "no-cache")];
+        if let Some(value) = invalid_header.as_deref() {
+            extra_headers.push(("X-Qwitch-Tool-Args-Invalid", value));
+        }
         write_http_response(
             stream,
             "200 OK",
             "text/event-stream; charset=utf-8",
             sse.as_bytes(),
-            &[("Cache-Control", "no-cache")],
+            &extra_headers,
         )
         .await
     } else {
-        let payload = match ir_req.incoming_protocol {
-            WireProtocolKind::AnthropicMessages => to_anthropic_messages_response(&ir_resp),
-            WireProtocolKind::OpenaiResponses => to_openai_responses_response(&ir_resp),
-            WireProtocolKind::OpenaiChat => to_openai_chat_response(&ir_resp),
-        };
+        let (payload, tool_arg_failures) =
+            collect_tool_arg_parse_failures(|| match ir_req.incoming_protocol {
+                WireProtocolKind::AnthropicMessages => to_anthropic_messages_response(&ir_resp),
+                WireProtocolKind::OpenaiResponses => to_openai_responses_response(&ir_resp),
+                WireProtocolKind::OpenaiChat => to_openai_chat_response(&ir_resp),
+            });
+        let invalid_header = tool_arg_failure_header(&tool_arg_failures);
+        if !tool_arg_failures.is_empty() {
+            append_tool_arg_failure_note(&mut trace_for_db.attempts, &tool_arg_failures);
+        }
+        let mut extra_headers: Vec<(&str, &str)> = Vec::new();
+        if let Some(value) = invalid_header.as_deref() {
+            extra_headers.push(("X-Qwitch-Tool-Args-Invalid", value));
+        }
         write_http_response(
             stream,
             "200 OK",
             "application/json",
             payload.to_string().as_bytes(),
-            &[],
+            &extra_headers,
         )
         .await
     };
@@ -2999,6 +3141,94 @@ pub(super) async fn handle_http_connection(
         .await;
     });
     resp_result
+}
+
+fn sanitize_tool_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        "unknown".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn format_tool_arg_failure_names(failures: &[ToolArgParseFailure]) -> String {
+    let mut names: Vec<String> = failures
+        .iter()
+        .map(|f| sanitize_tool_name(&f.tool_name))
+        .collect();
+    names.sort();
+    names.dedup();
+    names.join(",")
+}
+
+fn tool_arg_failure_header(failures: &[ToolArgParseFailure]) -> Option<String> {
+    if failures.is_empty() {
+        return None;
+    }
+    let names = format_tool_arg_failure_names(failures);
+    Some(if names.is_empty() {
+        "1".to_string()
+    } else {
+        names
+    })
+}
+
+fn append_tool_arg_failure_note(attempts: &mut [RoutingAttempt], failures: &[ToolArgParseFailure]) {
+    let names = format_tool_arg_failure_names(failures);
+    if names.is_empty() {
+        return;
+    }
+    if let Some(last) = attempts.last_mut() {
+        if !last.detail.is_empty() {
+            last.detail.push_str(" | ");
+        }
+        last.detail
+            .push_str(&format!("ERR_GATEWAY_TOOL_ARGS_INVALID|{names}"));
+    }
+}
+
+/// 失败路径的路由轨迹改为响应之后 fire-and-forget 落库，避免批量查额持锁时
+/// 拖慢 502/503 错误响应；与成功路径「先响应后落库」保持一致。
+fn spawn_trace_write(db: &Arc<QwitchDatabase>, ctx: &'static str, trace: RoutingTraceItem) {
+    let db = Arc::clone(db);
+    tokio::spawn(async move {
+        db_best_effort(&db, ctx, move |db| {
+            db.append_and_finalize_routing_trace(&trace)
+        })
+        .await;
+    });
+}
+
+/// 把适配器记录的追问补成独立 attempt：同一账号、同一模型，outcome 标为 `follow_up`，
+/// 不计入 Failover 判定，但让排障能看出这一轮实际发生了二次上游请求。
+fn append_follow_up_attempts(
+    attempts: &mut Vec<RoutingAttempt>,
+    cand: &PoolMember,
+    model: &str,
+    records: Vec<super::FollowUpRecord>,
+) {
+    for rec in records {
+        attempts.push(RoutingAttempt {
+            account_label: cand.label.clone(),
+            tool_id: cand.tool_id.clone(),
+            model: model.to_string(),
+            tier: Some(cand.tier),
+            outcome: RoutingAttemptOutcome::FollowUp,
+            latency_ms: rec.latency_ms,
+            detail: rec.detail,
+        });
+    }
 }
 
 pub(super) fn stream_from_reader(reader: BufReader<&mut TcpStream>) -> &mut TcpStream {

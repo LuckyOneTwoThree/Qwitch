@@ -111,6 +111,8 @@ export const errMessages = {
   "err.gateway_upstream_unreachable": "上游請求未送達或傳輸失敗：{detail}",
   "err.gateway_auth_reuse": "401 重用併發單飛已重新整理的最新憑證重試",
   "err.gateway_route_ok": "真實網關路由成功回傳（HTTP {detail}）",
+  "err.gateway_empty_turn_follow_up": "空回合自動追問一次（{detail}）",
+  "err.gateway_tool_args_invalid": "工具參數不是合法 JSON，已按空物件下發：{detail}",
   "err.gateway_stream_interrupted": "串流中斷：{detail}",
   "err.gateway_downstream_disconnected": "下游連線中斷：{detail}",
   "err.gateway_model_disabled": "模型「{detail}」已在號池中停用",

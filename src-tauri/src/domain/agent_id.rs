@@ -1,25 +1,27 @@
-//! 插件化边界的 Agent 标识类型（Phase 0）。
+//! Agent 标识类型：内置封闭枚举与开放边界类型。
 //!
-//! 本模块只新增类型，不替换既有 [`TargetAgentId`](super::pools::TargetAgentId)：
-//! - [`BuiltinAgentId`] 保留 `Copy` 与穷尽匹配，供内核与 `agent_wiring` 内部继续使用；
-//! - [`AgentId`] 作为注册表、命令 DTO 与 SQLite 边界使用的开放字符串类型。
+//! - [`TargetAgentId`]：内置 Agent 的封闭枚举，保留 `Copy` 与穷尽匹配，供内核、
+//!   内置入口插件与 `agent_wiring` 内部使用；清单与顺序以 [`TargetAgentId::all`] 为准。
+//! - [`AgentId`]：注册表、命令 DTO、SQLite 与网关边界使用的开放字符串类型，
+//!   校验规则与插件 ID 一致。
 //!
-//! `AgentId` 使用 `#[serde(transparent)]`，序列化结果与原始字符串完全一致，
-//! 不会改变 `agent_bindings.agent_id` 或 `stash_aad` 的存量字节。
+//! 两者在线格式上都是 snake_case 字符串：`AgentId` 使用 `#[serde(transparent)]`，
+//! `TargetAgentId` 使用 `#[serde(rename_all = "snake_case")]`，因此
+//! `agent_bindings.agent_id` 与 `stash_aad` 的存量字节保持不变。
+//! 开放 ID 通过 [`AgentId::builtin`] 判断是否属于内置 Agent，内置枚举通过
+//! `From<TargetAgentId> for AgentId` 转为开放 ID。
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-use super::pools::TargetAgentId;
-
 /// 内置 Agent 的封闭枚举。
 ///
-/// 与 `TargetAgentId` 保持一一对应，顺序也保持一致；两者之间提供无损转换，
-/// 便于 Phase 1/2 逐步把边界迁移到 [`AgentId`] 而不破坏内部穷尽匹配。
+/// 与 `plugins/ingress` 的内置入口插件清单不是同一口径：`claude_code` /
+/// `minimax_code` 等内置 Ingress 插件走开放 [`AgentId`]，不在本枚举内。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum BuiltinAgentId {
+pub enum TargetAgentId {
     CodexDesktop,
     ClaudeDesktop,
     Dsh,
@@ -29,22 +31,7 @@ pub enum BuiltinAgentId {
     Hermes,
 }
 
-impl BuiltinAgentId {
-    /// 与 [`TargetAgentId::all`] 完全相同的顺序。
-    pub const ALL: [Self; 7] = [
-        Self::Dsh,
-        Self::Opencode,
-        Self::CodexDesktop,
-        Self::ClaudeDesktop,
-        Self::Mimo,
-        Self::Zcode,
-        Self::Hermes,
-    ];
-
-    pub fn all() -> [Self; 7] {
-        Self::ALL
-    }
-
+impl TargetAgentId {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::CodexDesktop => "codex_desktop",
@@ -69,37 +56,21 @@ impl BuiltinAgentId {
             _ => None,
         }
     }
-}
 
-impl From<TargetAgentId> for BuiltinAgentId {
-    fn from(agent: TargetAgentId) -> Self {
-        match agent {
-            TargetAgentId::CodexDesktop => Self::CodexDesktop,
-            TargetAgentId::ClaudeDesktop => Self::ClaudeDesktop,
-            TargetAgentId::Dsh => Self::Dsh,
-            TargetAgentId::Opencode => Self::Opencode,
-            TargetAgentId::Mimo => Self::Mimo,
-            TargetAgentId::Zcode => Self::Zcode,
-            TargetAgentId::Hermes => Self::Hermes,
-        }
+    pub fn all() -> [Self; 7] {
+        [
+            Self::Dsh,
+            Self::Opencode,
+            Self::CodexDesktop,
+            Self::ClaudeDesktop,
+            Self::Mimo,
+            Self::Zcode,
+            Self::Hermes,
+        ]
     }
 }
 
-impl From<BuiltinAgentId> for TargetAgentId {
-    fn from(agent: BuiltinAgentId) -> Self {
-        match agent {
-            BuiltinAgentId::CodexDesktop => Self::CodexDesktop,
-            BuiltinAgentId::ClaudeDesktop => Self::ClaudeDesktop,
-            BuiltinAgentId::Dsh => Self::Dsh,
-            BuiltinAgentId::Opencode => Self::Opencode,
-            BuiltinAgentId::Mimo => Self::Mimo,
-            BuiltinAgentId::Zcode => Self::Zcode,
-            BuiltinAgentId::Hermes => Self::Hermes,
-        }
-    }
-}
-
-/// 开放的 Agent 标识（注册表 / 命令 / 存储边界）。
+/// 开放的 Agent 标识（注册表 / 命令 / 存储 / 网关边界）。
 ///
 /// 校验规则与插件 ID 一致：非空、≤ 64 字符、ASCII 小写字母或数字开头，
 /// 仅允许小写字母、数字、`-`、`_`，且不含 `..`。
@@ -153,14 +124,8 @@ impl AgentId {
     }
 
     /// 若 ID 属于内置 Agent，返回对应的封闭枚举。
-    pub fn builtin(&self) -> Option<BuiltinAgentId> {
-        BuiltinAgentId::from_id(&self.0)
-    }
-}
-
-impl From<BuiltinAgentId> for AgentId {
-    fn from(agent: BuiltinAgentId) -> Self {
-        Self(agent.as_str().to_string())
+    pub fn builtin(&self) -> Option<TargetAgentId> {
+        TargetAgentId::from_id(&self.0)
     }
 }
 
@@ -211,24 +176,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtin_enum_matches_target_agent_id() {
-        assert_eq!(BuiltinAgentId::all(), TargetAgentId::all().map(Into::into));
+    fn target_agent_id_matches_strings_and_serde() {
+        let expected = [
+            (TargetAgentId::Dsh, "dsh"),
+            (TargetAgentId::Opencode, "opencode"),
+            (TargetAgentId::CodexDesktop, "codex_desktop"),
+            (TargetAgentId::ClaudeDesktop, "claude_desktop"),
+            (TargetAgentId::Mimo, "mimo"),
+            (TargetAgentId::Zcode, "zcode"),
+            (TargetAgentId::Hermes, "hermes"),
+        ];
+        assert_eq!(TargetAgentId::all(), expected.map(|(agent, _)| agent));
+        for (agent, raw) in expected {
+            assert_eq!(agent.as_str(), raw);
+            assert_eq!(TargetAgentId::from_id(raw), Some(agent));
+            let json = serde_json::to_string(&agent).expect("serialize");
+            assert_eq!(json, format!("\"{raw}\""));
+            let parsed: TargetAgentId = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(parsed, agent);
+        }
+        assert_eq!(TargetAgentId::from_id("claude_code"), None);
+        assert_eq!(TargetAgentId::from_id("qoder_ingress"), None);
+    }
+
+    #[test]
+    fn agent_id_bridges_builtin_and_open_ids() {
         for agent in TargetAgentId::all() {
-            let builtin = BuiltinAgentId::from(agent);
-            assert_eq!(builtin.as_str(), agent.as_str());
-            assert_eq!(BuiltinAgentId::from_id(agent.as_str()), Some(builtin));
-            assert_eq!(TargetAgentId::from(builtin), agent);
+            let open = AgentId::from(agent);
+            assert_eq!(open.as_str(), agent.as_str());
+            assert_eq!(open.builtin(), Some(agent));
+        }
+        for raw in ["claude_code", "minimax_code", "qoder_ingress", "cursor"] {
+            let open = AgentId::new(raw).expect("valid open id");
+            assert_eq!(open.builtin(), None, "external id {raw:?}");
         }
     }
 
     #[test]
     fn agent_id_is_serde_transparent() {
-        let id = AgentId::from(BuiltinAgentId::CodexDesktop);
+        let id = AgentId::from(TargetAgentId::CodexDesktop);
         let json = serde_json::to_string(&id).expect("serialize");
         assert_eq!(json, "\"codex_desktop\"");
         let parsed: AgentId = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(parsed, id);
-        assert_eq!(parsed.builtin(), Some(BuiltinAgentId::CodexDesktop));
+        assert_eq!(parsed.builtin(), Some(TargetAgentId::CodexDesktop));
     }
 
     /// 存量 `stash_aad` 的格式铁律：由 `AgentId` 生成的 AAD 必须与

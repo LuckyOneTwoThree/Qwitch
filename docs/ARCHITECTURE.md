@@ -85,6 +85,8 @@ Rust 后端通过统一的平台宿主接口屏蔽操作系统差异：
 
 `providers/mod.rs::ALL` 是厂商注册顺序的唯一真相（完整清单以该数组为准），同时决定界面展示顺序与插件 manifest 汇总顺序；`adapter/` 只保留跨厂商共性（trait、外部适配器桥、安全存储），不再承载单个厂商实现。
 
+Agent 标识分两层：内置 Agent 的封闭枚举 `TargetAgentId`（保留穷尽匹配，清单以 `TargetAgentId::all` 为准）与开放边界类型 `AgentId`（注册表 / 命令 / 存储 / 网关使用），两者定义与互转见 `src-tauri/src/domain/agent_id.rs`。
+
 ### 3.2 路由方案取代 Agent 专属池
 
 旧模型是「每个 Agent 一份专属号池」（1:1）。现模型是**共享路由方案**：方案就是 `account_pools` 表中的一条记录，包含成员顺位（`pool_members`）、模型策略（`pool_model_policies`）与调度策略（`PoolStrategy`）；多个 Agent 通过 `agent_bindings` 指向同一方案。升级时旧专属池按配置内容自动合并为方案。

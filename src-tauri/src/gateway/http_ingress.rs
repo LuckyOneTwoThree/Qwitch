@@ -841,7 +841,7 @@ pub(super) async fn handle_http_connection(
     // 枚举只用于内置 Agent 的专属语义（Codex 直通、Claude Desktop 别名等）；
     // 归属、亲和隔离与 trace 一律使用开放的 caller_agent_id，避免 claude_code /
     // minimax_code 与外部入口被折叠成 None 或错标成 opencode。
-    let caller_agent = TargetAgentId::from_id(&caller_agent_id);
+    let caller_agent = AgentId::new(caller_agent_id.clone()).ok();
 
     let cooldowns = runtime.cooldown_snapshot();
     // 号池与 Agent 绑定走 1.5s TTL 快照缓存：同一波并发请求只需查询一次 SQLite
@@ -877,7 +877,7 @@ pub(super) async fn handle_http_connection(
         .map(|b| b.mounted_pool_ids.clone());
     // 内置入口（含 claude_code / minimax_code 这类内置 Ingress 插件）保留无绑定时的
     // 默认全池行为；只有外部入口在完全没有绑定记录时拒绝。
-    let caller_is_builtin = caller_agent.is_some()
+    let caller_is_builtin = caller_agent.as_ref().and_then(AgentId::builtin).is_some()
         || crate::plugins::registry::is_builtin_ingress_plugin(&caller_agent_id);
     let unmounted = mounted_for_caller
         .as_ref()
@@ -911,7 +911,7 @@ pub(super) async fn handle_http_connection(
                 .collect()
         });
         let exposed = compute_ingress_exposed_models(
-            caller_agent,
+            caller_agent.as_ref(),
             &mounted_ids,
             None,
             &pools,
@@ -1062,13 +1062,14 @@ pub(super) async fn handle_http_connection(
     };
 
     let (pool, requested_model) =
-        match resolve_target_pool_and_model(&routed_pools, caller_agent, &ir_req.model) {
+        match resolve_target_pool_and_model(&routed_pools, caller_agent.as_ref(), &ir_req.model) {
             Some(found) => found,
             None => {
                 // 自有登录直通必须同时满足：调用方是 Codex 桌面端 + 路径是 Responses + 非 Qwitch 作用域模型。
                 // 带有已注册 `<tool_id>/` 前缀的模型（如 workbuddy/xxx 或暂无账号的 codex_sub/xxx）
                 // 属于号池模型，不得泄露到用户个人 OpenAI/ChatGPT 账户，应返回 Qwitch 404 诊断。
-                if caller_agent == Some(TargetAgentId::CodexDesktop)
+                if caller_agent.as_ref().and_then(AgentId::builtin)
+                    == Some(TargetAgentId::CodexDesktop)
                     && matches!(path.as_str(), "/v1/responses" | "/v1/responses/compact")
                     && crate::domain::split_scoped_model_id(&ir_req.model)
                         .0

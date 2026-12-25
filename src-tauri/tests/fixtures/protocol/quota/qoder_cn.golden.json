@@ -3,7 +3,7 @@
     {
       "hasTotal": true,
       "key": "daily_credits",
-      "label": "本周期已领福利",
+      "label": "ERR_QODER_BUCKET_CLAIMED",
       "remaining": 50.0,
       "resetAt": null,
       "total": 50.0,

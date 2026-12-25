@@ -73,6 +73,7 @@
 | 插件 manifest 与执行协议 | [PLUGIN_ARCHITECTURE_DESIGN.md](PLUGIN_ARCHITECTURE_DESIGN.md)；schema 版本常量见 `src-tauri/src/plugins/mod.rs` |
 | 内置厂商清单与顺序 | `src-tauri/src/providers/mod.rs` 的 `ALL` |
 | 内置 Agent 接入清单 | `src-tauri/src/plugins/ingress/mod.rs` 的 `create_builtin_ingress_plugins()` |
+| Agent 标识类型（内置封闭枚举 vs 开放边界） | `src-tauri/src/domain/agent_id.rs`：`TargetAgentId` 是内置 Agent 的封闭枚举（清单以 `TargetAgentId::all` 为准），`AgentId` 是注册表 / 命令 / 存储 / 网关边界使用的开放校验字符串；两者线格式均为 snake_case 字符串，通过 `AgentId::builtin` 与 `From<TargetAgentId>` 互转 |
 | 对外暴露模型（`/v1/models` 与客户端配置）的跨端契约 | `src-tauri/src/domain/pools.rs` 的 `build_exposed_models_golden()` 与 `src/data/__fixtures__/exposedModels.golden.json`；前端 `src/data/mockPoolData.golden.test.ts` 用同一份输入复算比对 |
 | 跨端类型形状契约（`src/types/pool.ts` ↔ `domain/pools.rs`） | `src-tauri/tests/type_contract.rs` 生成 `src/data/__fixtures__/poolTypes.golden.json`；前端 `src/types/poolTypes.golden.test.ts` 用 TypeScript AST 解析并比对 |
 | 暴露模型里的厂商显示名 | 后端 `src-tauri/src/domain/pools.rs` 的 `tool_display_name()`（经 `PoolWorkspaceState.tool_display_names` 下发）；前端 `src/domain/toolRegistry.ts` 的 `getExposedVendorName()` 读取，缺失时才回退 i18n 品牌元数据 |

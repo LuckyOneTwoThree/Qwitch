@@ -712,7 +712,7 @@ pub fn ingress_running_in_snapshot(agent_id: &AgentId, snapshot: &str) -> bool {
     }
     agent_id
         .builtin()
-        .is_some_and(|builtin| agent_running_in_snapshot(builtin.into(), snapshot))
+        .is_some_and(|builtin| agent_running_in_snapshot(builtin, snapshot))
 }
 
 /// 按开放 ID 提取当前运行 PID：外部入口/外部覆盖使用插件自己的进程模式。
@@ -722,7 +722,7 @@ pub fn ingress_pids_in_snapshot(agent_id: &AgentId, snapshot: &str) -> Vec<u32> 
     }
     agent_id
         .builtin()
-        .map(|builtin| agent_pids_in_snapshot(builtin.into(), snapshot))
+        .map(|builtin| agent_pids_in_snapshot(builtin, snapshot))
         .unwrap_or_default()
 }
 
@@ -2211,7 +2211,7 @@ pub fn apply_agent_wiring_for(
         );
     }
     if !is_external_override(agent_id) {
-        if let Some(builtin) = TargetAgentId::from_id(agent_id.as_str()) {
+        if let Some(builtin) = agent_id.builtin() {
             return apply_agent_wiring(
                 db,
                 master_key,
@@ -2255,7 +2255,7 @@ pub fn clear_agent_wiring_for(
     mode: &str,
 ) -> Result<AgentBinding, String> {
     if !is_external_override(agent_id) {
-        if let Some(builtin) = TargetAgentId::from_id(agent_id.as_str()) {
+        if let Some(builtin) = agent_id.builtin() {
             return clear_agent_wiring(
                 db,
                 master_key,
@@ -2295,7 +2295,7 @@ pub fn unbind_and_restore_agent_for(
     base_dir_override: Option<&Path>,
 ) -> Result<AgentBinding, String> {
     if !is_external_override(agent_id) {
-        if let Some(builtin) = TargetAgentId::from_id(agent_id.as_str()) {
+        if let Some(builtin) = agent_id.builtin() {
             return unbind_and_restore_agent(
                 db,
                 master_key,
@@ -2335,7 +2335,7 @@ pub fn restart_agent_process_for(
     base_dir_override: Option<&Path>,
 ) -> Result<AgentBinding, String> {
     if !is_external_override(agent_id) {
-        if let Some(builtin) = TargetAgentId::from_id(agent_id.as_str()) {
+        if let Some(builtin) = agent_id.builtin() {
             return restart_agent_process(
                 db,
                 builtin,

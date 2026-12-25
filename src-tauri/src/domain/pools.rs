@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
-use super::agent_id::AgentId;
+use super::agent_id::{AgentId, TargetAgentId};
 
 /// 实时探测得到的 `标准模型 ID -> 上游真实 wire ID` 注册表。
 ///
@@ -292,57 +292,6 @@ pub enum UpstreamChannel {
     RustNative,
     OpencodeBridge,
     ApiKey,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
-#[serde(rename_all = "snake_case")]
-pub enum TargetAgentId {
-    CodexDesktop,
-    ClaudeDesktop,
-    Dsh,
-    Opencode,
-    Mimo,
-    Zcode,
-    Hermes,
-}
-
-impl TargetAgentId {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::CodexDesktop => "codex_desktop",
-            Self::ClaudeDesktop => "claude_desktop",
-            Self::Dsh => "dsh",
-            Self::Opencode => "opencode",
-            Self::Mimo => "mimo",
-            Self::Zcode => "zcode",
-            Self::Hermes => "hermes",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Option<Self> {
-        match id {
-            "codex_desktop" => Some(Self::CodexDesktop),
-            "claude_desktop" => Some(Self::ClaudeDesktop),
-            "dsh" => Some(Self::Dsh),
-            "opencode" => Some(Self::Opencode),
-            "mimo" => Some(Self::Mimo),
-            "zcode" => Some(Self::Zcode),
-            "hermes" => Some(Self::Hermes),
-            _ => None,
-        }
-    }
-
-    pub fn all() -> [Self; 7] {
-        [
-            Self::Dsh,
-            Self::Opencode,
-            Self::CodexDesktop,
-            Self::ClaudeDesktop,
-            Self::Mimo,
-            Self::Zcode,
-            Self::Hermes,
-        ]
-    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -1747,7 +1696,7 @@ pub fn compute_agent_exposed_models(
     now_ms: i64,
 ) -> Vec<AgentExposedModel> {
     compute_ingress_exposed_models(
-        Some(agent_id),
+        Some(&AgentId::from(agent_id)),
         mounted_pool_ids,
         default_model_key,
         all_pools,
@@ -1755,8 +1704,9 @@ pub fn compute_agent_exposed_models(
     )
 }
 
-/// 与 [`compute_agent_exposed_models`] 相同，但允许外部声明式入口传入 `None`：
-/// 无内置 Agent 语义（如 Claude 伪装 ID）时，统一使用通用 wire ID。
+/// 与 [`compute_agent_exposed_models`] 相同，但接受开放 `AgentId` 或 `None`：
+/// 只有内置 Agent 语义（如 Claude 伪装 ID）才按 [`AgentId::builtin`] 分支，
+/// 外部声明式入口与 `None` 统一使用通用 wire ID。
 ///
 /// 对外 wire ID 在同一次计算内保证唯一：
 /// 1. 同一内部策略 id 出现在多个池时，沿用 `<pool_slug>/` 前缀消歧；
@@ -1764,7 +1714,7 @@ pub fn compute_agent_exposed_models(
 ///    时，改用内部 tool id 做前缀——显示名由用户可改且不唯一，只有内部 id 唯一；
 /// 3. 其余形态（`<tool_id>/<model>`、`<pool_slug>/<model_id>`）天然唯一。
 pub fn compute_ingress_exposed_models(
-    agent_id: Option<TargetAgentId>,
+    agent_id: Option<&AgentId>,
     mounted_pool_ids: &[String],
     default_model_key: Option<&str>,
     all_pools: &[AccountPool],
@@ -1824,13 +1774,14 @@ fn build_exposed_wire_id(
 
 /// 与 [`compute_ingress_exposed_models`] 相同，但可注入厂商显示名解析（测试用）。
 fn compute_ingress_exposed_models_with(
-    agent_id: Option<TargetAgentId>,
+    agent_id: Option<&AgentId>,
     mounted_pool_ids: &[String],
     default_model_key: Option<&str>,
     all_pools: &[AccountPool],
     now_ms: i64,
     display_name_of: &dyn Fn(&str) -> String,
 ) -> Vec<AgentExposedModel> {
+    let builtin_agent = agent_id.and_then(AgentId::builtin);
     struct Raw<'a> {
         pool: &'a AccountPool,
         policy: &'a PoolModelPolicy,
@@ -1882,7 +1833,7 @@ fn compute_ingress_exposed_models_with(
         .iter()
         .map(|item| {
             build_exposed_wire_id(
-                agent_id,
+                builtin_agent,
                 &item.pool.slug,
                 item.policy,
                 internal_collision(&item.policy.model_id),
@@ -1938,7 +1889,7 @@ fn compute_ingress_exposed_models_with(
                 item.policy.model_id.clone()
             };
             let wire_model_id = build_exposed_wire_id(
-                agent_id,
+                builtin_agent,
                 &item.pool.slug,
                 item.policy,
                 collision,
@@ -1948,7 +1899,7 @@ fn compute_ingress_exposed_models_with(
             // 显示名前缀撞车时，展示名补上内部 tool id，界面才能区分两个同名厂商。
             let collision = if wire_collision
                 && scoped_tid.is_some()
-                && agent_id != Some(TargetAgentId::ClaudeDesktop)
+                && builtin_agent != Some(TargetAgentId::ClaudeDesktop)
             {
                 display_name = format!("{display_name} · {}", scoped_tid.unwrap_or_default());
                 true
@@ -1956,7 +1907,7 @@ fn compute_ingress_exposed_models_with(
                 collision
             };
             let is_claude_disguised =
-                agent_id == Some(TargetAgentId::ClaudeDesktop) && wire_model_id != bare_model;
+                builtin_agent == Some(TargetAgentId::ClaudeDesktop) && wire_model_id != bare_model;
             let is_default = if has_explicit_default {
                 default_model_key == Some(key.as_str())
             } else {
@@ -2328,7 +2279,7 @@ mod tests {
         };
 
         let exposed = compute_ingress_exposed_models_with(
-            Some(TargetAgentId::Opencode),
+            Some(&AgentId::from(TargetAgentId::Opencode)),
             &["pool-api".to_string()],
             None,
             &[pool],
@@ -2859,7 +2810,7 @@ mod tests {
                              default_model_key: Option<String>| {
             let mounted_pool_ids: Vec<String> = pools.iter().map(|p| p.id.clone()).collect();
             let expected = compute_ingress_exposed_models_with(
-                Some(agent_id),
+                Some(&AgentId::from(agent_id)),
                 &mounted_pool_ids,
                 default_model_key.as_deref(),
                 &pools,

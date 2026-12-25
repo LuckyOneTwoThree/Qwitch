@@ -13,7 +13,7 @@ use super::upstream_classify::{
     account_unusable_recovery_ms, ACCOUNT_UNUSABLE_COOLDOWN_MAX_MS, ACCOUNT_UNUSABLE_COOLDOWN_MS,
 };
 use super::{GatewayInner, GatewayRuntime};
-use crate::domain::{AccountPool, PoolMember, RoutingAttempt, TargetAgentId};
+use crate::domain::{AccountPool, AgentId, PoolMember, RoutingAttempt, TargetAgentId};
 use crate::storage::QwitchDatabase;
 
 /// Format current local time as `HH:MM:SS` for routing trace entries.
@@ -211,7 +211,7 @@ pub(super) fn matches_display_prefixed_model(
 
 pub(super) fn resolve_target_pool_and_model(
     pools: &[AccountPool],
-    agent_id: Option<TargetAgentId>,
+    agent_id: Option<&AgentId>,
     raw_model: &str,
 ) -> Option<(AccountPool, String)> {
     let trimmed_raw = raw_model.trim();
@@ -221,7 +221,10 @@ pub(super) fn resolve_target_pool_and_model(
     // Hermes Agent 的模型键把 `/` 编码成了别名分隔符（见 `encode_hermes_model_key`），
     // 精确解析失败时再还原成 wire ID 重试；仅限 Hermes（或调用方未带 Agent 上下文
     // 的兼容路径），避免其它客户端里恰好含 `::` 的字面模型 ID 被改写成别的策略。
-    if !matches!(agent_id, Some(TargetAgentId::Hermes) | None) {
+    if !matches!(
+        agent_id.and_then(AgentId::builtin),
+        Some(TargetAgentId::Hermes) | None
+    ) {
         return None;
     }
     let decoded = crate::domain::decode_hermes_model_key(trimmed_raw)?;
@@ -230,7 +233,7 @@ pub(super) fn resolve_target_pool_and_model(
 
 fn resolve_target_pool_and_model_exact(
     pools: &[AccountPool],
-    agent_id: Option<TargetAgentId>,
+    agent_id: Option<&AgentId>,
     raw_model: &str,
 ) -> Option<(AccountPool, String)> {
     let trimmed_raw = raw_model.trim();
@@ -292,7 +295,7 @@ fn resolve_target_pool_and_model_exact(
         }
     }
     // 3. Claude Desktop 伪装 ID `mythos-qwitch-*` 反向映射回池与模型
-    if agent_id == Some(TargetAgentId::ClaudeDesktop) {
+    if agent_id.and_then(AgentId::builtin) == Some(TargetAgentId::ClaudeDesktop) {
         for p in pools.iter().filter(|p| p.enabled) {
             for pol in &p.model_policies {
                 if pol.enabled && pol.claude_alias_id.as_deref() == Some(trimmed_raw) {
@@ -362,7 +365,7 @@ mod hermes_alias_tests {
         )];
         let (pool, model) = resolve_target_pool_and_model(
             &pools,
-            Some(TargetAgentId::Hermes),
+            Some(&AgentId::from(TargetAgentId::Hermes)),
             "workbuddy::deepseek-v4.1-flash",
         )
         .expect("alias resolves");
@@ -371,7 +374,7 @@ mod hermes_alias_tests {
 
         let (_, other) = resolve_target_pool_and_model(
             &pools,
-            Some(TargetAgentId::Hermes),
+            Some(&AgentId::from(TargetAgentId::Hermes)),
             "workbuddy_ai::deepseek-v4.1-flash",
         )
         .expect("sibling subscription alias resolves");
@@ -380,14 +383,14 @@ mod hermes_alias_tests {
         // 原始 wire ID 与本身含 `::` 的 ID 仍按原语义精确解析
         let (_, wire) = resolve_target_pool_and_model(
             &pools,
-            Some(TargetAgentId::Hermes),
+            Some(&AgentId::from(TargetAgentId::Hermes)),
             "workbuddy/deepseek-v4.1-flash",
         )
         .expect("wire id resolves");
         assert_eq!(wire, "workbuddy/deepseek-v4.1-flash");
         let (_, literal) = resolve_target_pool_and_model(
             &pools,
-            Some(TargetAgentId::Hermes),
+            Some(&AgentId::from(TargetAgentId::Hermes)),
             "workbuddy/foo::bar",
         )
         .expect("literal :: id resolves");
@@ -422,7 +425,7 @@ mod hermes_alias_tests {
         )];
         assert!(resolve_target_pool_and_model(
             &pools,
-            Some(TargetAgentId::Hermes),
+            Some(&AgentId::from(TargetAgentId::Hermes)),
             "workbuddy::deepseek-v4.1-flash"
         )
         .is_some());
@@ -432,7 +435,7 @@ mod hermes_alias_tests {
         // 其它 Agent 里字面含 `::` 的模型 ID 不得被改写成别的策略
         assert!(resolve_target_pool_and_model(
             &pools,
-            Some(TargetAgentId::Opencode),
+            Some(&AgentId::from(TargetAgentId::Opencode)),
             "workbuddy::deepseek-v4.1-flash"
         )
         .is_none());

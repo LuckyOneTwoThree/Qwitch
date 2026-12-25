@@ -11,7 +11,13 @@ import {
   Sparkles,
 } from "lucide-react";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "../ui/Modal";
-import { useCooldownBoundaryMs, usePoolPrototype } from "../../context/usePoolPrototypeStore";
+import {
+  useCooldownBoundaryMs,
+  usePoolActions,
+  usePoolBindings,
+  usePoolGateway,
+  usePoolPools,
+} from "../../context/usePoolPrototypeStore";
 import {
   MEMBER_TIER_META,
   WIRE_PROTOCOL_META,
@@ -50,7 +56,10 @@ export function PoolSimulationModal({
   const { t, resolvedLocale } = useI18n();
   const titleId = useId();
   const nowMs = useCooldownBoundaryMs();
-  const { pools, agentBindings, gateway, runPoolSimulation } = usePoolPrototype();
+  const { pools } = usePoolPools();
+  const { agentBindings } = usePoolBindings();
+  const { gateway } = usePoolGateway();
+  const { runPoolSimulation } = usePoolActions();
 
   const [agentId, setAgentId] = useState<TargetAgentId>(
     () => agentBindings[0]?.agentId ?? "dsh"

@@ -25,7 +25,10 @@ import { OverflowMenu } from "../ui/OverflowMenu";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { useStaggerEntrance } from "../ui/gsap";
 import { useOptionalQwitch, useToastActions } from "../../context/QwitchContext";
-import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
+import {
+  usePoolActions,
+  usePoolBindings,
+} from "../../context/usePoolPrototypeStore";
 import { useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
 import { getAgentDisplayName, getToolBrandMeta, getToolDisplayOrder } from "../../domain/toolRegistry";
@@ -200,7 +203,8 @@ export function GatewayUsagePanel({
   const { showToast } = useToastActions();
   const qwitchCtx = useOptionalQwitch();
   const apiProviders = useMemo(() => qwitchCtx?.apiProviders ?? [], [qwitchCtx?.apiProviders]);
-  const { agentBindings, refreshWorkspace } = usePoolPrototype();
+  const { agentBindings } = usePoolBindings();
+  const { refreshWorkspace } = usePoolActions();
 
   /** 观测取数请求序号：只让最后一次请求落地。 */
   const overviewSeqRef = useRef(0);

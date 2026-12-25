@@ -56,12 +56,19 @@ const baseCtx: Record<string, unknown> = {
 ctxValue.current = { ...baseCtx };
 vi.mock("../context/usePoolPrototypeStore", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../context/usePoolPrototypeStore")>();
+  const withOverride = <T extends object>(base: T): T =>
+    poolStateOverride.current
+      ? { ...base, ...(poolStateOverride.current as Partial<T>) }
+      : base;
   return {
     ...actual,
-    usePoolPrototype: () => {
-      const base = actual.usePoolPrototype();
-      return poolStateOverride.current ? { ...base, ...poolStateOverride.current } : base;
-    },
+    usePoolPrototype: () => withOverride(actual.usePoolPrototype()),
+    usePoolActions: () => withOverride(actual.usePoolActions()),
+    usePoolBindings: () => withOverride(actual.usePoolBindings()),
+    usePoolGateway: () => withOverride(actual.usePoolGateway()),
+    usePoolGatewayBusy: () => withOverride(actual.usePoolGatewayBusy()),
+    usePoolTraces: () => withOverride(actual.usePoolTraces()),
+    usePoolWorkspaceStatus: () => withOverride(actual.usePoolWorkspaceStatus()),
   };
 });
 vi.mock("../components/onboarding/onboardingPresets", async (importOriginal) => {

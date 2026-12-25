@@ -1,7 +1,10 @@
 import { useEffect, useId, useState } from "react";
 import { CheckCircle2, Loader2, Plug, XCircle } from "lucide-react";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "../ui/Modal";
-import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
+import {
+  usePoolActions,
+  usePoolGateway,
+} from "../../context/usePoolPrototypeStore";
 import { useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
 
@@ -17,7 +20,8 @@ function parsePortInput(raw: string): number | null {
 
 export function GatewayPortModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useI18n();
-  const { gateway, updateGatewayPort, checkGatewayPort } = usePoolPrototype();
+  const { gateway } = usePoolGateway();
+  const { updateGatewayPort, checkGatewayPort } = usePoolActions();
   const titleId = useId();
   const [port, setPort] = useState(String(gateway.port));
   const [checking, setChecking] = useState(false);

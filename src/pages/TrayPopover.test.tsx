@@ -16,12 +16,18 @@ vi.mock("../context/QwitchContext", () => ({
 }));
 vi.mock("../context/usePoolPrototypeStore", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../context/usePoolPrototypeStore")>();
+  const withOverride = <T extends object>(base: T): T =>
+    h.poolOverride ? { ...base, ...(h.poolOverride as Partial<T>) } : base;
   return {
     ...actual,
-    usePoolPrototype: () => {
-      const base = actual.usePoolPrototype();
-      return h.poolOverride ? { ...base, ...h.poolOverride } : base;
-    },
+    usePoolPrototype: () => withOverride(actual.usePoolPrototype()),
+    usePoolActions: () => withOverride(actual.usePoolActions()),
+    usePoolAgentActivity: () => withOverride(actual.usePoolAgentActivity()),
+    usePoolBindings: () => withOverride(actual.usePoolBindings()),
+    usePoolGateway: () => withOverride(actual.usePoolGateway()),
+    usePoolGatewayBusy: () => withOverride(actual.usePoolGatewayBusy()),
+    usePoolPools: () => withOverride(actual.usePoolPools()),
+    usePoolTraces: () => withOverride(actual.usePoolTraces()),
   };
 });
 

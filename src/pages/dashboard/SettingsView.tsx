@@ -56,7 +56,11 @@ const SETTINGS_TAB_IDS: ReadonlyArray<SettingsTabId> = [
 import { useQwitch, useToastActions } from "../../context/QwitchContext";
 import { UpdateCard } from "../../components/UpdateCard";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
-import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
+import {
+  usePoolActions,
+  usePoolBindings,
+  usePoolGateway,
+} from "../../context/usePoolPrototypeStore";
 import { QwitchLogo, ToolBrandIcon } from "../../components/ToolBrandIcon";
 import { resolveRunningState } from "../../domain/clientStatus";
 import { usePluginCatalog } from "../../domain/pluginCatalog";
@@ -383,13 +387,9 @@ export function SettingsView({
       onInitialTabConsumed?.();
     }
   }, [initialTab, onInitialTabConsumed]);
-  const {
-    gateway,
-    agentBindings,
-    updateGatewayPort,
-    checkGatewayPort,
-    restartRunningDesktopAgents,
-  } = usePoolPrototype();
+  const { gateway } = usePoolGateway();
+  const { agentBindings } = usePoolBindings();
+  const { updateGatewayPort, checkGatewayPort, restartRunningDesktopAgents } = usePoolActions();
   const [portInput, setPortInput] = useState(String(gateway.port));
   const [portChecking, setPortChecking] = useState(false);
   const [portApplying, setPortApplying] = useState(false);

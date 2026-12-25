@@ -28,7 +28,15 @@ import { useOptionalQwitch } from "../../context/QwitchContext";
 import {
   DEFAULT_PLAN_ID,
   useCooldownBoundaryMs,
-  usePoolPrototype,
+  usePoolActions,
+  usePoolAgentActivity,
+  usePoolBindings,
+  usePoolCandidates,
+  usePoolGateway,
+  usePoolGatewayBusy,
+  usePoolGetters,
+  usePoolPools,
+  usePoolWorkspaceStatus,
 } from "../../context/usePoolPrototypeStore";
 import {
   WIRE_PROTOCOL_META,
@@ -132,17 +140,17 @@ export function AgentBindingsView({
   const qwitchCtx = useOptionalQwitch();
   const nowMs = useCooldownBoundaryMs();
 
+  const { gateway } = usePoolGateway();
+  const { gatewayBusy } = usePoolGatewayBusy();
+  const { pools } = usePoolPools();
+  const { candidates } = usePoolCandidates();
+  const { agentBindings } = usePoolBindings();
+  const { restartingAgentId, detectingAgents } = usePoolAgentActivity();
+  const { isWorkspaceReady } = usePoolWorkspaceStatus();
   const {
-    gateway,
-    pools,
-    candidates,
-    agentBindings,
-    isWorkspaceReady,
-    gatewayBusy,
     toggleGateway,
     toggleProxySimulation,
     detectAgentEnvironment,
-    detectingAgents,
     updateAgentMountedPools,
     setAgentDefaultModel,
     unbindAgent,
@@ -150,15 +158,13 @@ export function AgentBindingsView({
     clearAllAgentWiring,
     repairAgentDrift,
     restartAgentClient,
-    restartingAgentId,
     toggleAgentOption,
     createRoutingPlan,
     renameRoutingPlan,
     deletePool,
     bindAgentToPlan,
-    getPlanBoundAgents,
-    getPlanConfiguredToolIds,
-  } = usePoolPrototype();
+  } = usePoolActions();
+  const { getPlanBoundAgents, getPlanConfiguredToolIds } = usePoolGetters();
 
   const viewRef = useRef<HTMLDivElement>(null);
   const detailScrollRef = useRef<HTMLElement>(null);

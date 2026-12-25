@@ -20,6 +20,7 @@
 | 数据库表与索引 | `src-tauri/src/storage/mod.rs`；改表结构 / 索引 / 启动期数据迁移时必须递增同文件的 `SCHEMA_VERSION`（落后版本会在升级前自动 `VACUUM INTO` 快照） |
 | 三语词典与错误码 | `src/i18n/locales/{zh-CN,zh-TW,en}/<domain>.ts` |
 | 对外暴露模型（`/v1/models` 与客户端配置）的跨端契约 | `src-tauri/src/domain/pools.rs` 的 `build_exposed_models_golden()` 与 `src/data/__fixtures__/exposedModels.golden.json`；前端 `src/data/mockPoolData.golden.test.ts` 用同一份输入复算比对 |
+| 跨端类型形状契约（`src/types/pool.ts` ↔ `domain/pools.rs`） | `src-tauri/tests/type_contract.rs` 生成 `src/data/__fixtures__/poolTypes.golden.json`；前端 `src/types/poolTypes.golden.test.ts` 用 TypeScript AST 解析并比对 |
 | 错误码文档 | `docs/ERROR_CODES.md`（`npm run docs:i18n` 生成，**禁止手改**） |
 
 ## 3. 三条工程红线

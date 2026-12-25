@@ -1,0 +1,1080 @@
+{
+  "note": "跨端类型形状契约：由 Rust 源码 `src-tauri/src/domain/pools.rs` 生成，前端 `src/types/poolTypes.golden.test.ts` 用 TypeScript AST 解析 `src/types/pool.ts` 并逐字段比对。改 Rust 类型后用 PHASE0_UPDATE_GOLDEN=1 cargo test --test type_contract 重新生成并人工 diff。",
+  "types": {
+    "AccountPool": {
+      "fields": {
+        "affinityMode": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "enum": [
+              "auto_cache",
+              "off",
+              "session",
+              "turn"
+            ]
+          }
+        },
+        "autoRefreshOn401": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "cacheHitRate": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "cooldownSeconds": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "createdAt": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "description": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "enabled": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "fallbackApiKeyEnabled": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "id": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "members": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "array": {
+              "ref": "PoolMember"
+            }
+          }
+        },
+        "modelPolicies": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "array": {
+              "ref": "PoolModelPolicy"
+            }
+          }
+        },
+        "name": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "sceneTag": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "skipActiveClientAccount": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "slug": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "strategy": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "enum": [
+              "drain",
+              "order",
+              "quota_first",
+              "round_robin"
+            ]
+          }
+        },
+        "todayFailovers": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "todayRequests": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        }
+      },
+      "kind": "object"
+    },
+    "AffinityMode": {
+      "kind": "enum",
+      "values": [
+        "auto_cache",
+        "off",
+        "session",
+        "turn"
+      ]
+    },
+    "AgentBinding": {
+      "fields": {
+        "afterSnippet": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "agentId": {
+          "nullable": false,
+          "optional": false,
+          "type": "agent_id"
+        },
+        "beforeSnippet": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "configPath": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "defaultModelKey": {
+          "nullable": true,
+          "optional": false,
+          "type": "string"
+        },
+        "driftReason": {
+          "nullable": true,
+          "optional": false,
+          "type": "string"
+        },
+        "gatewayToken": {
+          "nullable": false,
+          "optional": true,
+          "type": "string"
+        },
+        "installed": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "lastHitAt": {
+          "nullable": true,
+          "optional": false,
+          "type": "string"
+        },
+        "mountedPoolIds": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "array": "string"
+          }
+        },
+        "name": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "options": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "ref": "AgentBindingOptions"
+          }
+        },
+        "protocol": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "enum": [
+              "anthropic_messages",
+              "openai_chat",
+              "openai_responses"
+            ]
+          }
+        },
+        "proxyWarning": {
+          "nullable": true,
+          "optional": false,
+          "type": "string"
+        },
+        "requiresRestartOnGatewayChange": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "restartHint": {
+          "nullable": true,
+          "optional": false,
+          "type": "string"
+        },
+        "running": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "status": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "enum": [
+              "bound",
+              "drifted",
+              "needs_restart",
+              "paused_empty_plan",
+              "unbound"
+            ]
+          }
+        },
+        "subtitle": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "version": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        }
+      },
+      "kind": "object"
+    },
+    "AgentBindingOptions": {
+      "fields": {
+        "claudeIsolatedTwin": {
+          "nullable": true,
+          "optional": false,
+          "type": "boolean"
+        },
+        "codexPreserveTable": {
+          "nullable": true,
+          "optional": false,
+          "type": "boolean"
+        },
+        "dshDualCredsWritten": {
+          "nullable": true,
+          "optional": false,
+          "type": "boolean"
+        },
+        "opencodeSchemaVersion": {
+          "nullable": true,
+          "optional": false,
+          "type": "string"
+        },
+        "pendingRestartPids": {
+          "nullable": false,
+          "optional": true,
+          "type": {
+            "array": "number"
+          }
+        }
+      },
+      "kind": "object"
+    },
+    "AgentBindingStatus": {
+      "kind": "enum",
+      "values": [
+        "bound",
+        "drifted",
+        "needs_restart",
+        "paused_empty_plan",
+        "unbound"
+      ]
+    },
+    "AgentExposedModel": {
+      "fields": {
+        "accountCount": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "collision": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "contextWindow": {
+          "nullable": false,
+          "optional": true,
+          "type": "number"
+        },
+        "displayName": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "healthyAccountCount": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "isClaudeDisguised": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "isDefault": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "key": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "maxOutputTokens": {
+          "nullable": false,
+          "optional": true,
+          "type": "number"
+        },
+        "modelId": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "poolId": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "poolName": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "supportsReasoning": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "tierSummary": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "wireModelId": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        }
+      },
+      "kind": "object"
+    },
+    "CodeArtsAuthMode": {
+      "kind": "enum",
+      "values": [
+        "client_readonly",
+        "isolated_oauth"
+      ]
+    },
+    "ContextWindowTier": {
+      "fields": {
+        "key": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "label": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "tokens": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        }
+      },
+      "kind": "object"
+    },
+    "GatewayRuntimeState": {
+      "fields": {
+        "bridgeRuntime": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "bridgeVersion": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "globalProxyDetected": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "host": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "port": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "running": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        }
+      },
+      "kind": "object"
+    },
+    "MemberTier": {
+      "kind": "enum",
+      "values": [
+        "t1_primary",
+        "t2_backup",
+        "t3_fallback"
+      ]
+    },
+    "PoolMember": {
+      "fields": {
+        "accountId": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "accountStatus": {
+          "nullable": true,
+          "optional": false,
+          "type": "string"
+        },
+        "channel": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "enum": [
+              "api_key",
+              "opencode_bridge",
+              "rust_native"
+            ]
+          }
+        },
+        "codeArtsMode": {
+          "nullable": true,
+          "optional": false,
+          "type": {
+            "enum": [
+              "client_readonly",
+              "isolated_oauth"
+            ]
+          }
+        },
+        "cooldownUntilMs": {
+          "nullable": true,
+          "optional": false,
+          "type": "number"
+        },
+        "enabled": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "id": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "isActiveOnClient": {
+          "nullable": true,
+          "optional": false,
+          "type": "boolean"
+        },
+        "label": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "lastLatencyMs": {
+          "nullable": true,
+          "optional": false,
+          "type": "number"
+        },
+        "priority": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "quotaPercent": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "quotaSortValue": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "quotaText": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "supportedModels": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "array": "string"
+          }
+        },
+        "tier": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "enum": [
+              "t1_primary",
+              "t2_backup",
+              "t3_fallback"
+            ]
+          }
+        },
+        "toolId": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "uidMasked": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        }
+      },
+      "kind": "object"
+    },
+    "PoolModelPolicy": {
+      "fields": {
+        "claudeAliasId": {
+          "nullable": true,
+          "optional": false,
+          "type": "string"
+        },
+        "defaultThinking": {
+          "nullable": true,
+          "optional": false,
+          "type": "string"
+        },
+        "enabled": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "fallbackModelId": {
+          "nullable": true,
+          "optional": false,
+          "type": "string"
+        },
+        "modelId": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        }
+      },
+      "kind": "object"
+    },
+    "PoolStrategy": {
+      "kind": "enum",
+      "values": [
+        "drain",
+        "order",
+        "quota_first",
+        "round_robin"
+      ]
+    },
+    "RoutingAttempt": {
+      "fields": {
+        "accountLabel": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "detail": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "latencyMs": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "model": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "outcome": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "enum": [
+              "401_refreshed",
+              "429_cooldown",
+              "auth_expired",
+              "http_error",
+              "ok",
+              "skipped_active",
+              "skipped_incompatible"
+            ]
+          }
+        },
+        "tier": {
+          "nullable": true,
+          "optional": false,
+          "type": {
+            "enum": [
+              "t1_primary",
+              "t2_backup",
+              "t3_fallback"
+            ]
+          }
+        },
+        "toolId": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        }
+      },
+      "kind": "object"
+    },
+    "RoutingTraceItem": {
+      "fields": {
+        "agentId": {
+          "nullable": false,
+          "optional": false,
+          "type": "agent_id"
+        },
+        "attempts": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "array": {
+              "ref": "RoutingAttempt"
+            }
+          }
+        },
+        "cacheAffinityHit": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "cacheReadTokens": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "cacheWriteTokens": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "durationMs": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "finalAccountId": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "finalAccountLabel": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "finalModel": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "finalToolId": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "id": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "incomingProtocol": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "enum": [
+              "anthropic_messages",
+              "openai_chat",
+              "openai_responses"
+            ]
+          }
+        },
+        "inputTokens": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "outputTokens": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "poolId": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "poolName": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "reasoningTokens": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "requestedModel": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "simulated": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "status": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "enum": [
+              "failed",
+              "failover_success",
+              "success"
+            ]
+          }
+        },
+        "timestamp": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "totalTokens": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "ttftMs": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "upstreamProtocol": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "enum": [
+              "anthropic_messages",
+              "openai_chat",
+              "openai_responses"
+            ]
+          }
+        },
+        "usageSource": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "enum": [
+              "estimated",
+              "measured",
+              "unmeasured"
+            ]
+          }
+        }
+      },
+      "kind": "object"
+    },
+    "RunPoolSimulationInput": {
+      "fields": {
+        "agentId": {
+          "nullable": false,
+          "optional": false,
+          "type": "agent_id"
+        },
+        "failureMode": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "enum": [
+              "401_refresh",
+              "429_first",
+              "none"
+            ]
+          }
+        },
+        "modelId": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "poolId": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "prompt": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "sessionKey": {
+          "nullable": true,
+          "optional": false,
+          "type": "string"
+        }
+      },
+      "kind": "object"
+    },
+    "RunPoolSimulationResult": {
+      "fields": {
+        "cooledMemberId": {
+          "nullable": true,
+          "optional": false,
+          "type": "string"
+        },
+        "trace": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "ref": "RoutingTraceItem"
+          }
+        }
+      },
+      "kind": "object"
+    },
+    "UpstreamAccountCandidate": {
+      "fields": {
+        "accountId": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "accountStatus": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "channel": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "enum": [
+              "api_key",
+              "opencode_bridge",
+              "rust_native"
+            ]
+          }
+        },
+        "codeArtsMode": {
+          "nullable": true,
+          "optional": false,
+          "type": {
+            "enum": [
+              "client_readonly",
+              "isolated_oauth"
+            ]
+          }
+        },
+        "defaultModels": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "array": "string"
+          }
+        },
+        "defaultTier": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "enum": [
+              "t1_primary",
+              "t2_backup",
+              "t3_fallback"
+            ]
+          }
+        },
+        "isActiveOnClient": {
+          "nullable": true,
+          "optional": false,
+          "type": "boolean"
+        },
+        "label": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "modelOptions": {
+          "nullable": false,
+          "optional": false,
+          "type": {
+            "array": {
+              "ref": "UpstreamModelOption"
+            }
+          }
+        },
+        "quotaPercent": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "quotaSortValue": {
+          "nullable": false,
+          "optional": false,
+          "type": "number"
+        },
+        "quotaText": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "quotaTextKey": {
+          "nullable": false,
+          "optional": true,
+          "type": "string"
+        },
+        "quotaTextParams": {
+          "nullable": false,
+          "optional": true,
+          "type": {
+            "record": "string"
+          }
+        },
+        "toolId": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "uidMasked": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        }
+      },
+      "kind": "object"
+    },
+    "UpstreamChannel": {
+      "kind": "enum",
+      "values": [
+        "api_key",
+        "opencode_bridge",
+        "rust_native"
+      ]
+    },
+    "UpstreamModelOption": {
+      "fields": {
+        "contextSource": {
+          "nullable": false,
+          "optional": true,
+          "type": "string"
+        },
+        "contextWindow": {
+          "nullable": false,
+          "optional": true,
+          "type": "number"
+        },
+        "contextWindowTiers": {
+          "nullable": false,
+          "optional": true,
+          "type": {
+            "array": {
+              "ref": "ContextWindowTier"
+            }
+          }
+        },
+        "creditMultiplier": {
+          "nullable": false,
+          "optional": true,
+          "type": "number"
+        },
+        "displayName": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "family": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "id": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "isFree": {
+          "nullable": false,
+          "optional": false,
+          "type": "boolean"
+        },
+        "maxOutputTokens": {
+          "nullable": false,
+          "optional": true,
+          "type": "number"
+        },
+        "reasoningLevelIds": {
+          "nullable": false,
+          "optional": true,
+          "type": {
+            "array": "string"
+          }
+        },
+        "reasoningLevels": {
+          "nullable": false,
+          "optional": true,
+          "type": {
+            "array": "string"
+          }
+        },
+        "source": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        },
+        "upstreamModelName": {
+          "nullable": false,
+          "optional": true,
+          "type": "string"
+        },
+        "vendorWireId": {
+          "nullable": false,
+          "optional": false,
+          "type": "string"
+        }
+      },
+      "kind": "object"
+    },
+    "WireProtocolKind": {
+      "kind": "enum",
+      "values": [
+        "anthropic_messages",
+        "openai_chat",
+        "openai_responses"
+      ]
+    }
+  }
+}

@@ -566,6 +566,19 @@ export function LogsPanel({
     threshold: 40,
   });
 
+  // 日期分组表头本身是虚拟行：滚出渲染窗口后会卸载，sticky 随之失效。
+  // 当当前分组表头已不在渲染窗口内时，在列表顶部补一条零高度 sticky 表头。
+  const stickyHeader = useMemo(() => {
+    if (rows.length === 0) return null;
+    const startRow = rows[virtual.start];
+    if (!startRow) return null;
+    let headerIndex = virtual.start;
+    while (headerIndex >= 0 && rows[headerIndex].kind !== "header") headerIndex -= 1;
+    if (headerIndex < 0 || headerIndex >= virtual.start) return null;
+    const header = rows[headerIndex];
+    return header.kind === "header" ? header : null;
+  }, [rows, virtual.start]);
+
   return (
       <div data-view-root className="space-y-3">
         <div className="surface-card overflow-hidden">
@@ -605,6 +618,16 @@ export function LogsPanel({
             </div>
           ) : (
             <div ref={virtual.listRef}>
+              {stickyHeader && (
+                <div className="sticky top-0 z-20 h-0">
+                  <div className="flex items-center justify-between border-y border-zinc-200/80 bg-zinc-50 px-4 py-1.5 dark:border-white/[0.08] dark:bg-zinc-900">
+                    <span className="eyebrow">{stickyHeader.day}</span>
+                    <span className="rounded-full bg-zinc-200/70 px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
+                      {t("logs.count", { count: stickyHeader.count })}
+                    </span>
+                  </div>
+                </div>
+              )}
               {virtual.topSpacer > 0 && (
                 <div aria-hidden="true" style={{ height: virtual.topSpacer }} />
               )}

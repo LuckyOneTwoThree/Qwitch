@@ -101,6 +101,7 @@ export function AccountLedger({
   });
   const registerRow = virtual.getRowRef;
   const scrollToIndex = virtual.scrollToIndex;
+  const activeRowVisible = activeIndex >= virtual.start && activeIndex < virtual.end;
   const getRowRef = useCallback(
     (accountId: string) => {
       const cache = rowRefCallbacksRef.current;
@@ -347,7 +348,11 @@ export function AccountLedger({
               id={`account-${account.id}`}
               role="row"
               ref={getRowRef(account.id)}
-              tabIndex={index === activeIndex ? 0 : -1}
+              tabIndex={
+                index === activeIndex || (!activeRowVisible && index === virtual.start)
+                  ? 0
+                  : -1
+              }
               data-selected={selected}
               data-active={index === activeIndex}
               data-row-index={index}

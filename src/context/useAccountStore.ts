@@ -18,6 +18,7 @@ import { reloadPluginCatalog } from "../domain/pluginCatalog";
 import { t } from "../i18n";
 import { accountDisplayLabel } from "../domain/accountLabel";
 import { localizeBackendError } from "../i18n/backendErrors";
+import { stabilizeByKey } from "./stableRefs";
 import {
   getClaimReadiness,
   getEffectiveClaimStatus,
@@ -314,8 +315,9 @@ export function useAccountStore({
       if (accountSeq !== accountSyncSeqRef.current) {
         return false;
       }
-      setAdapters(adList);
-      setAccounts(accList);
+      // IPC 每次返回全新对象；内容未变时复用旧引用，避免下游 memo 全部失效。
+      setAdapters((prev) => stabilizeByKey(prev, adList, (a) => a.id));
+      setAccounts((prev) => stabilizeByKey(prev, accList, (a) => a.id));
       setHasAccountSnapshot(true);
       commitSnapshot(logList, stats, seq, scope);
       // 设置只在首次加载时应用；后续后台同步不得覆盖用户未保存的草稿
@@ -376,7 +378,7 @@ export function useAccountStore({
             return p;
           });
           const added = list.filter((a) => !prevIds.has(a.id));
-          return [...added, ...updated];
+          return stabilizeByKey(prev, [...added, ...updated], (a) => a.id);
         });
         return true;
       } catch (err) {

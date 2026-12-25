@@ -17,6 +17,7 @@ import { ToolBrandIcon } from "../ToolBrandIcon";
 import { OverflowMenu } from "../ui/OverflowMenu";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { DoubaoManualClaimModal } from "../DoubaoManualClaimModal";
+import { useVirtualList } from "../ui/useVirtualList";
 import { isManualClaimOnlyTool } from "../../domain/selectors";
 import { formatRelativeSyncTime, isSnapshotStale } from "../../domain/time";
 import { useI18n } from "../../i18n";
@@ -83,10 +84,37 @@ export function AccountLedger({
   const [activeIndex, setActiveIndex] = useState(0);
   const [deleteTarget, setDeleteTarget] = useState<AccountSummary | null>(null);
   const [manualClaimTarget, setManualClaimTarget] = useState<AccountSummary | null>(null);
-  const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const rowElementsRef = useRef(new Map<string, HTMLDivElement>());
+  const rowRefCallbacksRef = useRef(new Map<string, (el: HTMLDivElement | null) => void>());
+  const pendingFocusIndexRef = useRef<number | null>(null);
   const lastClickedIndex = useRef<number | null>(null);
 
   const rows = useMemo(() => sortLedgerAccounts(accounts, sort), [accounts, sort]);
+  const rowKeys = useMemo(() => rows.map((row) => row.id), [rows]);
+  const virtual = useVirtualList({
+    keys: rowKeys,
+    estimateHeight: 48,
+    fixedHeight: true,
+    overscan: 6,
+    threshold: 30,
+  });
+  const registerRow = virtual.getRowRef;
+  const scrollToIndex = virtual.scrollToIndex;
+  const getRowRef = useCallback(
+    (accountId: string) => {
+      const cache = rowRefCallbacksRef.current;
+      const cached = cache.get(accountId);
+      if (cached) return cached;
+      const callback = (el: HTMLDivElement | null) => {
+        if (el) rowElementsRef.current.set(accountId, el);
+        else rowElementsRef.current.delete(accountId);
+        registerRow(accountId)(el);
+      };
+      cache.set(accountId, callback);
+      return callback;
+    },
+    [registerRow]
+  );
   const batchRunning = Boolean(batchProgress?.running) || batchRefreshing;
 
   // 行数是变动的（筛选/作用域切换）；若 activeIndex 越界，就没有任何一行带 tabIndex=0，
@@ -157,9 +185,35 @@ export function AccountLedger({
 
   const focusRow = (index: number) => {
     const clamped = Math.max(0, Math.min(rows.length - 1, index));
-    rowRefs.current[clamped]?.focus();
     setActiveIndex(clamped);
+    pendingFocusIndexRef.current = clamped;
+    virtual.scrollToIndex(clamped, "nearest");
   };
+
+  // 虚拟化后目标行可能尚未挂载：等滚动窗口更新、行渲染出来后再聚焦。
+  useEffect(() => {
+    const pending = pendingFocusIndexRef.current;
+    if (pending === null) return;
+    if (rows.length === 0) {
+      pendingFocusIndexRef.current = null;
+      return;
+    }
+    const target = rows[pending];
+    if (!target) return;
+    const el = rowElementsRef.current.get(target.id);
+    if (el) {
+      el.focus();
+      pendingFocusIndexRef.current = null;
+    }
+  }, [activeIndex, rows, virtual.start, virtual.end]);
+
+  // 手动领取跳转：目标行可能不在当前虚拟窗口内，先滚动到它所在位置再高亮。
+  useEffect(() => {
+    if (!highlightedAccountId) return;
+    const index = rows.findIndex((row) => row.id === highlightedAccountId);
+    if (index < 0) return;
+    scrollToIndex(index, "center");
+  }, [highlightedAccountId, rows, scrollToIndex]);
 
   const handleRowKeyDown = (index: number, event: React.KeyboardEvent<HTMLDivElement>) => {
     // 只在行本身获得焦点时接管按键，避免抢走行内按钮的空格/回车
@@ -239,6 +293,7 @@ export function AccountLedger({
     <>
       <div className="overflow-hidden rounded-xl border border-zinc-200/70 bg-white dark:border-white/[0.07] dark:bg-white/[0.015]">
       <div
+        ref={virtual.listRef}
         role="grid"
         aria-label={t("ledger.ariaLabel")}
         aria-rowcount={rows.length}
@@ -261,7 +316,12 @@ export function AccountLedger({
           <span aria-hidden="true" />
         </div>
 
-        {rows.map((account, index) => {
+        {virtual.topSpacer > 0 && (
+          <div aria-hidden="true" style={{ height: virtual.topSpacer }} />
+        )}
+
+        {rows.slice(virtual.start, virtual.end).map((account, offset) => {
+          const index = virtual.start + offset;
           const quota = toQuotaView(account);
           const status = toStatusView(account, adapters);
           const claim = claimAvailability(account, adapters);
@@ -285,9 +345,7 @@ export function AccountLedger({
               key={account.id}
               id={`account-${account.id}`}
               role="row"
-              ref={(el) => {
-                rowRefs.current[index] = el;
-              }}
+              ref={getRowRef(account.id)}
               tabIndex={index === activeIndex ? 0 : -1}
               data-selected={selected}
               data-active={index === activeIndex}
@@ -539,6 +597,10 @@ export function AccountLedger({
             </div>
           );
         })}
+
+        {virtual.bottomSpacer > 0 && (
+          <div aria-hidden="true" style={{ height: virtual.bottomSpacer }} />
+        )}
       </div>
 
       {/* 全选行：放在表尾，避免表头左侧出现一个「全选」把列宽挤歪 */}

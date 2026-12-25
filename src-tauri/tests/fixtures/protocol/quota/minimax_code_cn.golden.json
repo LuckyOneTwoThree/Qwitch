@@ -3,11 +3,11 @@
     {
       "hasTotal": true,
       "key": "credits",
-      "label": "可用积分",
+      "label": "ERR_QUOTA_BUCKET_AVAILABLE_CREDITS",
       "remaining": 1100.0,
       "resetAt": "2023-11-14T22:13:20+00:00",
       "total": 1500.0,
-      "unit": "积分",
+      "unit": "Credits",
       "used": 400.0
     }
   ],

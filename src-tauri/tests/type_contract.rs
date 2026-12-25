@@ -205,8 +205,9 @@ fn parse_type(
                 "bool" => Ok(json!("boolean")),
                 "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "isize"
                 | "f32" | "f64" => Ok(json!("number")),
-                // 前端 `TargetAgentId` 是开放字符串；Rust 侧 `AgentId` 与尚未收口的
-                // `TargetAgentId` 都按开放 Agent 标识处理（见 E4）。
+                // 前端 `TargetAgentId` 是开放字符串；Rust 侧 `AgentId` 是开放边界类型，
+                // `TargetAgentId` 是内置封闭枚举，两者在线格式上都是 snake_case 字符串，
+                // 统一按 agent_id 比对。
                 "AgentId" | "TargetAgentId" => Ok(json!("agent_id")),
                 _ => {
                     if let Some(values) = enums.get(&ident) {

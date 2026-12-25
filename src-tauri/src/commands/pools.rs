@@ -10,8 +10,7 @@ use crate::agent_wiring::{
 use crate::commands::{AppState, SETTINGS_KEY};
 use crate::domain::{
     compute_ingress_exposed_models, AccountPool, AgentBinding, AgentId, PoolStrategy,
-    PoolWorkspaceState, RunPoolSimulationInput, RunPoolSimulationResult, TargetAgentId,
-    UpdatePoolPatch,
+    PoolWorkspaceState, RunPoolSimulationInput, RunPoolSimulationResult, UpdatePoolPatch,
 };
 use crate::gateway::GatewayRuntime;
 use crate::storage::model_discovery::ProbeOutcome;
@@ -210,7 +209,7 @@ fn apply_or_unbind_agent_models(
 ) -> Result<(), String> {
     let mounted = vec![pool_id.to_string()];
     let exposed = compute_ingress_exposed_models(
-        TargetAgentId::from_id(agent_id.as_str()),
+        Some(agent_id),
         &mounted,
         default_model_key,
         pools,
@@ -270,7 +269,7 @@ fn fanout_rewire_agents_for_pool(
             continue;
         }
         let exposed = compute_ingress_exposed_models(
-            TargetAgentId::from_id(binding.agent_id.as_str()),
+            Some(&binding.agent_id),
             &binding.mounted_pool_ids,
             binding.default_model_key.as_deref(),
             &pools,
@@ -1195,7 +1194,7 @@ pub async fn bind_agent_to_plan_cmd(
         });
         let mounted = vec![pid.clone()];
         let exposed = compute_ingress_exposed_models(
-            TargetAgentId::from_id(agent_id.as_str()),
+            Some(&agent_id),
             &mounted,
             effective_default.as_deref(),
             &pools,
@@ -1435,7 +1434,7 @@ pub async fn repair_agent_drift_cmd(
         // 空方案不属于「漂移」：此时写配置只会产出一份空模型列表（上游根本读不了），
         // 拒绝并给出可执行提示，而不是让用户反复点「修复漂移」却始终是红标。
         let exposed = compute_ingress_exposed_models(
-            TargetAgentId::from_id(agent_id.as_str()),
+            Some(&agent_id),
             &existing.mounted_pool_ids,
             existing.default_model_key.as_deref(),
             &pools,

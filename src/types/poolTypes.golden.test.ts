@@ -45,7 +45,7 @@ const fixture = rawFixture as unknown as GoldenFixture;
  */
 const FRONTEND_ONLY_TYPES: Record<string, string> = {
   BuiltinAgentId:
-    "前端内置 Agent 联合类型包含入口插件 id（claude_code/minimax_code），Rust 侧对应开放 AgentId；字段级统一按 agent_id 比对",
+    "前端内置 Agent 联合类型包含入口插件 id（claude_code/minimax_code），Rust 侧内置封闭枚举 TargetAgentId 只含桌面/CLI 内置 Agent，其余走开放 AgentId；字段级统一按 agent_id 比对",
   TargetAgentId:
     "前端开放 Agent 标识（BuiltinAgentId | string），Rust 字段使用 AgentId；字段级统一按 agent_id 比对",
   PoolSceneTemplate: "仅前端 mock/模板使用，无 Rust 对应结构",

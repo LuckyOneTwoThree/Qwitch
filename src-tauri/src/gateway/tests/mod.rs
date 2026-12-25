@@ -3707,7 +3707,9 @@ async fn cross_protocol_parses_crlf_sse_frames() {
 async fn codex_unmatched_model_resolves_own_signin_and_forwards_upstream() {
     assert!(resolve_target_pool_and_model(
         &[],
-        Some(crate::domain::TargetAgentId::CodexDesktop),
+        Some(&crate::domain::AgentId::from(
+            crate::domain::TargetAgentId::CodexDesktop
+        )),
         "gpt-6-luna"
     )
     .is_none());

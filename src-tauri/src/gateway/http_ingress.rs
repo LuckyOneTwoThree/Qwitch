@@ -1428,16 +1428,21 @@ pub(super) async fn handle_http_connection(
         let resp = if let Some(secs) = cooldown_retry_after_secs {
             // 429 + Retry-After 是「可重试」语义：Claude Code / Codex / opencode 等
             // 客户端会按退避重试，而 503 往往被当成致命错误直接终止会话。
-            let friendly = format!("ERR_GATEWAY_COOLDOWN_RETRY|{} / {secs}", pool.name);
+            let friendly = format!(
+                "All accounts in pool {} are cooling down (about {secs}s until recovery). Retry shortly; if this persists, check pool quota and rate limits.",
+                pool.name
+            );
             let err = json!({
                 "error": {
                     "message": friendly,
                     "type": "rate_limit_cooldown",
                     "code": "cooldown",
+                    "error_code": "ERR_GATEWAY_COOLDOWN_RETRY",
                     "retry_after": secs,
                 },
                 "message": friendly,
                 "error_type": "rate_limit_cooldown",
+                "error_code": "ERR_GATEWAY_COOLDOWN_RETRY",
                 "retry_after": secs,
             });
             let retry_after = secs.to_string();
@@ -1453,7 +1458,8 @@ pub(super) async fn handle_http_connection(
             let err = json!({
                 "error": { "message": msg.clone(), "type": "no_available_account" },
                 "message": msg,
-                "hint": "ERR_GATEWAY_NO_ACCOUNT_HINT",
+                "hint": "Confirm the pool still has an available account for this model (not disabled or expired), or try again later",
+                "hint_code": "ERR_GATEWAY_NO_ACCOUNT_HINT",
             });
             write_http_response(
                 stream,
@@ -2930,8 +2936,9 @@ pub(super) async fn handle_http_connection(
         let resp = if !auth_expired_hits.is_empty() {
             let first_label = &auth_expired_hits[0].0;
             let first_reason = &auth_expired_hits[0].1;
-            let summary =
-                format!("ERR_GATEWAY_AUTH_EXPIRED_SUMMARY|{first_label} / {first_reason}");
+            let summary = format!(
+                "Credentials expired ({first_label}): {first_reason}. Sign in again or re-import this account."
+            );
             let payload = serde_json::json!({
                 "error": {
                     "message": summary,
@@ -2939,9 +2946,11 @@ pub(super) async fn handle_http_connection(
                 },
                 "message": summary,
                 "error_type": "auth_expired",
+                "error_code": "ERR_GATEWAY_AUTH_EXPIRED_SUMMARY",
                 "account": first_label,
                 "reason": first_reason,
-                "hint": "ERR_GATEWAY_AUTH_EXPIRED_HINT",
+                "hint": "Sign in again in the corresponding client to refresh temporary credentials, then re-import the account in Qwitch",
+                "hint_code": "ERR_GATEWAY_AUTH_EXPIRED_HINT",
             })
             .to_string();
             write_http_response(
@@ -2954,7 +2963,7 @@ pub(super) async fn handle_http_connection(
             .await
         } else {
             // 抽一条最具体的失败明细，让客户端直接看到真实原因。
-            let summary = format!("ERR_GATEWAY_ALL_CANDIDATES_FAILED_SUMMARY|{first_detail}");
+            let summary = format!("All candidate accounts failed: {first_detail}");
             // 全部失败且失败明细清一色是豆包内容审核话术：这是**请求内容**被上游概率性
             // 审核拦截，不是账号坏了、也不是网关挂了。给客户端一个可区分的 error_type，
             // 免得用户以为要去重新登录，也免得把审核话术当成正常回复显示。
@@ -2967,7 +2976,8 @@ pub(super) async fn handle_http_connection(
                     "message": crate::gateway::doubao::DOUBAO_MODERATION_ERROR,
                     "error_type": "content_filter",
                     "detail": first_detail,
-                    "hint": "ERR_GATEWAY_MODERATION_HINT",
+                    "hint": "All candidate accounts were blocked by Doubao content moderation (each was retried). Shorten or rewrite the prompt and retry, or switch models.",
+                    "hint_code": "ERR_GATEWAY_MODERATION_HINT",
                 })
                 .to_string();
                 write_http_response(
@@ -2986,8 +2996,10 @@ pub(super) async fn handle_http_connection(
                     },
                     "message": summary,
                     "error_type": "all_candidates_failed",
+                    "error_code": "ERR_GATEWAY_ALL_CANDIDATES_FAILED_SUMMARY",
                     "detail": first_detail,
-                    "hint": "ERR_GATEWAY_ALL_FAILED_HINT",
+                    "hint": "Common causes: upstream account rate limiting or full concurrent sessions, expired credentials, or a model mapping mismatch.",
+                    "hint_code": "ERR_GATEWAY_ALL_FAILED_HINT",
                 })
                 .to_string();
                 write_http_response(

@@ -1495,7 +1495,8 @@ fn phase0_agent_wiring_snippets_match_golden() {
             false,
         );
         let rendered = format!("=== BEFORE ===\n{before}\n=== AFTER ===\n{after}\n")
-            .replace(&agent_token(agent), "qwitch-bind-phase0-FIXED");
+            .replace(&agent_token(agent), "qwitch-bind-phase0-FIXED")
+            .replace("\r\n", "\n");
 
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/agent_wiring")

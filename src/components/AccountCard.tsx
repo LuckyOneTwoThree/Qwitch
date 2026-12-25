@@ -526,10 +526,12 @@ export const AccountCard = React.memo(function AccountCard({
                 </p>
                 {account.latestQuota?.planName && (
                   <span
-                    title={t("card.planTitle", { plan: account.latestQuota.planName })}
+                    title={t("card.planTitle", {
+                      plan: localizeBackendError(account.latestQuota.planName),
+                    })}
                     className="shrink-0 text-label-xs font-medium whitespace-nowrap text-zinc-500 dark:text-zinc-400"
                   >
-                    · {account.latestQuota.planName}
+                    · {localizeBackendError(account.latestQuota.planName)}
                   </span>
                 )}
                 </div>
@@ -642,7 +644,7 @@ export const AccountCard = React.memo(function AccountCard({
                                   : undefined
                               }
                             >
-                              {primaryBucket.label}
+                              {localizeBackendError(primaryBucket.label)}
                             </span>
                             {isQoderClaimBucket && (
                               <span
@@ -686,7 +688,7 @@ export const AccountCard = React.memo(function AccountCard({
                         {!isBalanceOnlyBucket && (
                           <div
                             role="progressbar"
-                            aria-label={`${displayLabel} ${primaryBucket.label}`}
+                            aria-label={`${displayLabel} ${localizeBackendError(primaryBucket.label)}`}
                             aria-valuenow={pct}
                             aria-valuemin={0}
                             aria-valuemax={100}
@@ -720,7 +722,7 @@ export const AccountCard = React.memo(function AccountCard({
                     className="flex items-center justify-between gap-2 rounded-lg bg-zinc-100/65 px-3 py-1.5 text-meta dark:bg-white/[0.04]"
                   >
                     <span className="truncate text-zinc-600 dark:text-zinc-400">
-                      {bucket.label}
+                      {localizeBackendError(bucket.label)}
                     </span>
                     <span className="shrink-0 whitespace-nowrap font-medium tabular-nums text-zinc-800 dark:text-zinc-200">
                       {formatQuotaNumber(bucket.remaining)} {bucket.unit}

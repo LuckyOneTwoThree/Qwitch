@@ -30,6 +30,7 @@ import { formatRelativeSyncTime, isSnapshotStale } from "../../domain/time";
 import { getToolBrandMeta } from "../../domain/toolRegistry";
 import { accountDisplayLabel } from "../../domain/accountLabel";
 import { formatDateTime, formatTime, t, useI18n } from "../../i18n";
+import { localizeBackendError } from "../../i18n/backendErrors";
 import type { MessageKey } from "../../i18n";
 import {
   LEDGER_TONE_DOT,
@@ -73,7 +74,7 @@ function BucketRow({ quota }: { quota: LedgerQuotaView }) {
     <div className="py-2 first:pt-0 last:pb-0">
       <div className="flex items-baseline justify-between gap-2">
         <span className="truncate text-label-xs text-zinc-600 dark:text-zinc-300">
-          {quota.bucketLabel}
+          {localizeBackendError(quota.bucketLabel)}
         </span>
         <span className="shrink-0 whitespace-nowrap text-label-sm font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
           {formatQuotaNumber(quota.remaining ?? 0)}
@@ -450,7 +451,9 @@ export function AccountDrawer({
               {account.latestQuota?.planName && (
                 <>
                   <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600">·</span>
-                  <span className="truncate">{account.latestQuota.planName}</span>
+                  <span className="truncate">
+                    {localizeBackendError(account.latestQuota.planName)}
+                  </span>
                 </>
               )}
               <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600">·</span>

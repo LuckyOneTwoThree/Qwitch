@@ -21,6 +21,7 @@ import { useVirtualList } from "../ui/useVirtualList";
 import { isManualClaimOnlyTool } from "../../domain/selectors";
 import { formatRelativeSyncTime, isSnapshotStale } from "../../domain/time";
 import { useI18n } from "../../i18n";
+import { localizeBackendError } from "../../i18n/backendErrors";
 import { accountDisplayLabel } from "../../domain/accountLabel";
 import {
   LEDGER_TONE_DOT,
@@ -412,7 +413,7 @@ export function AccountLedger({
               <span role="gridcell" className="ledger-col-tier items-center">
                 {account.latestQuota?.planName ? (
                   <span className="truncate text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                    {account.latestQuota.planName}
+                    {localizeBackendError(account.latestQuota.planName)}
                   </span>
                 ) : (
                   <span className="text-xs text-zinc-400 dark:text-zinc-600">—</span>

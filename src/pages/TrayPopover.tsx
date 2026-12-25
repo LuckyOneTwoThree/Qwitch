@@ -1129,7 +1129,7 @@ export function TrayPopover({
                               </span>
                               {acc.latestQuota?.planName && (
                                 <span className="shrink-0 text-label-xs text-zinc-500 dark:text-zinc-400">
-                                  · {acc.latestQuota.planName}
+                                  · {localizeBackendError(acc.latestQuota.planName)}
                                 </span>
                               )}
                             </div>
@@ -1204,7 +1204,7 @@ export function TrayPopover({
                               <div className="flex items-center justify-between gap-2 text-label-xs">
                                 <span className="flex min-w-0 items-center gap-1">
                                   <span className="truncate text-zinc-500 dark:text-zinc-400">
-                                    {firstBucket.label}
+                                    {localizeBackendError(firstBucket.label)}
                                   </span>
                                   {quotaStale && (
                                     <span
@@ -1241,7 +1241,7 @@ export function TrayPopover({
                               {pct !== null && (
                                 <div
                                   role="progressbar"
-                                  aria-label={`${accountDisplayLabel(acc, t, adapters)} ${firstBucket.label}`}
+                                  aria-label={`${accountDisplayLabel(acc, t, adapters)} ${localizeBackendError(firstBucket.label)}`}
                                   aria-valuenow={pct}
                                   aria-valuemin={0}
                                   aria-valuemax={100}

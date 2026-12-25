@@ -136,4 +136,22 @@ describe("formatLogMessage", () => {
     expect(formatLogMessage(log, "en")).toBe("主力号 今日已领取，幂等校验自动跳过");
   });
 
+  it("localizes encoded failure messages in Chinese locales", () => {
+    const failed = makeLog({
+      resultStatus: "failed",
+      errorCode: "INTERNAL_ERROR",
+      messageKey: "log.msg.operationFailed",
+      messageParams: JSON.stringify({ label: "主力号" }),
+      messageSanitized: "ERR_ACCOUNT_QUERY_FAILED|主力号 / boom",
+    });
+
+    const zh = formatLogMessage(failed, "zh-CN");
+    expect(zh).toContain("查询失败");
+    expect(zh).not.toContain("ERR_ACCOUNT_QUERY_FAILED");
+
+    const tw = formatLogMessage(failed, "zh-TW");
+    expect(tw).toContain("查詢失敗");
+    expect(tw).not.toContain("ERR_ACCOUNT_QUERY_FAILED");
+  });
+
 });

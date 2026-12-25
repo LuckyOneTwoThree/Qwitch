@@ -208,6 +208,51 @@ describe("模型目录探测结果的如实反馈", () => {
     expect(message).toContain("失败 1 个账号");
   });
 
+  it("探测失败原因是后端 ERR 码时渲染为本地化文案，不泄漏原始码", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_pool_workspace_state") return EMPTY_WORKSPACE;
+      if (cmd === "ensure_upstream_models_cmd") {
+        return {
+          probedCount: 0,
+          skippedCount: 0,
+          liveCount: 0,
+          fallbackCount: 0,
+          failedCount: 0,
+        };
+      }
+      if (cmd === "refresh_upstream_models_cmd") {
+        return {
+          workspace: EMPTY_WORKSPACE,
+          probedCount: 1,
+          liveCount: 0,
+          fallbackCount: 0,
+          failedCount: 1,
+          items: [
+            probeItem({
+              source: "catalog",
+              modelCount: 0,
+              error: "ERR_MODEL_DISCOVERY_API_KEY_REQUIRED",
+            }),
+          ],
+        };
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const onToast = vi.fn();
+    const { result } = renderHook(() => usePoolPrototype(), {
+      wrapper: createWrapper(onToast),
+    });
+
+    await act(async () => {
+      await result.current.refreshUpstreamModels();
+    });
+
+    const [message] = onToast.mock.calls[0];
+    expect(message).toContain("请先输入或添加一把 API Key 再测试连接");
+    expect(message).not.toContain("ERR_MODEL_DISCOVERY_API_KEY_REQUIRED");
+  });
+
   it("启动时自动触发一次 TTL 感知的探测", async () => {
     const { result } = renderHook(() => usePoolPrototype(), {
       wrapper: createWrapper(),

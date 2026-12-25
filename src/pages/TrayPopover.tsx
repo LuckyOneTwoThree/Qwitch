@@ -881,10 +881,10 @@ export function TrayPopover({
                         </div>
                         {boundPlan && (
                           <div
-                            title={`${boundPlan.name} · ${tn("tray.modelCount", exposed.length)}`}
+                            title={`${localizeBackendError(boundPlan.name)} · ${tn("tray.modelCount", exposed.length)}`}
                             className="mt-0.5 flex items-center gap-1.5 pl-5 text-label-xs text-zinc-500 dark:text-zinc-400"
                           >
-                            <span className="truncate">{boundPlan.name}</span>
+                            <span className="truncate">{localizeBackendError(boundPlan.name)}</span>
                             <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-80">
                               · {exposed.length}m
                             </span>

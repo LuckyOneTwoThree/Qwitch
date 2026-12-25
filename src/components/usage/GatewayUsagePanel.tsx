@@ -530,7 +530,7 @@ export function GatewayUsagePanel({
       items.push(getAgentDisplayName(agentFilter, agentFilter));
     }
     if (poolFilter !== "all") {
-      items.push(pools.find((p) => p.id === poolFilter)?.name ?? poolFilter);
+      items.push(localizeBackendError(pools.find((p) => p.id === poolFilter)?.name ?? poolFilter));
     }
     return items;
   }, [agentFilter, poolFilter, pools, toolFilter, toolOptions]);

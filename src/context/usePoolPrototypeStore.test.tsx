@@ -227,7 +227,27 @@ describe("usePoolPrototypeStore v2", () => {
     });
     expect(result.current.pools.some((p) => p.id === sharedPlanId)).toBe(false);
     expect(result.current.pools.find((p) => p.id === planIdOf(result, "opencode")) ?? null).toBeNull();
-  });});
+  });
+
+  it("删除方案提示本地化方案名，不泄漏原始 ERR 码", async () => {
+    const onToast = vi.fn();
+    const { result } = renderHook(() => usePoolPrototype(), {
+      wrapper: createWrapper(onToast),
+    });
+    let planId = "";
+    await act(async () => {
+      const created = await result.current.createRoutingPlan("ERR_POOL_AGENT_PLAN_NAME|Codex");
+      planId = created!.id;
+    });
+    onToast.mockClear();
+    act(() => {
+      result.current.deletePool(planId);
+    });
+    const [message] = onToast.mock.calls[0];
+    expect(message).toContain("Codex 方案");
+    expect(message).not.toContain("ERR_");
+  });
+});
 
 describe("未落库模型勾选的重放", () => {
   const makePool = (): AccountPool => ({

@@ -1,8 +1,25 @@
 // @vitest-environment jsdom
+import { useEffect, useRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { PoolPrototypeProvider } from "../../context/usePoolPrototypeStore";
+import { PoolPrototypeProvider, usePoolPrototype } from "../../context/usePoolPrototypeStore";
 import { AgentBindingsView } from "./AgentBindingsView";
+
+function SeededBindingsView() {
+  const { createRoutingPlan } = usePoolPrototype();
+  const [ready, setReady] = useState(false);
+  const startedRef = useRef(false);
+  useEffect(() => {
+    if (startedRef.current) return;
+    startedRef.current = true;
+    void createRoutingPlan("ERR_POOL_AGENT_PLAN_NAME|Codex", {
+      description: "ERR_POOL_AGENT_DEDICATED_DESC|Codex",
+    }).then((created) => {
+      if (created) setReady(true);
+    });
+  }, [createRoutingPlan]);
+  return ready ? <AgentBindingsView /> : null;
+}
 
 describe("AgentBindingsView (Dual-Workspace: Agent 接入 | 调度方案)", () => {
   afterEach(() => {
@@ -166,5 +183,45 @@ describe("AgentBindingsView (Dual-Workspace: Agent 接入 | 调度方案)", () =
     // Verify wrapping source switcher and compact agent avatar stack exist
     expect(screen.getByTestId("plan-source-switcher")).toBeTruthy();
     expect(screen.getByTestId("plan-header-agent-avatars")).toBeTruthy();
+  });
+
+  it("本地化方案名与删除确认标题，不泄漏原始 ERR 码", async () => {
+    renderView();
+
+    fireEvent.click(screen.getByTestId("agent-new-plan-btn"));
+    const nameInput = screen.getByLabelText(/方案名称/);
+    fireEvent.change(nameInput, { target: { value: "ERR_POOL_AGENT_PLAN_NAME|Codex" } });
+    fireEvent.click(screen.getByRole("button", { name: /创建方案/ }));
+
+    expect((await screen.findAllByText("Codex 方案")).length).toBeGreaterThanOrEqual(2);
+    expect(document.body.textContent).not.toContain("ERR_");
+
+    fireEvent.click(screen.getByRole("radio", { name: /调度方案/ }));
+    expect(await screen.findByTestId("routing-plans-workspace")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("ERR_");
+
+    fireEvent.click(screen.getByRole("button", { name: "删除此方案" }));
+    expect(screen.getByText("删除方案「Codex 方案」？")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("ERR_");
+  });
+
+  it("本地化方案描述中的后端 ERR 码", async () => {
+    render(
+      <PoolPrototypeProvider>
+        <SeededBindingsView />
+      </PoolPrototypeProvider>
+    );
+
+    expect(await screen.findByTestId("agents-workspace")).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: /调度方案/ }));
+    expect(await screen.findByTestId("routing-plans-workspace")).toBeTruthy();
+
+    const planOption = screen.getByRole("option", { name: /Codex 方案/ });
+    fireEvent.click(planOption);
+
+    expect(
+      screen.getByTitle("直接为 Codex 配置订阅工具、开放模型与同工具主备调度")
+    ).toBeTruthy();
+    expect(document.body.textContent).not.toContain("ERR_");
   });
 });

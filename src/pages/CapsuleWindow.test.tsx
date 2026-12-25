@@ -1039,4 +1039,58 @@ describe("CapsuleWindow", () => {
       expect(apiMocks.cockpitSelectPlan).toHaveBeenLastCalledWith("pool-1", "claude_code");
     });
   });
+
+  it("本地化方案名与额度文案中的后端 ERR 码，不泄漏原始码", () => {
+    const base = singleAgentSnapshot();
+    const snap: CockpitSnapshot = {
+      ...base,
+      connectedAgents: [
+        {
+          ...base.connectedAgents![0],
+          activePoolName: "ERR_POOL_DEFAULT_PLAN_NAME",
+          activeQuotaText: "ERR_POOL_QUOTA_API_KEY",
+        },
+      ],
+      bottleneck: {
+        ...base.bottleneck!,
+        quotaText: "ERR_POOL_QUOTA_REMAINING|10 积分",
+        sameModelAlternatives: [
+          {
+            ...base.bottleneck!.sameModelAlternatives[0],
+            quotaText: "ERR_POOL_QUOTA_NOT_REFRESHED",
+          },
+        ],
+      },
+      miniAccounts: [
+        {
+          ...base.miniAccounts![0],
+          quotaText: "ERR_POOL_QUOTA_API_KEY",
+        },
+      ],
+      activeAlerts: [
+        {
+          id: "al-err",
+          kind: "low_quota",
+          dedupKey: "low:err",
+          poolId: "pool-1",
+          modelId: "gpt-5",
+          accountId: "acc-1",
+          toolId: "trae_cn",
+          accountLabel: "Primary-A1",
+          bucketLabel: "ERR_POOL_QUOTA_API_KEY",
+          remainingPercent: 12,
+          quotaText: "ERR_POOL_QUOTA_NOT_REFRESHED",
+          createdAtMs: Date.now(),
+        },
+      ],
+    };
+
+    render(<CapsuleWindow initialSnapshot={snap} initialMode="expanded" previewMode />);
+
+    expect(document.body.textContent).not.toContain("ERR_");
+    expect(screen.getAllByText(/默认方案/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/API 密钥/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/尚未刷新额度/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/剩余 10 积分/).length).toBeGreaterThan(0);
+  });
 });

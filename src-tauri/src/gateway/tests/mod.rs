@@ -5935,18 +5935,35 @@ fn derive_conversation_fingerprint_includes_stable_session_dimensions() {
         derive_conversation_fingerprint("zcode", &multi),
         derive_conversation_fingerprint("zcode", &with_user)
     );
-    // metadata 键顺序不影响指纹。
+    // 稳定 metadata 键顺序不影响指纹。
     let meta_ab = req(
-        Some(json!({"metadata": {"a": 1, "b": 2}})),
+        Some(json!({"metadata": {"session_id": "s1", "thread_id": "t1"}})),
         vec![IrPart::Text(text.into())],
     );
     let meta_ba = req(
-        Some(json!({"metadata": {"b": 2, "a": 1}})),
+        Some(json!({"metadata": {"thread_id": "t1", "session_id": "s1"}})),
         vec![IrPart::Text(text.into())],
     );
     assert_eq!(
         derive_conversation_fingerprint("zcode", &meta_ab),
         derive_conversation_fingerprint("zcode", &meta_ba)
+    );
+    // 逐请求变化的 metadata（request_id / timestamp）不得让同一会话指纹漂移。
+    let meta_req_1 = req(
+        Some(json!({"metadata": {"request_id": "r1", "timestamp": 100}})),
+        vec![IrPart::Text(text.into())],
+    );
+    let meta_req_2 = req(
+        Some(json!({"metadata": {"request_id": "r2", "timestamp": 200}})),
+        vec![IrPart::Text(text.into())],
+    );
+    assert_eq!(
+        derive_conversation_fingerprint("zcode", &meta_req_1),
+        derive_conversation_fingerprint("zcode", &meta_req_2)
+    );
+    assert_eq!(
+        derive_conversation_fingerprint("zcode", &meta_req_1),
+        Some(fp_base.clone())
     );
     assert_ne!(
         derive_conversation_fingerprint("zcode", &with_user),

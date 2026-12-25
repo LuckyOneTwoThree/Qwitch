@@ -233,9 +233,33 @@ pub(super) fn derive_conversation_fingerprint(
                 hasher.update(v.as_bytes());
             }
         }
-        if let Some(meta) = body.get("metadata").filter(|v| v.is_object()) {
-            hasher.update(b"\0metadata\0");
-            hash_json_canonical(&mut hasher, meta);
+        if let Some(meta) = body.get("metadata").and_then(Value::as_object) {
+            // 只纳入有跨轮稳定契约的元数据字段；request_id / timestamp 等逐请求字段
+            // 若参与哈希会让同一会话每轮换指纹，反而打掉账号亲和与上游 session_id。
+            const STABLE_METADATA_KEYS: &[&str] = &[
+                "session_id",
+                "sessionId",
+                "conversation_id",
+                "conversationId",
+                "thread_id",
+                "threadId",
+                "user_id",
+                "account_id",
+            ];
+            let mut stable: Vec<(&String, &Value)> = meta
+                .iter()
+                .filter(|(k, _)| STABLE_METADATA_KEYS.contains(&k.as_str()))
+                .collect();
+            if !stable.is_empty() {
+                stable.sort_by(|a, b| a.0.cmp(b.0));
+                hasher.update(b"\0metadata\0");
+                for (key, value) in stable {
+                    hasher.update((key.len() as u64).to_be_bytes());
+                    hasher.update(key.as_bytes());
+                    hasher.update(b":");
+                    hash_json_canonical(&mut hasher, value);
+                }
+            }
         }
     }
     let digest = hasher.finalize();

@@ -695,7 +695,11 @@ export function ApiAssetsView({
                           )}
                           {provider.lastTestStatus === "failed" && (
                             <span
-                              title={provider.lastTestError}
+                              title={
+                                provider.lastTestError
+                                  ? localizeBackendError(provider.lastTestError)
+                                  : undefined
+                              }
                               className="badge badge-warn gap-1"
                             >
                               <ShieldAlert className="h-3 w-3" aria-hidden="true" />

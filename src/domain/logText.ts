@@ -1,5 +1,5 @@
 import { t, type MessageKey, type ResolvedLocale } from "../i18n";
-import { localizeBackendError, localizeEmbeddedBackendError } from "../i18n/backendErrors";
+import { localizeEmbeddedBackendError } from "../i18n/backendErrors";
 import { unifiedErrorLabel } from "../i18n/unifiedErrors";
 import type { ActionLogItem } from "../types/qwitch";
 
@@ -21,10 +21,10 @@ export function formatLogMessage(log: ActionLogItem, locale: ResolvedLocale): st
   // 原文仍保留在行的 title 属性里可查。
   if (log.messageKey === FAILED_KEY) {
     if (locale === "zh-CN" || locale === "zh-TW") {
-      return localizeBackendError(log.messageSanitized, 0, locale);
+      return localizeEmbeddedBackendError(log.messageSanitized, locale);
     }
     const label = parseParams(log.messageParams)?.label;
-    if (!label) return localizeBackendError(log.messageSanitized, 0, locale);
+    if (!label) return localizeEmbeddedBackendError(log.messageSanitized, locale);
     const summary = t(FAILED_KEY as MessageKey, { label }, locale);
     return log.errorCode ? `${summary} · ${unifiedErrorLabel(log.errorCode, locale)}` : summary;
   }

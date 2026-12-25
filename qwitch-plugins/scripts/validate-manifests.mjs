@@ -200,7 +200,16 @@ function validateBrand(pluginDir, manifest, fail) {
     fail("brand.icon 必须是非空字符串");
     return;
   }
-  if (icon.startsWith("data:") || icon.startsWith("http://") || icon.startsWith("https://")) return;
+  if (icon.startsWith("data:")) {
+    if (!/^data:image\/(png|jpeg|webp|gif|svg\+xml|x-icon|vnd\.microsoft\.icon);/i.test(icon)) {
+      fail("brand.icon data URI 仅允许安全图片 MIME 类型");
+    }
+    return;
+  }
+  if (/^https:\/\//i.test(icon)) return;
+  if (/^http:\/\//i.test(icon)) {
+    fail("brand.icon 不允许明文 http://，请改用 https://、data:image/ 或插件内相对路径");
+  }
   if (icon.startsWith("/")) {
     fail("外部插件 brand.icon 不能引用主程序绝对路径，请使用插件内相对路径");
     return;

@@ -23,6 +23,8 @@ export interface VirtualListResult {
   virtualized: boolean;
   start: number;
   end: number;
+  /** 视口内首个可见行索引（不含 overscan），用于吸顶表头与向上滚动补偿。 */
+  firstVisible: number;
   topSpacer: number;
   bottomSpacer: number;
   /** 行偏移前缀和（长度 count + 1），供调用方按任意行集合自行排布占位。 */
@@ -108,7 +110,7 @@ export function useVirtualList({
   estimateRef.current = estimateHeight;
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
-  const rangeRef = useRef({ start: 0, end: count });
+  const rangeRef = useRef({ start: 0, end: count, firstVisible: 0 });
   const offsetsRef = useRef<number[]>([0]);
 
   const applyLayout = useCallback((next: LayoutState) => {
@@ -129,6 +131,14 @@ export function useVirtualList({
   const measureLayout = useCallback(() => {
     const list = listRef.current;
     if (!list) return;
+    // keep-alive 隐藏页签（display:none / [hidden]）下 rect 会塌陷成 0x0，
+    // 若继续计算会把 listTop 误写成负值并在滚动其他页签时白白重渲染。
+    if (
+      Boolean(list.closest("[hidden]")) ||
+      (typeof getComputedStyle === "function" && getComputedStyle(list).display === "none")
+    ) {
+      return;
+    }
     const scrollParent = findScrollParent(list);
     const listRect = list.getBoundingClientRect();
     if (scrollParent) {
@@ -170,8 +180,8 @@ export function useVirtualList({
       const index = keysRef.current.indexOf(key);
       const oldHeight = prev ?? (index >= 0 ? estimateFor(index) : height);
       heightsRef.current.set(key, height);
-      // 视口上方的行高度变化会把下方内容顶走；补偿滚动偏移保持视口稳定。
-      if (index >= 0 && index < rangeRef.current.start) {
+      // 视口上方的行（含 overscan）高度变化会把下方内容顶走；补偿滚动偏移保持视口稳定。
+      if (index >= 0 && index < rangeRef.current.firstVisible) {
         adjustScroll(height - oldHeight);
       }
       if (bumpScheduledRef.current) return;
@@ -240,6 +250,7 @@ export function useVirtualList({
 
   let start = 0;
   let end = count;
+  let firstVisible = 0;
   if (virtualized && count > 0) {
     const viewportHeight = layout.viewportHeight || DEFAULT_VIEWPORT_HEIGHT;
     const relativeScroll = layout.scrollTop - layout.listTop;
@@ -248,9 +259,11 @@ export function useVirtualList({
     const total = offsets[count];
     if (visibleEnd <= 0) {
       start = 0;
+      firstVisible = 0;
       end = Math.min(count, overscan * 2);
     } else if (visibleStart >= total) {
       start = Math.max(0, count - overscan * 2);
+      firstVisible = count;
       end = count;
     } else {
       let lo = 0;
@@ -261,6 +274,7 @@ export function useVirtualList({
         else hi = mid;
       }
       const first = lo;
+      firstVisible = first;
       lo = first;
       hi = count - 1;
       while (lo < hi) {
@@ -273,7 +287,7 @@ export function useVirtualList({
       end = Math.min(count, last + 1 + overscan);
     }
   }
-  rangeRef.current = { start, end };
+  rangeRef.current = { start, end, firstVisible };
 
   const totalHeight = offsets[count] ?? 0;
   const topSpacer = virtualized ? (offsets[start] ?? 0) : 0;
@@ -314,6 +328,13 @@ export function useVirtualList({
     if (!virtualized) return;
     measureLayout();
   }, [virtualized, count, measureLayout]);
+
+  useEffect(() => {
+    return () => {
+      observerRef.current?.disconnect();
+      observerRef.current = null;
+    };
+  }, []);
 
   const scrollToIndex = useCallback(
     (index: number, align: "start" | "center" | "nearest" = "nearest") => {
@@ -369,6 +390,7 @@ export function useVirtualList({
     virtualized,
     start,
     end,
+    firstVisible,
     topSpacer,
     bottomSpacer,
     offsets,

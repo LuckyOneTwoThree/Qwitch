@@ -199,7 +199,7 @@ export function GatewayUsagePanel({
    */
   refreshToken?: number;
 }) {
-  const { t, formatNumber } = useI18n();
+  const { t, formatNumber, resolvedLocale } = useI18n();
   const { showToast } = useToastActions();
   const qwitchCtx = useOptionalQwitch();
   const apiProviders = useMemo(() => qwitchCtx?.apiProviders ?? [], [qwitchCtx?.apiProviders]);
@@ -436,7 +436,10 @@ export function GatewayUsagePanel({
     if (!overview) return [];
     switch (dimTab) {
       case "pool":
-        return overview.byPool;
+        return overview.byPool.map((row) => ({
+          ...row,
+          label: localizeBackendError(row.label, 0, resolvedLocale),
+        }));
       case "agent":
         return overview.byAgent;
       case "model":
@@ -449,9 +452,12 @@ export function GatewayUsagePanel({
           label: getToolBrandMeta(row.toolId).name || row.toolId,
         }));
       default:
-        return overview.byAccount;
+        return overview.byAccount.map((row) => ({
+          ...row,
+          label: localizeBackendError(row.label, 0, resolvedLocale),
+        }));
     }
-  }, [dimTab, overview]);
+  }, [dimTab, overview, resolvedLocale]);
 
   const maxRowTokens = useMemo(
     () => Math.max(1, ...activeRows.map((r) => r.totalTokens + r.estimatedTokens)),

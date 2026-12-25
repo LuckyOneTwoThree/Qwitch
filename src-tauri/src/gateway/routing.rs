@@ -186,11 +186,17 @@ pub(super) fn diagnose_unmatched_model(pools: &[AccountPool], raw_model: &str) -
 
 /// 构造「请求的模型没有可用出口」的 404 响应体。
 pub(super) fn unmatched_model_body(pools: &[AccountPool], raw_model: &str) -> String {
-    let msg = diagnose_unmatched_model(pools, raw_model);
+    let code = diagnose_unmatched_model(pools, raw_model);
+    let msg = super::sse_frames::gateway_client_error_message(&code);
     json!({
-        "error": { "message": msg, "type": "model_not_available" },
+        "error": {
+            "message": msg,
+            "type": "model_not_available",
+            "error_code": code,
+        },
         "message": msg,
         "hint": msg,
+        "error_code": code,
     })
     .to_string()
 }

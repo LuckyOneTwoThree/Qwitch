@@ -209,16 +209,44 @@ fn validate_manifest_semantics(manifest: &PluginManifest, dir: &Path) -> Result<
 
 /// 外部插件 `brand.icon` 校验：与 `validate-manifests.mjs` 的 `validateBrand` 对齐。
 ///
-/// 允许 `data:` / `http(s)://` 内联图标，其余必须是插件目录内的相对路径，
-/// 且文件存在、为普通文件、体积不超过 manifest 上限。
+/// 允许安全图片 MIME 的 `data:image/...` 与 `https://` 内联图标（拒绝明文 `http://` 与非图片 `data:`），
+/// 其余必须是插件目录内的相对路径，且文件存在、为普通文件、体积不超过 manifest 上限。
+fn is_allowed_data_image_uri(icon: &str) -> bool {
+    let lower = icon.to_ascii_lowercase();
+    const ALLOWED_PREFIXES: &[&str] = &[
+        "data:image/png;",
+        "data:image/jpeg;",
+        "data:image/webp;",
+        "data:image/gif;",
+        "data:image/svg+xml;",
+        "data:image/x-icon;",
+        "data:image/vnd.microsoft.icon;",
+    ];
+    ALLOWED_PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
 fn validate_brand_icon(dir: &Path, plugin_id: &str, icon: &str) -> Result<(), String> {
     if icon.trim().is_empty() {
         return Err(format!(
             "ERR_PLUGIN_MANIFEST_INVALID|{plugin_id}: brand.icon must be a non-empty string"
         ));
     }
-    if icon.starts_with("data:") || icon.starts_with("http://") || icon.starts_with("https://") {
+    let lower = icon.to_ascii_lowercase();
+    if lower.starts_with("data:") {
+        if is_allowed_data_image_uri(icon) {
+            return Ok(());
+        }
+        return Err(format!(
+            "ERR_PLUGIN_MANIFEST_INVALID|{plugin_id}: brand.icon data URI must use a safe image MIME type"
+        ));
+    }
+    if lower.starts_with("https://") {
         return Ok(());
+    }
+    if lower.starts_with("http://") {
+        return Err(format!(
+            "ERR_PLUGIN_MANIFEST_INVALID|{plugin_id}: brand.icon must use https://, data:image/, or a plugin-relative path (got cleartext http://)"
+        ));
     }
     if icon.starts_with('/') || icon.starts_with('\\') || Path::new(icon).is_absolute() {
         return Err(format!(
@@ -249,6 +277,52 @@ fn validate_brand_icon(dir: &Path, plugin_id: &str, icon: &str) -> Result<(), St
         ));
     }
     Ok(())
+}
+
+/// 将外部插件清单中的相对路径 `brand.icon` 解析并内联为 `data:image/...;base64,...`，
+/// 避免 WebView 按应用源路径请求造成 404。非相对路径或校验未通过时返回 `None`。
+pub fn resolve_plugin_brand_icon(plugin_dir: &Path, icon: &str) -> Option<String> {
+    let trimmed = icon.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("data:") || lower.starts_with("https://") || lower.starts_with("http://") {
+        return None;
+    }
+    let rel = Path::new(trimmed);
+    if rel.is_absolute()
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || rel
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return None;
+    }
+    let abs = plugin_dir.join(rel);
+    let meta = std::fs::symlink_metadata(&abs).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    let mime = match abs
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("svg") => "image/svg+xml",
+        Some("ico") => "image/x-icon",
+        _ => return None,
+    };
+    let bytes = std::fs::read(&abs).ok()?;
+    use base64::Engine as _;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Some(format!("data:{mime};base64,{encoded}"))
 }
 
 /// manifest 顶层已知字段集合（与 `PluginManifest` 的 camelCase 序列化名一致）。
@@ -652,7 +726,36 @@ pub fn stage_dir_plugin(
     res
 }
 
-pub fn commit_staged_plugin(staged: StagedPlugin, data_dir: &Path) -> Result<PathBuf, String> {
+/// 已落盘但尚未完成数据库与注册表提交的外部插件句柄。
+/// 若后续 DB/Registry 提交失败，调用 [`restore_backup`] 可原子恢复旧版本目录；
+/// 全部成功后调用 [`commit_cleanup`] 删除备份目录。
+pub struct CommittedPlugin {
+    pub final_dir: PathBuf,
+    backup_dir: Option<PathBuf>,
+}
+
+impl CommittedPlugin {
+    pub fn commit_cleanup(mut self) {
+        if let Some(bak) = self.backup_dir.take() {
+            let _ = std::fs::remove_dir_all(bak);
+        }
+    }
+
+    pub fn restore_backup(mut self) {
+        crate::adapter::external::invalidate_adapter_hash_cache(&self.final_dir);
+        let _ = std::fs::remove_dir_all(&self.final_dir);
+        if let Some(bak) = self.backup_dir.take() {
+            if bak.exists() {
+                let _ = std::fs::rename(&bak, &self.final_dir);
+            }
+        }
+    }
+}
+
+pub fn commit_staged_plugin_guarded(
+    staged: StagedPlugin,
+    data_dir: &Path,
+) -> Result<CommittedPlugin, String> {
     if let Err(err) = check_installed_slug_collision(data_dir, &staged.manifest.id) {
         let _ = std::fs::remove_dir_all(&staged.staging_dir);
         return Err(err);
@@ -684,11 +787,18 @@ pub fn commit_staged_plugin(staged: StagedPlugin, data_dir: &Path) -> Result<Pat
         return Err(format!("ERR_PLUGIN_STAGE_FAILED|{e}"));
     }
 
-    if let Some(bak) = backup_dir {
-        let _ = std::fs::remove_dir_all(&bak);
-    }
     // 覆盖安装后目录内容已变化，主动失效旧的内容哈希缓存。
     crate::adapter::external::invalidate_adapter_hash_cache(&final_dir);
+    Ok(CommittedPlugin {
+        final_dir,
+        backup_dir,
+    })
+}
+
+pub fn commit_staged_plugin(staged: StagedPlugin, data_dir: &Path) -> Result<PathBuf, String> {
+    let committed = commit_staged_plugin_guarded(staged, data_dir)?;
+    let final_dir = committed.final_dir.clone();
+    committed.commit_cleanup();
     Ok(final_dir)
 }
 
@@ -1184,11 +1294,17 @@ mod tests {
             vec!["wireProtocol".to_string(), "zeta".to_string()]
         );
 
-        // brand.icon：data: / http(s) 内联图标放行
+        // brand.icon：安全图片 data: / https:// 内联图标放行；明文 http:// 与非图片 data: 拒绝
         write(serde_json::json!({ "brand": { "icon": "data:image/png;base64,AAAA" } }));
         assert!(validate_plugin_dir(&root).is_ok());
         write(serde_json::json!({ "brand": { "icon": "https://example.com/icon.png" } }));
         assert!(validate_plugin_dir(&root).is_ok());
+        write(serde_json::json!({ "brand": { "icon": "http://example.com/icon.png" } }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("ERR_PLUGIN_MANIFEST_INVALID"), "{err}");
+        write(serde_json::json!({ "brand": { "icon": "data:text/html;base64,AAAA" } }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("ERR_PLUGIN_MANIFEST_INVALID"), "{err}");
 
         // brand.icon：绝对路径与越界路径拒绝
         write(serde_json::json!({ "brand": { "icon": "/icons/agent-codex.png" } }));
@@ -1205,6 +1321,9 @@ mod tests {
         std::fs::create_dir_all(root.join("assets")).unwrap();
         std::fs::write(root.join("assets/icon.png"), b"png").unwrap();
         assert!(validate_plugin_dir(&root).is_ok());
+        let resolved = resolve_plugin_brand_icon(&root, "assets/icon.png").unwrap();
+        assert!(resolved.starts_with("data:image/png;base64,"), "{resolved}");
+        assert!(resolve_plugin_brand_icon(&root, "https://example.com/icon.png").is_none());
         std::fs::write(
             root.join("assets/huge.png"),
             vec![0u8; (MAX_MANIFEST_BYTES + 1) as usize],
@@ -1268,6 +1387,47 @@ mod tests {
             scan.unknown_fields[0].fields,
             vec!["wireProtocol".to_string()]
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn guarded_commit_restore_backup_preserves_previous_version() {
+        let root = std::env::temp_dir().join(format!("qwitch_restore_bak_{}", Uuid::new_v4()));
+        let builtins = HashSet::new();
+        let src_v1 = root.join("src_v1.json");
+        let src_v2 = root.join("src_v2.json");
+        let make_manifest = |ver: &str| {
+            serde_json::json!({
+                "schemaVersion": 2,
+                "id": "upgrade_test",
+                "name": "Upgrade Test",
+                "version": ver,
+                "kind": "ingress",
+                "transport": "declarative",
+                "ingressProfile": { "wireProtocols": ["openai_chat"] }
+            })
+            .to_string()
+        };
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&src_v1, make_manifest("1.0.0")).unwrap();
+        std::fs::write(&src_v2, make_manifest("2.0.0")).unwrap();
+
+        let staged_v1 = stage_json_plugin(&src_v1, &root, &builtins).unwrap();
+        let committed_v1 = commit_staged_plugin_guarded(staged_v1, &root).unwrap();
+        let final_dir = committed_v1.final_dir.clone();
+        committed_v1.commit_cleanup();
+
+        let staged_v2 = stage_json_plugin(&src_v2, &root, &builtins).unwrap();
+        let committed_v2 = commit_staged_plugin_guarded(staged_v2, &root).unwrap();
+        assert!(std::fs::read_to_string(final_dir.join("manifest.json"))
+            .unwrap()
+            .contains("\"2.0.0\""));
+
+        committed_v2.restore_backup();
+        assert!(std::fs::read_to_string(final_dir.join("manifest.json"))
+            .unwrap()
+            .contains("\"1.0.0\""));
 
         let _ = std::fs::remove_dir_all(&root);
     }

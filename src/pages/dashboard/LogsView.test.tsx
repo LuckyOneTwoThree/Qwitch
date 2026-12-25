@@ -147,4 +147,63 @@ describe("LogsPanel", () => {
       }
     }
   });
+
+  it("跨天滚动时新日期进入视口后不再渲染上一天的兜底吸顶表头", async () => {
+    const originalScrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    const originalGetBoundingClientRect = Element.prototype.getBoundingClientRect;
+    let mockScrollY = 0;
+    Object.defineProperty(window, "scrollY", {
+      configurable: true,
+      get: () => mockScrollY,
+    });
+    Element.prototype.getBoundingClientRect = function () {
+      return {
+        top: -mockScrollY,
+        bottom: 0,
+        height: 0,
+        width: 0,
+        left: 0,
+        right: 0,
+        x: 0,
+        y: -mockScrollY,
+        toJSON: () => ({}),
+      } as DOMRect;
+    };
+    try {
+      const day1 = Array.from({ length: 3 }, (_, index) => mkLog(index + 1));
+      const day2 = Array.from({ length: 60 }, (_, index) => mkLog(index + 10));
+      render(
+        <LogsPanel
+          currentLogTotal={day1.length + day2.length}
+          filteredLogs={[...day1, ...day2]}
+          groupedLogs={[
+            { day: "昨天", items: day1 },
+            { day: "今天", items: day2 },
+          ]}
+          selectedLogIds={[]}
+          setConfirmLogAction={vi.fn()}
+          toggleSelectLog={vi.fn()}
+        />
+      );
+      // 滚过第 1 组（32 + 3*48 = 176）进入第 2 组 2 行（~280px）；此时 virtual.start 仍在第 1 组内，
+      // 但 firstVisible 已在第 2 组，不应再用 z-20 兜底渲染「昨天」。
+      mockScrollY = 280;
+      window.dispatchEvent(new Event("scroll"));
+
+      await waitFor(() => {
+        const yesterdayHeaders = screen.queryAllByText("昨天");
+        expect(
+          yesterdayHeaders.every((el) => !el.closest(".z-20")),
+          "上一天表头不应在 z-20 兜底层遮挡新一天"
+        ).toBe(true);
+      });
+    } finally {
+      Element.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+      if (originalScrollY) {
+        Object.defineProperty(window, "scrollY", originalScrollY);
+      } else {
+        delete (window as unknown as Record<string, unknown>).scrollY;
+      }
+    }
+  });
 });

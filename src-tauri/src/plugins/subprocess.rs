@@ -1645,7 +1645,7 @@ impl SubprocessPluginHost {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
                 call.finish();
-                return Err("plugin daemon head timeout".to_string());
+                return Err("ERR_PLUGIN_DAEMON_RESPONSE_TIMEOUT".to_string());
             }
             let frame = call.next_frame(remaining).await?;
             if let Some(err) = frame.get("error") {
@@ -1853,7 +1853,7 @@ impl SubprocessPluginHost {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
                 call.finish();
-                return Err("plugin daemon call timeout".to_string());
+                return Err("ERR_PLUGIN_DAEMON_RESPONSE_TIMEOUT".to_string());
             }
             let frame = call.next_frame(remaining).await?;
             if let Some(err) = frame.get("error") {

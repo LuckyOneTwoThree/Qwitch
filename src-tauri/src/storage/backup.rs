@@ -2452,6 +2452,46 @@ impl QwitchDatabase {
             )?;
         }
 
+        // 计算备份指纹：防止同一份跨机备份被重复导入时对 `gateway_usage_daily` 再次累加翻倍。
+        const IMPORTED_FINGERPRINTS_KEY: &str = "backup.imported_fingerprints";
+        const MAX_IMPORTED_FINGERPRINTS: usize = 64;
+        let backup_fingerprint = {
+            let mut hasher = Sha256::new();
+            hasher.update(header.created_at.as_bytes());
+            hasher.update(b"|");
+            hasher.update(header.source_machine_hash.as_bytes());
+            hasher.update(b"|");
+            hasher.update(header.app_version.as_bytes());
+            hasher.update(b"|");
+            hasher.update(payload.gateway_usage_daily.len().to_le_bytes());
+            hasher.update(b"|");
+            if let Some(first) = payload.gateway_usage_daily.first() {
+                hasher.update(first.date.as_bytes());
+                hasher.update(b":");
+                hasher.update(first.updated_at.as_bytes());
+            }
+            if let Some(last) = payload.gateway_usage_daily.last() {
+                hasher.update(b":");
+                hasher.update(last.date.as_bytes());
+                hasher.update(b":");
+                hasher.update(last.updated_at.as_bytes());
+            }
+            hex::encode(hasher.finalize())
+        };
+        let mut imported_fingerprints: Vec<String> = tx
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = ?1",
+                params![IMPORTED_FINGERPRINTS_KEY],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default();
+        let usage_merge_idempotent = is_same_machine
+            || imported_fingerprints
+                .iter()
+                .any(|fp| fp == &backup_fingerprint);
+
         // 先落 gateway_usage_daily (最近 90 天汇总，保留历史账本)
         // 与本地历史合并而不是 REPLACE / IGNORE：同键按更新时间取新，异机按字段累加。
         for u in &payload.gateway_usage_daily {
@@ -2549,7 +2589,7 @@ impl QwitchDatabase {
                 )
                 .optional()?;
             let merged = existing
-                .map(|local| merge_usage_daily_record(&local, &incoming, is_same_machine))
+                .map(|local| merge_usage_daily_record(&local, &incoming, usage_merge_idempotent))
                 .unwrap_or(incoming);
             tx.execute(
                 "INSERT OR REPLACE INTO gateway_usage_daily (
@@ -2682,9 +2722,14 @@ impl QwitchDatabase {
                 merged.trusted_adapter_hashes = current_settings.trusted_adapter_hashes;
                 merged.launch_at_login = current_settings.launch_at_login;
                 merged.launch_at_login_warning = current_settings.launch_at_login_warning;
+                merged.capsule_enabled = current_settings.capsule_enabled;
+                merged.capsule_pinned = current_settings.capsule_pinned;
+                merged.capsule_position = current_settings.capsule_position.clone();
+                merged.capsule_exclude_from_capture = current_settings.capsule_exclude_from_capture;
                 if gateway_port_conflict {
                     merged.gateway_port = current_settings.gateway_port;
                 }
+                merged.gateway_port = merged.gateway_port.max(1024);
                 let json = serde_json::to_string(&merged)?;
                 tx.execute(
                     "INSERT INTO app_settings (key, value_json, updated_at)
@@ -2725,6 +2770,25 @@ impl QwitchDatabase {
                  VALUES (?1, ?2, ?3)
                  ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
                 params![USAGE_PRICING_SETTING_KEY, pricing_json, now],
+            )?;
+        }
+
+        // 记录已导入备份指纹，防止重复导入同一跨机备份再次累加每日用量。
+        if !imported_fingerprints
+            .iter()
+            .any(|fp| fp == &backup_fingerprint)
+        {
+            imported_fingerprints.push(backup_fingerprint);
+            if imported_fingerprints.len() > MAX_IMPORTED_FINGERPRINTS {
+                let overflow = imported_fingerprints.len() - MAX_IMPORTED_FINGERPRINTS;
+                imported_fingerprints.drain(0..overflow);
+            }
+            let fp_json = serde_json::to_string(&imported_fingerprints)?;
+            tx.execute(
+                "INSERT INTO app_settings (key, value_json, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+                params![IMPORTED_FINGERPRINTS_KEY, fp_json, now],
             )?;
         }
 
@@ -3970,6 +4034,123 @@ mod tests {
         assert_eq!(hit, None);
         assert_eq!(checked, None);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overwrite_backup_preserves_local_capsule_and_clamps_port() {
+        let dir = std::env::temp_dir().join(format!("qwitch-bak-cap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = QwitchDatabase::open(&dir.join("qwitch.db")).unwrap();
+        let mk = [0x42u8; 32];
+        let pos = crate::domain::CapsuleWindowPos {
+            x: 120,
+            y: 240,
+            edge_docked: None,
+            monitor_name: None,
+        };
+        let local_settings = AppSettingsDto {
+            capsule_enabled: true,
+            capsule_pinned: true,
+            capsule_position: Some(pos.clone()),
+            capsule_exclude_from_capture: true,
+            gateway_port: 8187,
+            ..AppSettingsDto::default()
+        };
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO app_settings (key, value_json, updated_at)
+                 VALUES ('app.settings', ?1, '2026-12-25T00:00:00Z')",
+                params![serde_json::to_string(&local_settings).unwrap()],
+            )
+            .unwrap();
+        }
+        let incoming_settings = AppSettingsDto {
+            capsule_enabled: false,
+            capsule_pinned: false,
+            capsule_position: None,
+            capsule_exclude_from_capture: false,
+            // 0 可成功 bind（走 OS 随机端口探测），不会触发冲突回退，
+            // 从而真正覆盖落库前 `.max(1024)` 夹紧逻辑。
+            gateway_port: 0,
+            ..AppSettingsDto::default()
+        };
+        let payload = BackupPayload {
+            app_settings: Some(incoming_settings),
+            ..Default::default()
+        };
+        let other_key = [0x99u8; 32];
+        let header = test_backup_header(&other_key, BackupMode::Migration);
+        let res = db
+            .apply_backup_payload(
+                &dir,
+                &mk,
+                &header,
+                &payload,
+                BackupConflictStrategy::Overwrite,
+                8187,
+            )
+            .unwrap();
+        let saved: AppSettingsDto = {
+            let conn = db.conn.lock().unwrap();
+            let raw: String = conn
+                .query_row(
+                    "SELECT value_json FROM app_settings WHERE key = 'app.settings'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            serde_json::from_str(&raw).unwrap()
+        };
+        assert!(saved.capsule_enabled);
+        assert!(saved.capsule_pinned);
+        assert_eq!(saved.capsule_position, Some(pos));
+        assert!(saved.capsule_exclude_from_capture);
+        assert_eq!(saved.gateway_port, 1024);
+        assert_eq!(res.effective_gateway_port, 1024);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reimporting_same_cross_machine_backup_does_not_double_count_usage() {
+        let dir = std::env::temp_dir().join(format!("qwitch-bak-idem-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = QwitchDatabase::open(&dir.join("qwitch.db")).unwrap();
+        let mk = [0x42u8; 32];
+        let other_key = [0x88u8; 32];
+        let header = test_backup_header(&other_key, BackupMode::Migration);
+        let payload = BackupPayload {
+            gateway_usage_daily: vec![usage_record(
+                "2026-12-20",
+                10,
+                "[1,0,0,0,0,0,0,0,0,0]",
+                "2026-12-20T12:00:00Z",
+                "acc-1",
+            )],
+            ..Default::default()
+        };
+        db.apply_backup_payload(
+            &dir,
+            &mk,
+            &header,
+            &payload,
+            BackupConflictStrategy::Skip,
+            8187,
+        )
+        .unwrap();
+        // 第二次导入同一份跨机备份：不得再次累加成 20
+        db.apply_backup_payload(
+            &dir,
+            &mk,
+            &header,
+            &payload,
+            BackupConflictStrategy::Overwrite,
+            8187,
+        )
+        .unwrap();
+        let row = read_usage_row(&db, "2026-12-20").unwrap();
+        assert_eq!(row.request_count, 10);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

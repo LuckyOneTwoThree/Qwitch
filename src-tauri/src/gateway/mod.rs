@@ -608,7 +608,9 @@ impl GatewayRuntime {
     pub fn clear_member_cooldown(&self, account_id: &str) {
         {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            g.cooldowns.remove(account_id);
+            let prefix = format!("{account_id}::model::");
+            g.cooldowns
+                .retain(|k, _| k != account_id && !k.starts_with(&prefix));
         }
         self.invalidate_routing_snapshot();
     }

@@ -32,6 +32,7 @@ import { accountDisplayLabel } from "../../domain/accountLabel";
 import { formatDateTime, formatTime, t, useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
 import { localizedQuotaUnit } from "../../domain/quotaText";
+import { formatLogMessage } from "../../domain/logText";
 import type { MessageKey } from "../../i18n";
 import {
   LEDGER_TONE_DOT,
@@ -191,7 +192,7 @@ export function AccountDrawer({
   const { logs } = useLogs();
   const { batchProgress } = useFeedback();
 
-  const { t } = useI18n();
+  const { t, resolvedLocale } = useI18n();
   const [refreshing, setRefreshing] = React.useState(false);
   const [recovering, setRecovering] = React.useState(false);
   const [editingLabel, setEditingLabel] = React.useState(false);
@@ -727,7 +728,7 @@ export function AccountDrawer({
                             ? "text-rose-700 dark:text-rose-300"
                             : "text-zinc-400 dark:text-zinc-500"
                       }`}
-                      title={log.messageSanitized}
+                      title={formatLogMessage(log, resolvedLocale)}
                     >
                       {log.resultStatus === "success" ? t("drawer.logSuccess") : log.resultStatus === "failed" ? t("drawer.logFailed") : t("drawer.logSkipped")}
                     </span>

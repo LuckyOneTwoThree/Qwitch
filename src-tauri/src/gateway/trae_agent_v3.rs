@@ -1654,6 +1654,7 @@ async fn run_trae_v3_stream(
     keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     keepalive.tick().await;
     let mut idle_deadline = tokio::time::Instant::now() + super::io_frames::SSE_RELAY_IDLE_TIMEOUT;
+    let mut total_bytes: u64 = 0;
     loop {
         tokio::select! {
             _ = keepalive.tick() => {
@@ -1665,6 +1666,14 @@ async fn run_trae_v3_stream(
                 match item {
                     Ok(Some(bytes)) => {
                         idle_deadline = tokio::time::Instant::now() + super::io_frames::SSE_RELAY_IDLE_TIMEOUT;
+                        total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+                        if total_bytes > super::io_frames::MAX_UPSTREAM_BODY {
+                            let err = json!({
+                                "error": { "message": "Trae agent-v3 stream exceeded the size limit", "type": "trae_error" }
+                            });
+                            let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
+                            return;
+                        }
                         reader.push(&bytes);
                         if reader.overflowed() {
                             let err = json!({

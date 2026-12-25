@@ -9,11 +9,12 @@ use crate::adapter::ToolAdapter;
 use crate::domain::{AgentBindingStatus, WireProtocolKind};
 use crate::gateway::GatewayRuntime;
 use crate::plugins::{
-    commit_staged_plugin, discard_staged_plugin, order_index, remove_external_plugin_dir,
-    stage_dir_plugin, stage_json_plugin, stage_zip_plugin, sync_global_registry_snapshot,
-    DeclarativeEgressPlugin, DeclarativeIngressPlugin, EgressAccountCapabilities, EgressProfile,
-    EgressTransport, IngressPlugin, IngressProfile, PluginBrand, PluginCapability, PluginKind,
-    PluginManifest, PluginRecord, PluginSource, PluginTransport, SubprocessPluginHost,
+    commit_staged_plugin_guarded, discard_staged_plugin, order_index, remove_external_plugin_dir,
+    resolve_plugin_brand_icon, stage_dir_plugin, stage_json_plugin, stage_zip_plugin,
+    sync_global_registry_snapshot, CommittedPlugin, DeclarativeEgressPlugin,
+    DeclarativeIngressPlugin, EgressAccountCapabilities, EgressProfile, EgressTransport,
+    IngressPlugin, IngressProfile, PluginBrand, PluginCapability, PluginKind, PluginManifest,
+    PluginRecord, PluginSource, PluginTransport, SubprocessPluginHost,
 };
 use crate::storage::plugins::StoredPluginState;
 use crate::storage::QwitchDatabase;
@@ -87,6 +88,14 @@ fn record_to_dto(rec: &PluginRecord) -> PluginItemDto {
             }
         }
     }
+    let mut brand = rec.manifest.brand.clone();
+    if rec.source == PluginSource::External {
+        if let (Some(dir), Some(icon)) = (rec.plugin_dir.as_deref(), brand.icon.as_deref()) {
+            if let Some(inlined) = resolve_plugin_brand_icon(dir, icon) {
+                brand.icon = Some(inlined);
+            }
+        }
+    }
     PluginItemDto {
         id: rec.manifest.id.clone(),
         name: rec.manifest.name.clone(),
@@ -101,8 +110,8 @@ fn record_to_dto(rec: &PluginRecord) -> PluginItemDto {
         added: rec.added,
         pinned_hash: rec.pinned_hash.clone(),
         overrides_builtin: rec.overrides_builtin,
-        short_tagline: rec.manifest.brand.short_tagline.clone(),
-        brand: rec.manifest.brand.clone(),
+        short_tagline: brand.short_tagline.clone(),
+        brand,
         account_capabilities: rec
             .manifest
             .egress_profile
@@ -776,6 +785,7 @@ fn rollback_failed_external_install(
     data_dir: &Path,
     db_state_written: bool,
     saved_restore_snapshot: bool,
+    committed: Option<CommittedPlugin>,
 ) {
     let mut restored_builtin_kind = None;
     if let Ok(mut reg) = state.plugins.write() {
@@ -821,7 +831,11 @@ fn rollback_failed_external_install(
         let _ = state.db.take_builtin_restore_state(plugin_id);
     }
 
-    let _ = remove_external_plugin_dir(data_dir, plugin_id);
+    if let Some(c) = committed {
+        c.restore_backup();
+    } else {
+        let _ = remove_external_plugin_dir(data_dir, plugin_id);
+    }
     state.gateway.invalidate_routing_snapshot();
 }
 
@@ -987,11 +1001,41 @@ pub async fn install_external_plugin_cmd(
     let hash = staged.content_hash.clone();
     let overrides_builtin = staged.overrides_builtin;
     let unknown_fields = staged.unknown_fields.clone();
+
+    // 覆盖安装须与挂载写路径串行化：若同 ID 已有已挂载的入口插件，先解绑恢复
+    // 客户端配置文件，避免替换后原配置文件孤立留在磁盘上指向 Qwitch。
+    let _wiring_gate = super::pools::wiring_write_gate().lock().await;
+    let existing_ingress = state
+        .plugins
+        .read()
+        .ok()
+        .and_then(|reg| reg.get_ingress_plugin(&manifest.id));
+    if let Some(existing) = existing_ingress {
+        let db_unbind = Arc::clone(&state.db);
+        let gateway_unbind = Arc::clone(&state.gateway);
+        let master_key = state.master_key;
+        let unbind_res = tokio::task::spawn_blocking(move || {
+            unbind_ingress_before_removal(
+                &db_unbind,
+                existing.as_ref(),
+                &master_key,
+                &gateway_unbind,
+            )
+        })
+        .await
+        .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))?;
+        if let Err(err) = unbind_res {
+            discard_staged_plugin(&staged);
+            return Err(err);
+        }
+    }
+
     let data_dir_commit = data_dir.clone();
-    let final_dir =
-        tokio::task::spawn_blocking(move || commit_staged_plugin(staged, &data_dir_commit))
+    let committed =
+        tokio::task::spawn_blocking(move || commit_staged_plugin_guarded(staged, &data_dir_commit))
             .await
             .map_err(|e| format!("ERR_PLUGIN_DIR_SUBMIT_FAILED|{e}"))??;
+    let final_dir = committed.final_dir.clone();
 
     let transport = build_external_egress_transport(&manifest, &final_dir, &hash);
     let discoverer = build_external_model_discoverer(&manifest, &final_dir, &hash);
@@ -1035,6 +1079,7 @@ pub async fn install_external_plugin_cmd(
                         &data_dir,
                         false,
                         false,
+                        Some(committed),
                     );
                     return Err(err.to_string());
                 }
@@ -1051,6 +1096,7 @@ pub async fn install_external_plugin_cmd(
                         &data_dir,
                         false,
                         false,
+                        Some(committed),
                     );
                     return Err(err.to_string());
                 }
@@ -1066,6 +1112,7 @@ pub async fn install_external_plugin_cmd(
             &data_dir,
             false,
             saved_restore_snapshot,
+            Some(committed),
         );
         return Err(err.to_string());
     }
@@ -1097,7 +1144,10 @@ pub async fn install_external_plugin_cmd(
         Ok(record_to_dto(rec))
     })();
     let mut dto = match registration {
-        Ok(dto) => dto,
+        Ok(dto) => {
+            committed.commit_cleanup();
+            dto
+        }
         Err(err) => {
             rollback_failed_external_install(
                 state.inner(),
@@ -1105,6 +1155,7 @@ pub async fn install_external_plugin_cmd(
                 &data_dir,
                 true,
                 saved_restore_snapshot,
+                Some(committed),
             );
             return Err(err);
         }

@@ -98,15 +98,18 @@ function VirtualAccountGrid({
   const shouldVirtualize = rowCount > ACCOUNT_GRID_VIRTUALIZE_THRESHOLD;
 
   // 首帧前同步量一次宽度，避免大账号库先按单列渲染一帧再跳到多列。
+  // 隐藏态（clientWidth === 0）跳过更新，防止切回页签时列数塌陷导致滚动恢复错位。
   useLayoutEffect(() => {
     const el = containerRef.current;
-    if (el) setWidth(el.clientWidth);
+    if (el && el.clientWidth > 0) setWidth(el.clientWidth);
   }, [shouldVirtualize]);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const update = () => setWidth(el.clientWidth);
+    const update = () => {
+      if (el.clientWidth > 0) setWidth(el.clientWidth);
+    };
     update();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(update);
@@ -128,7 +131,7 @@ function VirtualAccountGrid({
   const activeHandlersRef = useRef(new Map<string, (active: boolean) => void>());
   const [cardHeightVersion, setCardHeightVersion] = useState(0);
   const [activeIds, setActiveIds] = useState<Set<string>>(() => new Set());
-  const virtualStartRef = useRef(0);
+  const virtualFirstVisibleRef = useRef(0);
 
   const rowHeightFor = useCallback((rowIndex: number, heights: Map<string, number>) => {
     let max: number | null = null;
@@ -170,9 +173,16 @@ function VirtualAccountGrid({
     overscan: 2,
     threshold: ACCOUNT_GRID_VIRTUALIZE_THRESHOLD,
   });
-  virtualStartRef.current = virtual.start;
+  virtualFirstVisibleRef.current = virtual.firstVisible;
   const adjustScroll = virtual.adjustScroll;
   const scrollToIndex = virtual.scrollToIndex;
+
+  useEffect(() => {
+    return () => {
+      cardObserverRef.current?.disconnect();
+      cardObserverRef.current = null;
+    };
+  }, []);
 
   const updateCardHeight = useCallback(
     (accountId: string, height: number) => {
@@ -185,7 +195,7 @@ function VirtualAccountGrid({
       const oldRowHeight = rowHeightFor(rowIndex, cardHeightsRef.current);
       cardHeightsRef.current.set(accountId, height);
       const newRowHeight = rowHeightFor(rowIndex, cardHeightsRef.current);
-      if (rowIndex < virtualStartRef.current && newRowHeight !== oldRowHeight) {
+      if (rowIndex < virtualFirstVisibleRef.current && newRowHeight !== oldRowHeight) {
         adjustScroll(newRowHeight - oldRowHeight);
       }
       if (cardBumpScheduledRef.current) return;

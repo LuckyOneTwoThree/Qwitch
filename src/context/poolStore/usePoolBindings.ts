@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { t } from "../../i18n";
+import { t, useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
 import {
   buildAgentConfigSnippets,
@@ -57,12 +57,11 @@ export function usePoolBindings({
   appliedSeqRef: React.MutableRefObject<number>;
   selfEventGuardRef: React.MutableRefObject<SelfEventGuard>;
 }) {
+  const { resolvedLocale } = useI18n();
   const [detectingAgents, setDetectingAgents] = useState(false);
   const detectingAgentsRef = useRef(false);
-  detectingAgentsRef.current = detectingAgents;
   const [restartingAgentId, setRestartingAgentId] = useState<TargetAgentId | null>(null);
   const restartingAgentIdRef = useRef<TargetAgentId | null>(null);
-  restartingAgentIdRef.current = restartingAgentId;
 
   // 实时同步每个 Agent 的多号池配置 Diff 与代理预警（Tauri 模式优先保留 Rust 磁盘探测结果）
   const agentBindings = useMemo<AgentBinding[]>(() => {
@@ -78,13 +77,13 @@ export function usePoolBindings({
         pools
       );
       const localizedRestartHint = binding.restartHint
-        ? localizeBackendError(binding.restartHint)
+        ? localizeBackendError(binding.restartHint, 0, resolvedLocale)
         : undefined;
       const localizedDriftReason = binding.driftReason
-        ? localizeBackendError(binding.driftReason)
+        ? localizeBackendError(binding.driftReason, 0, resolvedLocale)
         : undefined;
       const localizedProxyWarning = binding.proxyWarning
-        ? localizeBackendError(binding.proxyWarning)
+        ? localizeBackendError(binding.proxyWarning, 0, resolvedLocale)
         : undefined;
       if (isTauriRuntime && (binding.beforeSnippet || binding.afterSnippet)) {
         return {
@@ -119,7 +118,7 @@ export function usePoolBindings({
         ...snippets,
       };
     });
-  }, [rawBindings, pools, gateway, isTauriRuntime]);
+  }, [rawBindings, pools, gateway, isTauriRuntime, resolvedLocale]);
 
   const getPlanBoundAgents = useCallback(
     (poolId: string): AgentBinding[] =>
@@ -475,6 +474,7 @@ export function usePoolBindings({
   const restartAgentClient = useCallback(
     async (agentId: TargetAgentId) => {
       if (restartingAgentIdRef.current) return;
+      restartingAgentIdRef.current = agentId;
       const binding = rawBindingsRef.current.find((b) => b.agentId === agentId);
       const wasRunning = binding?.running ?? false;
       const agentName = binding?.name ?? agentId;
@@ -544,6 +544,7 @@ export function usePoolBindings({
         );
         void refreshWorkspace();
       } finally {
+        restartingAgentIdRef.current = null;
         setRestartingAgentId(null);
       }
     },
@@ -594,6 +595,7 @@ export function usePoolBindings({
 
   const detectAgentEnvironment = useCallback(async () => {
     if (detectingAgentsRef.current) return;
+    detectingAgentsRef.current = true;
     setDetectingAgents(true);
     try {
       if (!isTauriRuntime) {
@@ -619,6 +621,7 @@ export function usePoolBindings({
         "error"
       );
     } finally {
+      detectingAgentsRef.current = false;
       setDetectingAgents(false);
     }
   }, [

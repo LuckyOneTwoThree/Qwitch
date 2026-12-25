@@ -181,7 +181,11 @@ pub async fn capsule_toggle_visible(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
-    let settings = load_app_settings(&state.db);
+    let settings =
+        crate::storage::db_call(&state.db, |db| Ok::<_, String>(load_app_settings(db))).await?;
+    if !settings.capsule_enabled {
+        return Ok(false);
+    }
     let (tx, rx) = tokio::sync::oneshot::channel();
     let app_c = app.clone();
     app.run_on_main_thread(move || {

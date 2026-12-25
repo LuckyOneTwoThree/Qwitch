@@ -355,6 +355,8 @@ pub async fn apply_encrypted_backup(
     let current_port = state.gateway.runtime_state().port;
 
     let apply_res: Result<ApplyBackupResult, String> = async {
+        // 锁序：wiring_write_gate -> scheduler_exclusive_guard -> backup_rwlock -> refresh_lock
+        let _wiring_gate = super::pools::wiring_write_gate().lock().await;
         // 锁序与批量任务一致：先 backup_gate 写闸门再 backup_rwlock（见 export 中注释）
         let _queue_guard = tokio::time::timeout(
             BACKUP_LOCK_WAIT_TIMEOUT,
@@ -451,6 +453,12 @@ pub async fn apply_encrypted_backup(
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     let _ = app.emit("qwitch://api-providers-updated", ());
     let settings = super::load_app_settings(&state.db);
+    state
+        .capsule_pinned
+        .store(settings.capsule_pinned, Ordering::SeqCst);
+    state
+        .capsule_exclude_capture
+        .store(settings.capsule_exclude_from_capture, Ordering::SeqCst);
     crate::refresh_tray_locale(&app, &settings.locale);
     let _ = app.emit("qwitch://settings-updated", settings);
 

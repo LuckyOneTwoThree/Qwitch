@@ -6983,3 +6983,135 @@ fn qoder_truncated_tool_call_keeps_length_finish_reason() {
     assert!(out.contains("\"finish_reason\":\"length\""), "{out}");
     assert!(!out.contains("\"finish_reason\":\"tool_calls\""), "{out}");
 }
+
+#[test]
+fn unmatched_model_body_translates_message_and_keeps_error_code() {
+    let pools = vec![];
+    let body = crate::gateway::routing::unmatched_model_body(&pools, "workbuddy/deepseek-v4");
+    let v: serde_json::Value = serde_json::from_str(&body).expect("valid json");
+    let msg = v["error"]["message"].as_str().expect("message");
+    assert!(!msg.contains("ERR_"), "message leaked raw ERR code: {msg}");
+    assert_eq!(
+        v["error"]["error_code"].as_str(),
+        Some("ERR_GATEWAY_POOL_TOOL_NO_ACCOUNT|workbuddy / workbuddy/deepseek-v4")
+    );
+    assert_eq!(v["hint"].as_str(), Some(msg));
+}
+
+#[test]
+fn clear_member_cooldown_removes_model_scoped_keys() {
+    let runtime = GatewayRuntime::new();
+    let future = chrono::Utc::now().timestamp_millis() + 60_000;
+    runtime.set_member_cooldown("acc-1", future);
+    runtime.set_member_model_cooldown("acc-1", "minimax-m2.5", future);
+    runtime.set_member_model_cooldown("acc-2", "minimax-m2.5", future);
+
+    runtime.clear_member_cooldown("acc-1");
+    let snap = runtime.cooldown_snapshot();
+    assert!(!snap.contains_key("acc-1"));
+    assert!(
+        !snap.keys().any(|k| k.starts_with("acc-1::model::")),
+        "model-scoped cooldown key was not cleared: {snap:?}"
+    );
+    assert!(
+        snap.keys().any(|k| k.starts_with("acc-2::model::")),
+        "unrelated account cooldown should remain"
+    );
+}
+
+#[test]
+fn sse_error_frame_message_detects_minimax_base_resp_1008() {
+    let v = serde_json::json!({
+        "base_resp": {
+            "status_code": 1008,
+            "status_msg": "insufficient balance"
+        }
+    });
+    let msg =
+        crate::gateway::relay::sse_error_frame_message(&v).expect("should detect base_resp 1008");
+    assert!(msg.contains("1008"), "{msg}");
+    assert!(msg.contains("insufficient balance"), "{msg}");
+
+    let ok_v = serde_json::json!({
+        "base_resp": { "status_code": 0, "status_msg": "success" }
+    });
+    assert!(crate::gateway::relay::sse_error_frame_message(&ok_v).is_none());
+}
+
+#[tokio::test]
+async fn send_minimax_stream_converts_http_200_1008_json_to_429() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/messages"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .set_body_string(
+                    r#"{"base_resp":{"status_code":1008,"status_msg":"insufficient balance"}}"#,
+                ),
+        )
+        .mount(&server)
+        .await;
+
+    let member = PoolMember {
+        id: "mm-1".into(),
+        account_id: "mm-acc".into(),
+        tool_id: "minimax_code_cn".into(),
+        label: "MiniMax Acc".into(),
+        uid_masked: "uid-***".into(),
+        supported_models: vec!["minimax_code_cn/MiniMax-M2.5".into()],
+        tier: MemberTier::T1Primary,
+        channel: crate::domain::UpstreamChannel::RustNative,
+        enabled: true,
+        priority: 0,
+        quota_percent: 100,
+        quota_text: "100%".into(),
+        quota_sort_value: 100.0,
+        cooldown_until_ms: None,
+        is_active_on_client: None,
+        account_status: None,
+        code_arts_mode: None,
+        last_latency_ms: None,
+    };
+    let mut extra = HashMap::new();
+    extra.insert("base_url".into(), server.uri());
+    let cred = CredentialEnvelope {
+        tool_id: "minimax_code_cn".into(),
+        uid: "uid-mm".into(),
+        display_name: None,
+        display_email: None,
+        payload: CredentialPayload::Token {
+            access_token: "test-token".into(),
+            refresh_token: None,
+            expires_at: None,
+            extra,
+        },
+    };
+    let ir_req = IrRequest {
+        incoming_protocol: WireProtocolKind::AnthropicMessages,
+        model: "minimax_code_cn/MiniMax-M2.5".into(),
+        stream: true,
+        system_prompt: None,
+        messages: vec![],
+        tools: vec![],
+        tool_choice: None,
+        max_tokens: Some(64),
+        temperature: None,
+        thinking: None,
+        session: Some("sess-1".into()),
+        raw_body: None,
+        is_compact: false,
+    };
+
+    let resp = crate::gateway::upstream_send::send_minimax_stream(
+        &member,
+        &cred,
+        &ir_req,
+        "minimax_code_cn/MiniMax-M2.5",
+    )
+    .await
+    .expect("should return synthetic response");
+    assert_eq!(resp.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+    let body = resp.text().await.expect("body");
+    assert!(body.contains("1008"), "{body}");
+}

@@ -346,7 +346,84 @@ pub(crate) async fn send_minimax_stream(
     for (k, v) in &extra_headers {
         req = req.header(*k, v);
     }
-    send_with_head_timeout(req, "").await
+    let resp = send_with_head_timeout(req, "").await?;
+    // MiniMax 在余额/模型额度耗尽时可能返回 HTTP 200 + application/json 的 `base_resp.status_code == 1008`。
+    // 若直接进入 SSE 透传会被当成「无内容成功」，既不故障转移也不触发模型级冷却。
+    // 当成功响应不是 `text/event-stream` 时，有界读取正文并复用非流式错误体检测归一化为非 2xx。
+    if resp.status().is_success() {
+        let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let is_sse = content_type
+            .to_ascii_lowercase()
+            .contains("text/event-stream");
+        let content_len = resp.content_length();
+        if !is_sse && content_len.is_none_or(|len| len <= 64 * 1024) {
+            const MAX_SNIFF_BYTES: usize = 64 * 1024;
+            let mut resp = resp;
+            let mut buf: Vec<u8> = Vec::new();
+            let mut exceeded = false;
+            loop {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if buf.len().saturating_add(chunk.len()) > MAX_SNIFF_BYTES {
+                            buf.extend_from_slice(&chunk);
+                            exceeded = true;
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk);
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        return Err(format!(
+                            "ERR_GATEWAY_UPSTREAM_STREAM_INTERRUPTED|{}",
+                            format_reqwest_error_chain(e)
+                        ));
+                    }
+                }
+            }
+            if !exceeded {
+                if let Ok(body_txt) = std::str::from_utf8(&buf) {
+                    if let Some(err_code) =
+                        super::upstream_classify::error_code_in_success_body(body_txt)
+                    {
+                        let synth_status = reqwest::StatusCode::from_u16(err_code)
+                            .unwrap_or(reqwest::StatusCode::TOO_MANY_REQUESTS);
+                        return Ok(super::synthetic_response(synth_status, &content_type, buf));
+                    }
+                }
+                return Ok(super::synthetic_response(status, &content_type, buf));
+            }
+            // 极少数超过 64 KiB 的非 SSE 响应：把已读片段与剩余流无损拼回，避免截断。
+            let remaining = futures_util::stream::unfold(resp, |mut r| async move {
+                match r.chunk().await {
+                    Ok(Some(c)) => Some((Ok::<_, std::io::Error>(c), r)),
+                    Ok(None) => None,
+                    Err(e) => Some((Err(std::io::Error::other(format_reqwest_error_chain(e))), r)),
+                }
+            });
+            let chained = futures_util::stream::once(async move { Ok::<_, std::io::Error>(buf) });
+            let body_stream = futures_util::stream::StreamExt::chain(
+                chained,
+                futures_util::stream::StreamExt::map(remaining, |res| res.map(|b| b.to_vec())),
+            );
+            let mut builder = http::Response::builder().status(status);
+            if !content_type.is_empty() {
+                if let Ok(val) = http::HeaderValue::from_str(&content_type) {
+                    builder = builder.header(http::header::CONTENT_TYPE, val);
+                }
+            }
+            if let Ok(rebuilt) = builder.body(reqwest::Body::wrap_stream(body_stream)) {
+                return Ok(reqwest::Response::from(rebuilt));
+            }
+            return Ok(super::synthetic_response(status, &content_type, Vec::new()));
+        }
+    }
+    Ok(resp)
 }
 
 /// 码道 CodeArts 的对话上游。

@@ -178,6 +178,23 @@ pub(super) fn sse_error_frame_message(v: &Value) -> Option<String> {
         _ => false,
     };
     if !type_is_error && error_is_empty {
+        // MiniMax 等厂商会在 HTTP 200 JSON 正文里返回 `base_resp.status_code`（如 1008），
+        // 既没有 `type == "error"` 也没有 `error` 字段；流式路径同样需要识别为错误帧。
+        let base_code = v.pointer("/base_resp/status_code").and_then(Value::as_i64);
+        if let Some(code) = base_code.filter(|c| *c != 0) {
+            let status_msg = v
+                .pointer("/base_resp/status_msg")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if code == 1008 || status_msg.is_some() {
+                let raw = match status_msg {
+                    Some(msg) => format!("base_resp {code}: {msg}"),
+                    None => format!("base_resp status_code {code}"),
+                };
+                return Some(redact_secrets(&raw));
+            }
+        }
         return None;
     }
     let pick = |vals: &[Option<&Value>]| -> Option<String> {

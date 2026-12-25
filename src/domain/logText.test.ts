@@ -172,4 +172,26 @@ describe("formatLogMessage", () => {
     );
   });
 
+  it("localizes embedded ERR codes in operationFailed rows for Chinese locales", () => {
+    const failed = makeLog({
+      resultStatus: "failed",
+      errorCode: "INTERNAL_ERROR",
+      messageKey: "log.msg.operationFailed",
+      messageParams: JSON.stringify({ label: "主力号" }),
+      messageSanitized: "主力号 操作中止：ERR_ACCOUNT_QUERY_FAILED|主力号 / boom",
+    });
+
+    const zh = formatLogMessage(failed, "zh-CN");
+    expect(zh).not.toContain("ERR_ACCOUNT_QUERY_FAILED");
+    expect(zh).toContain("查询失败");
+
+    const noLabel = makeLog({
+      resultStatus: "failed",
+      errorCode: "INTERNAL_ERROR",
+      messageKey: "log.msg.operationFailed",
+      messageSanitized: "操作中止：ERR_ACCOUNT_QUERY_FAILED|主力号 / boom",
+    });
+    expect(formatLogMessage(noLabel, "en")).not.toContain("ERR_ACCOUNT_QUERY_FAILED");
+  });
+
 });

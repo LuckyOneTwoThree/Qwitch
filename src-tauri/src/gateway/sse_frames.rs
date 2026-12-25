@@ -182,16 +182,120 @@ pub(super) fn take_sse_frame(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
 /// 会让部分客户端忽略错误、把截断内容当完整回合落库。中断语义统一为「只发 error，
 /// 随后由连接关闭终止」。
 ///
+/// 将内部网关错误码（含 `CODE|detail` 形态）翻译为
+/// 可直接展示给外部 Coding Agent 客户端的可读英文文案。
+/// 原始错误码应继续保留在 `error_code` / `StreamOutcome.interrupted` / 路由轨迹明细中。
+pub(super) fn gateway_client_error_message(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "Unexpected gateway error.".to_string();
+    }
+    let (code, arg) = match trimmed.split_once('|') {
+        Some((c, a)) => (c.trim(), Some(a.trim()).filter(|s| !s.is_empty())),
+        None => (trimmed, None),
+    };
+    let with_arg = |prefix: &str| match arg {
+        Some(a) => format!("{prefix}: {a}"),
+        None => prefix.to_string(),
+    };
+    match code {
+        "ERR_GATEWAY_AGENT_PAUSED" => {
+            "This agent was paused manually in Qwitch; the reply was interrupted. Resume it in Qwitch and retry.".to_string()
+        }
+        "ERR_GATEWAY_UPSTREAM_STREAM_TOO_LARGE" | "ERR_GATEWAY_STREAM_SIZE_LIMIT" => {
+            "Upstream stream exceeded the maximum allowed size.".to_string()
+        }
+        "ERR_GATEWAY_UPSTREAM_FRAME_TOO_LARGE" | "ERR_GATEWAY_SSE_FRAME_LIMIT" => {
+            "Upstream SSE frame exceeded the buffer limit.".to_string()
+        }
+        "ERR_GATEWAY_UPSTREAM_STREAM_INTERRUPTED" | "ERR_GATEWAY_STREAM_TRUNCATED" => {
+            with_arg("Upstream stream was interrupted")
+        }
+        "ERR_GATEWAY_UPSTREAM_ERROR_FRAME" => {
+            "Upstream returned an error frame.".to_string()
+        }
+        "ERR_GATEWAY_MODEL_NOT_AVAILABLE" => match arg {
+            Some(m) => format!("No active pool matches the requested model `{m}`."),
+            None => "No active pool matches the requested model.".to_string(),
+        },
+        "ERR_GATEWAY_MODEL_NOT_ENABLED" => match arg {
+            Some(m) => format!(
+                "Pool has accounts for `{m}`, but no models are enabled yet. Enable models in Agent Bindings."
+            ),
+            None => "Pool has accounts for this tool, but no models are enabled yet.".to_string(),
+        },
+        "ERR_GATEWAY_MODEL_NOT_OPEN" => match arg {
+            Some(m) => format!(
+                "Requested model `{m}` is not enabled for any active account in the pool."
+            ),
+            None => "Requested model is not enabled for any active account in the pool.".to_string(),
+        },
+        "ERR_GATEWAY_POOL_TOOL_NO_ACCOUNT" => match arg {
+            Some(m) => format!("No account for `{m}` is configured in any active pool."),
+            None => "No account for this tool is configured in any active pool.".to_string(),
+        },
+        "ERR_GATEWAY_NO_MEMBER" => {
+            "No available account is configured in the pool for this request.".to_string()
+        }
+        "ERR_GATEWAY_NO_CANDIDATE_ACCOUNT" => {
+            "No healthy candidate account is currently available.".to_string()
+        }
+        "ERR_GATEWAY_STRICT_NO_CANDIDATE" => match arg {
+            Some(m) => format!(
+                "No candidate account supports model `{m}` under strict routing mode."
+            ),
+            None => "No candidate account supports the requested model under strict routing mode."
+                .to_string(),
+        },
+        "ERR_GATEWAY_HTTP_ERROR" => with_arg("Upstream HTTP error"),
+        "ERR_GATEWAY_RATE_LIMITED_429" => match arg {
+            Some(a) => format!("Upstream rate limited (429, cooldown {a})"),
+            None => "Upstream rate limited (429).".to_string(),
+        },
+        "ERR_GATEWAY_UPSTREAM_UNREACHABLE" => with_arg("Upstream unreachable"),
+        "ERR_GATEWAY_CODEARTS_CREDENTIAL_EXPIRED" => {
+            with_arg("CodeArts credential expired")
+        }
+        "ERR_GATEWAY_CREDENTIAL_EXPIRED" => with_arg("Account credentials expired"),
+        "ERR_GATEWAY_CODEX_TIMEOUT_120" => {
+            "Codex upstream request timed out after 120 seconds.".to_string()
+        }
+        "ERR_GATEWAY_CODEX_UPSTREAM_FAILED" => with_arg("Codex upstream request failed"),
+        "ERR_GATEWAY_CODEX_WRITEBACK_FAILED" => {
+            with_arg("Failed to write Codex response back to client")
+        }
+        "ERR_MIGRATION_FROZEN" => {
+            with_arg("Account refresh temporarily paused during backup or migration")
+        }
+        _ if code.starts_with("ERR_") => match arg {
+            Some(a) => a.to_string(),
+            None => "Gateway request failed. Check Qwitch routing logs for details.".to_string(),
+        },
+        _ => {
+            // 若调用方把 `"tool@label: <ERR码>"` 形态拼好传入，只翻译冒号后的码段
+            let err_prefix = ["ERR", "_"].concat();
+            let needle = format!(": {err_prefix}");
+            if let Some((prefix, rest)) = trimmed.split_once(&needle) {
+                let err_part = format!("{err_prefix}{rest}");
+                format!("{prefix}: {}", gateway_client_error_message(&err_part))
+            } else {
+                trimmed.to_string()
+            }
+        }
+    }
+}
+
 /// Responses 分支必须给 `response.failed`：Responses 客户端只认自己协议里的失败事件，
 /// 收到 OpenAI Chat 形状的 `data: {"error":{...}}` 会当成未知事件忽略，
 /// 于是流以「没有 response.completed」结束——客户端表现为挂起或一句无信息量的报错。
 pub(super) fn stream_interrupt_frame(protocol: WireProtocolKind, model: &str, msg: &str) -> String {
+    let client_msg = gateway_client_error_message(msg);
     match protocol {
         WireProtocolKind::AnthropicMessages => format!(
             "event: error\ndata: {}\n\n",
             json!({
                 "type": "error",
-                "error": { "type": "api_error", "message": msg }
+                "error": { "type": "api_error", "message": client_msg }
             })
         ),
         WireProtocolKind::OpenaiResponses => format!(
@@ -203,14 +307,14 @@ pub(super) fn stream_interrupt_frame(protocol: WireProtocolKind, model: &str, ms
                     "object": "response",
                     "status": "failed",
                     "model": model,
-                    "error": { "code": "upstream_stream_interrupted", "message": msg }
+                    "error": { "code": "upstream_stream_interrupted", "message": client_msg }
                 }
             })
         ),
         _ => format!(
             "data: {}\n\n",
             json!({
-                "error": { "message": msg, "type": "stream_interrupted" }
+                "error": { "message": client_msg, "type": "stream_interrupted" }
             })
         ),
     }
@@ -222,12 +326,13 @@ pub(super) fn stream_interrupt_frame(protocol: WireProtocolKind, model: &str, ms
 /// 两者的 OpenAI 形状都是 `data: {"error":{...}}`，但错误类型要区分开——
 /// 客户端据此判断「可重试」还是「本轮彻底失败」。
 pub(super) fn upstream_error_frame(protocol: WireProtocolKind, model: &str, msg: &str) -> String {
+    let client_msg = gateway_client_error_message(msg);
     match protocol {
         WireProtocolKind::AnthropicMessages => format!(
             "event: error\ndata: {}\n\n",
             json!({
                 "type": "error",
-                "error": { "type": "api_error", "message": msg }
+                "error": { "type": "api_error", "message": client_msg }
             })
         ),
         WireProtocolKind::OpenaiResponses => format!(
@@ -239,14 +344,14 @@ pub(super) fn upstream_error_frame(protocol: WireProtocolKind, model: &str, msg:
                     "object": "response",
                     "status": "failed",
                     "model": model,
-                    "error": { "code": "upstream_error", "message": msg }
+                    "error": { "code": "upstream_error", "message": client_msg }
                 }
             })
         ),
         _ => format!(
             "data: {}\n\n",
             json!({
-                "error": { "message": msg, "type": "api_error" }
+                "error": { "message": client_msg, "type": "api_error" }
             })
         ),
     }
@@ -286,4 +391,66 @@ pub(super) fn upstream_error_frame_message(frame: &[u8]) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{gateway_client_error_message, stream_interrupt_frame, upstream_error_frame};
+    use crate::domain::WireProtocolKind;
+
+    #[test]
+    fn gateway_client_error_message_hides_raw_err_codes() {
+        let cases = [
+            "ERR_GATEWAY_AGENT_PAUSED",
+            "ERR_GATEWAY_UPSTREAM_STREAM_TOO_LARGE",
+            "ERR_GATEWAY_UPSTREAM_FRAME_TOO_LARGE",
+            "ERR_GATEWAY_UPSTREAM_STREAM_INTERRUPTED|connection reset",
+            "ERR_GATEWAY_STREAM_SIZE_LIMIT",
+            "ERR_GATEWAY_SSE_FRAME_LIMIT",
+            "ERR_GATEWAY_STREAM_TRUNCATED|eof",
+            "ERR_GATEWAY_MODEL_NOT_ENABLED|workbuddy / deepseek",
+            "ERR_GATEWAY_STRICT_NO_CANDIDATE|claude-sonnet",
+            "ERR_GATEWAY_NO_MEMBER",
+            "ERR_GATEWAY_NO_CANDIDATE_ACCOUNT",
+            "ERR_GATEWAY_HTTP_ERROR|500 / boom",
+            "ERR_GATEWAY_RATE_LIMITED_429|60s | quota hit",
+            "ERR_GATEWAY_UPSTREAM_UNREACHABLE|timeout",
+            "ERR_GATEWAY_CODEARTS_CREDENTIAL_EXPIRED|APIG.0301: bad key",
+            "ERR_GATEWAY_CODEX_TIMEOUT_120",
+            "ERR_GATEWAY_CODEX_UPSTREAM_FAILED|dns error",
+            "ERR_GATEWAY_CODEX_WRITEBACK_FAILED|broken pipe",
+            "workbuddy@acc: ERR_GATEWAY_HTTP_ERROR|502 / bad gateway",
+        ];
+        let unknown_code = ["ERR", "GATEWAY", "UNKNOWN", "FUTURE", "CODE"].join("_");
+        for raw in cases
+            .into_iter()
+            .chain(std::iter::once(unknown_code.as_str()))
+        {
+            let msg = gateway_client_error_message(raw);
+            assert!(!msg.contains("ERR_"), "raw={raw} leaked into msg={msg}");
+            assert!(!msg.is_empty(), "raw={raw} produced empty msg");
+        }
+        assert!(
+            gateway_client_error_message("workbuddy@acc: ERR_GATEWAY_HTTP_ERROR|502 / bad")
+                .starts_with("workbuddy@acc: Upstream HTTP error: 502 / bad")
+        );
+        assert_eq!(
+            gateway_client_error_message("plain upstream text"),
+            "plain upstream text"
+        );
+    }
+
+    #[test]
+    fn sse_error_frames_translate_internal_err_codes() {
+        for proto in [
+            WireProtocolKind::OpenaiChat,
+            WireProtocolKind::AnthropicMessages,
+            WireProtocolKind::OpenaiResponses,
+        ] {
+            let intr = stream_interrupt_frame(proto, "m", "ERR_GATEWAY_AGENT_PAUSED");
+            assert!(!intr.contains("ERR_"), "proto={proto:?} intr={intr}");
+            let uerr = upstream_error_frame(proto, "m", "ERR_GATEWAY_STREAM_TRUNCATED|reset");
+            assert!(!uerr.contains("ERR_"), "proto={proto:?} uerr={uerr}");
+        }
+    }
 }

@@ -567,17 +567,17 @@ export function LogsPanel({
   });
 
   // 日期分组表头本身是虚拟行：滚出渲染窗口后会卸载，sticky 随之失效。
-  // 当当前分组表头已不在渲染窗口内时，在列表顶部补一条零高度 sticky 表头。
+  // 从首个可见行（而非含 overscan 的 virtual.start）反推当前分组，仅在该分组表头
+  // 确实被卸载（headerIndex < virtual.start）时才补一条零高度 sticky 表头，避免遮挡新一天表头。
   const stickyHeader = useMemo(() => {
     if (rows.length === 0) return null;
-    const startRow = rows[virtual.start];
-    if (!startRow) return null;
-    let headerIndex = virtual.start;
+    const anchor = Math.max(0, Math.min(rows.length - 1, virtual.firstVisible));
+    let headerIndex = anchor;
     while (headerIndex >= 0 && rows[headerIndex].kind !== "header") headerIndex -= 1;
     if (headerIndex < 0 || headerIndex >= virtual.start) return null;
     const header = rows[headerIndex];
     return header.kind === "header" ? header : null;
-  }, [rows, virtual.start]);
+  }, [rows, virtual.firstVisible, virtual.start]);
 
   return (
       <div data-view-root className="space-y-3">

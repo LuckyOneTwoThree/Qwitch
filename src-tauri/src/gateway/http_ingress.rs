@@ -1137,7 +1137,11 @@ pub(super) async fn handle_http_connection(
                                 return Ok(());
                             }
                             Err(msg) => {
-                                let err = json!({ "error": { "message": msg } });
+                                let client_msg =
+                                    crate::gateway::sse_frames::gateway_client_error_message(&msg);
+                                let err = json!({
+                                    "error": { "message": client_msg, "error_code": msg }
+                                });
                                 return write_http_response(
                                     stream,
                                     "502 Bad Gateway",
@@ -1197,7 +1201,7 @@ pub(super) async fn handle_http_connection(
         stream: ir_req.stream,
         incoming_protocol: ir_req.incoming_protocol,
     };
-    let running_clients = runtime.running_clients_for_pool(&pool).await;
+    let mut running_clients = runtime.running_clients_for_pool(&pool).await;
     let manual_override_id = runtime.manual_override_for(&pool.id, &requested_model);
     let mut plan = select_candidates_for_request_with_override(
         &pool,
@@ -1293,6 +1297,7 @@ pub(super) async fn handle_http_connection(
                     }
                 }
                 let running_clients_after = runtime.running_clients_for_pool(&pool).await;
+                running_clients = running_clients_after.clone();
                 let manual_override_after = runtime.manual_override_for(&pool.id, &requested_model);
                 plan = select_candidates_for_request_with_override(
                     &pool,
@@ -1421,9 +1426,15 @@ pub(super) async fn handle_http_connection(
             )
             .await
         } else {
+            let client_msg = crate::gateway::sse_frames::gateway_client_error_message(&msg);
             let err = json!({
-                "error": { "message": msg.clone(), "type": "no_available_account" },
-                "message": msg,
+                "error": {
+                    "message": client_msg.clone(),
+                    "type": "no_available_account",
+                    "error_code": msg.clone(),
+                },
+                "message": client_msg,
+                "error_code": msg,
                 "hint": "Confirm the pool still has an available account for this model (not disabled or expired), or try again later",
                 "hint_code": "ERR_GATEWAY_NO_ACCOUNT_HINT",
             });
@@ -2125,15 +2136,29 @@ pub(super) async fn handle_http_connection(
                                                     "ERR_GATEWAY_REFRESH_REUSE_RETRY|{code}"
                                                 ),
                                             });
-                                            stream_res = send_upstream_stream(
-                                                cand,
-                                                &cred,
-                                                &ir_req,
-                                                &plan.effective_model,
-                                                auth_patch_tx.as_ref(),
-                                                &follow_up,
-                                            )
-                                            .await;
+                                            let mut retry_cancel = Some(cancel_rx.clone());
+                                            stream_res = tokio::select! {
+                                                _ = wait_for_cancel(&mut retry_cancel) => {
+                                                    attempts.push(RoutingAttempt {
+                                                        account_label: cand.label.clone(),
+                                                        tool_id: cand.tool_id.clone(),
+                                                        model: plan.effective_model.clone(),
+                                                        tier: Some(cand.tier),
+                                                        outcome: RoutingAttemptOutcome::HttpError,
+                                                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                                                        detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
+                                                    });
+                                                    break 'attempt_rounds;
+                                                }
+                                                r = send_upstream_stream(
+                                                    cand,
+                                                    &cred,
+                                                    &ir_req,
+                                                    &plan.effective_model,
+                                                    auth_patch_tx.as_ref(),
+                                                    &follow_up,
+                                                ) => r,
+                                            };
                                             continue;
                                         }
                                         // 已按锁序持有 backup_rwlock.read() 与 refresh_lock：
@@ -2201,15 +2226,29 @@ pub(super) async fn handle_http_connection(
                                                     )
                                                 },
                                             });
-                                                stream_res = send_upstream_stream(
-                                                    cand,
-                                                    &cred,
-                                                    &ir_req,
-                                                    &plan.effective_model,
-                                                    auth_patch_tx.as_ref(),
-                                                    &follow_up,
-                                                )
-                                                .await;
+                                                let mut retry_cancel = Some(cancel_rx.clone());
+                                                stream_res = tokio::select! {
+                                                    _ = wait_for_cancel(&mut retry_cancel) => {
+                                                        attempts.push(RoutingAttempt {
+                                                            account_label: cand.label.clone(),
+                                                            tool_id: cand.tool_id.clone(),
+                                                            model: plan.effective_model.clone(),
+                                                            tier: Some(cand.tier),
+                                                            outcome: RoutingAttemptOutcome::HttpError,
+                                                            latency_ms: t_hop.elapsed().as_millis() as u64,
+                                                            detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
+                                                        });
+                                                        break 'attempt_rounds;
+                                                    }
+                                                    r = send_upstream_stream(
+                                                        cand,
+                                                        &cred,
+                                                        &ir_req,
+                                                        &plan.effective_model,
+                                                        auth_patch_tx.as_ref(),
+                                                        &follow_up,
+                                                    ) => r,
+                                                };
                                                 continue;
                                             }
                                             Err(ref err) if !is_terminal_refresh_error(err) => {
@@ -2267,17 +2306,45 @@ pub(super) async fn handle_http_connection(
                                 let jitter =
                                     u64::from(cand.label.as_bytes().first().copied().unwrap_or(0))
                                         % 700;
-                                tokio::time::sleep(std::time::Duration::from_millis(1500 + jitter))
-                                    .await;
-                                stream_res = send_upstream_stream(
-                                    cand,
-                                    &cred,
-                                    &ir_req,
-                                    &plan.effective_model,
-                                    auth_patch_tx.as_ref(),
-                                    &follow_up,
-                                )
-                                .await;
+                                let mut retry_cancel = Some(cancel_rx.clone());
+                                tokio::select! {
+                                    _ = wait_for_cancel(&mut retry_cancel) => {
+                                        attempts.push(RoutingAttempt {
+                                            account_label: cand.label.clone(),
+                                            tool_id: cand.tool_id.clone(),
+                                            model: plan.effective_model.clone(),
+                                            tier: Some(cand.tier),
+                                            outcome: RoutingAttemptOutcome::HttpError,
+                                            latency_ms: t_hop.elapsed().as_millis() as u64,
+                                            detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
+                                        });
+                                        break 'attempt_rounds;
+                                    }
+                                    _ = tokio::time::sleep(std::time::Duration::from_millis(1500 + jitter)) => {}
+                                }
+                                let mut retry_cancel = Some(cancel_rx.clone());
+                                stream_res = tokio::select! {
+                                    _ = wait_for_cancel(&mut retry_cancel) => {
+                                        attempts.push(RoutingAttempt {
+                                            account_label: cand.label.clone(),
+                                            tool_id: cand.tool_id.clone(),
+                                            model: plan.effective_model.clone(),
+                                            tier: Some(cand.tier),
+                                            outcome: RoutingAttemptOutcome::HttpError,
+                                            latency_ms: t_hop.elapsed().as_millis() as u64,
+                                            detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
+                                        });
+                                        break 'attempt_rounds;
+                                    }
+                                    r = send_upstream_stream(
+                                        cand,
+                                        &cred,
+                                        &ir_req,
+                                        &plan.effective_model,
+                                        auth_patch_tx.as_ref(),
+                                        &follow_up,
+                                    ) => r,
+                                };
                                 continue;
                             } else {
                                 attempts.push(RoutingAttempt {
@@ -2304,16 +2371,45 @@ pub(super) async fn handle_http_connection(
                             // 连接层抖动（握手失败 / 连接被重置 / 瞬时超时）在同一账号上
                             // 重试一次通常就恢复；不重试会让单账号号池的每次抖动都变成报错。
                             transient_retried = true;
-                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                            stream_res = send_upstream_stream(
-                                cand,
-                                &cred,
-                                &ir_req,
-                                &plan.effective_model,
-                                auth_patch_tx.as_ref(),
-                                &follow_up,
-                            )
-                            .await;
+                            let mut retry_cancel = Some(cancel_rx.clone());
+                            tokio::select! {
+                                _ = wait_for_cancel(&mut retry_cancel) => {
+                                    attempts.push(RoutingAttempt {
+                                        account_label: cand.label.clone(),
+                                        tool_id: cand.tool_id.clone(),
+                                        model: plan.effective_model.clone(),
+                                        tier: Some(cand.tier),
+                                        outcome: RoutingAttemptOutcome::HttpError,
+                                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                                        detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
+                                    });
+                                    break 'attempt_rounds;
+                                }
+                                _ = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
+                            }
+                            let mut retry_cancel = Some(cancel_rx.clone());
+                            stream_res = tokio::select! {
+                                _ = wait_for_cancel(&mut retry_cancel) => {
+                                    attempts.push(RoutingAttempt {
+                                        account_label: cand.label.clone(),
+                                        tool_id: cand.tool_id.clone(),
+                                        model: plan.effective_model.clone(),
+                                        tier: Some(cand.tier),
+                                        outcome: RoutingAttemptOutcome::HttpError,
+                                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                                        detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
+                                    });
+                                    break 'attempt_rounds;
+                                }
+                                r = send_upstream_stream(
+                                    cand,
+                                    &cred,
+                                    &ir_req,
+                                    &plan.effective_model,
+                                    auth_patch_tx.as_ref(),
+                                    &follow_up,
+                                ) => r,
+                            };
                             continue;
                         }
                         Err(e) => {
@@ -2659,6 +2755,17 @@ pub(super) async fn handle_http_connection(
                         detail: format!("ERR_GATEWAY_UPSTREAM_UNREACHABLE|HTTP {code} / {err_msg}"),
                     });
                 }
+                Ok((code, _)) if auth_refresh_skipped_frozen => {
+                    attempts.push(RoutingAttempt {
+                        account_label: cand.label.clone(),
+                        tool_id: cand.tool_id.clone(),
+                        model: plan.effective_model.clone(),
+                        tier: Some(cand.tier),
+                        outcome: RoutingAttemptOutcome::HttpError,
+                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        detail: format!("ERR_MIGRATION_FROZEN|HTTP {code} auth refresh skipped"),
+                    });
+                }
                 Ok((code, err_body))
                     if is_auth_expired_response(code, &err_body)
                         && !auth_refresh_skipped_frozen =>
@@ -2886,8 +2993,10 @@ pub(super) async fn handle_http_connection(
         let resp = if !auth_expired_hits.is_empty() {
             let first_label = &auth_expired_hits[0].0;
             let first_reason = &auth_expired_hits[0].1;
+            let client_reason =
+                crate::gateway::sse_frames::gateway_client_error_message(first_reason);
             let summary = format!(
-                "Credentials expired ({first_label}): {first_reason}. Sign in again or re-import this account."
+                "Credentials expired ({first_label}): {client_reason}. Sign in again or re-import this account."
             );
             let payload = serde_json::json!({
                 "error": {
@@ -2898,7 +3007,8 @@ pub(super) async fn handle_http_connection(
                 "error_type": "auth_expired",
                 "error_code": "ERR_GATEWAY_AUTH_EXPIRED_SUMMARY",
                 "account": first_label,
-                "reason": first_reason,
+                "reason": client_reason,
+                "reason_code": first_reason,
                 "hint": "Sign in again in the corresponding client to refresh temporary credentials, then re-import the account in Qwitch",
                 "hint_code": "ERR_GATEWAY_AUTH_EXPIRED_HINT",
             })
@@ -2913,7 +3023,9 @@ pub(super) async fn handle_http_connection(
             .await
         } else {
             // 抽一条最具体的失败明细，让客户端直接看到真实原因。
-            let summary = format!("All candidate accounts failed: {first_detail}");
+            let client_detail =
+                crate::gateway::sse_frames::gateway_client_error_message(&first_detail);
+            let summary = format!("All candidate accounts failed: {client_detail}");
             // 全部失败且失败明细清一色是豆包内容审核话术：这是**请求内容**被上游概率性
             // 审核拦截，不是账号坏了、也不是网关挂了。给客户端一个可区分的 error_type，
             // 免得用户以为要去重新登录，也免得把审核话术当成正常回复显示。
@@ -2936,7 +3048,8 @@ pub(super) async fn handle_http_connection(
                     "message": summary,
                     "error_type": "all_candidates_failed",
                     "error_code": "ERR_GATEWAY_ALL_CANDIDATES_FAILED_SUMMARY",
-                    "detail": first_detail,
+                    "detail": client_detail,
+                    "detail_code": first_detail,
                     "hint": "Common causes: upstream account rate limiting or full concurrent sessions, expired credentials, or a model mapping mismatch.",
                     "hint_code": "ERR_GATEWAY_ALL_FAILED_HINT",
                 })

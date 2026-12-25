@@ -296,7 +296,6 @@ export function AccountLedger({
     <>
       <div className="overflow-hidden rounded-xl border border-zinc-200/70 bg-white dark:border-white/[0.07] dark:bg-white/[0.015]">
       <div
-        ref={virtual.listRef}
         role="grid"
         aria-label={t("ledger.ariaLabel")}
         aria-rowcount={rows.length}
@@ -319,6 +318,7 @@ export function AccountLedger({
           <span aria-hidden="true" />
         </div>
 
+        <div ref={virtual.listRef} role="rowgroup">
         {virtual.topSpacer > 0 && (
           <div aria-hidden="true" style={{ height: virtual.topSpacer }} />
         )}
@@ -609,6 +609,7 @@ export function AccountLedger({
         {virtual.bottomSpacer > 0 && (
           <div aria-hidden="true" style={{ height: virtual.bottomSpacer }} />
         )}
+        </div>
       </div>
 
       {/* 全选行：放在表尾，避免表头左侧出现一个「全选」把列宽挤歪 */}

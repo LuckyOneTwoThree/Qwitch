@@ -63,6 +63,8 @@ export const miscMessages = {
   "app.previewDashboard": "主窗口 Dashboard",
   "app.previewTray": "系统托盘 Popover",
   "app.previewCapsule": "悬浮胶囊驾驶舱",
+  "app.stylesheetLoadFailed": "样式表加载失败，界面以无样式模式运行；请重启应用以恢复完整外观。",
+  "app.startupFailed": "Qwitch 启动失败：{err}",
 
   "account.autoLabel": "{tool} 账号",
   // ---- 确认弹窗 / 错误边界 / 窗口控制 ----

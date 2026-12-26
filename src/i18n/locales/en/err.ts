@@ -434,7 +434,6 @@ export const errMessages = {
   "err.plugin_hash_mismatch": "The content hash of external plugin {detail} no longer matches what is on disk; it may have been modified — refresh and try again",
   "err.plugin_trust_required": "Plugin {detail} has no native trust confirmation: re-enable it on the settings page and confirm in the system dialog",
   "err.client_path_invalid": "The custom client path for {detail} does not exist or is not absolute",
-  "err.plugin_hybrid_unsupported": "Hybrid ingress plugins are not supported yet: {detail} (only declarative ingress works today)",
   "err.plugin_transport_unsupported": "Ingress plugin {detail} uses an unsupported transport (only declarative is supported)",
   "err.plugin_direction_unknown": "Unknown plugin direction: {detail}",
   "err.plugin_api_provider_managed_elsewhere": "API providers are managed by account settings and cannot be toggled in the plugin center",

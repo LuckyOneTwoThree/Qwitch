@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/core", () => ({ invoke: h.invoke }));
 
 import { useSettingsStore } from "./useSettingsStore";
+import { setGlobalLocale } from "../i18n";
 
 beforeEach(() => {
   h.invoke.mockReset();
@@ -18,6 +19,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setGlobalLocale("zh-CN", false);
   vi.clearAllMocks();
 });
 
@@ -392,5 +394,71 @@ describe("useSettingsStore", () => {
         trustedClientPathTickets: { workbuddy: "ticket-resign-1" },
       })
     );
+  });
+
+  it("首载未完成时保存先回读磁盘设置，但不得覆盖用户已编辑的草稿", async () => {
+    const showToast = vi.fn();
+    const pendingAutoClaimRef = { current: false };
+
+    const { result } = renderHook(() =>
+      useSettingsStore({
+        isTauriRuntime: true,
+        showToast,
+        pendingAutoClaimRef,
+      })
+    );
+
+    act(() => {
+      result.current.setJitterRangeMs([2000, 4000]);
+      result.current.setLogRetention({ archiveAfterDays: 30, maxActiveCount: 500 });
+    });
+
+    h.invoke.mockImplementation(async (cmd: string, args?: { settings?: AppSettings }) => {
+      if (cmd === "get_app_settings") {
+        return {
+          theme: "light",
+          jitterMinMs: 1000,
+          jitterMaxMs: 2000,
+          logArchiveAfterDays: 7,
+          logMaxActiveCount: 100,
+        };
+      }
+      if (cmd === "save_app_settings") {
+        return args?.settings;
+      }
+      return null;
+    });
+
+    let ok = false;
+    await act(async () => {
+      ok = await result.current.saveAppSettings({ theme: "dark" }, true);
+    });
+
+    expect(ok).toBe(true);
+    expect(result.current.jitterRangeMs).toEqual([2000, 4000]);
+    expect(result.current.logRetention).toEqual({
+      archiveAfterDays: 30,
+      maxActiveCount: 500,
+    });
+  });
+
+  it("后台同步设置时不覆盖 localStorage 中的语言偏好", () => {
+    const showToast = vi.fn();
+    const pendingAutoClaimRef = { current: false };
+    window.localStorage.setItem("qwitch.locale", "en");
+
+    const { result } = renderHook(() =>
+      useSettingsStore({
+        isTauriRuntime: true,
+        showToast,
+        pendingAutoClaimRef,
+      })
+    );
+
+    act(() => {
+      result.current.applyIncomingSettings({ locale: "zh-CN" }, true);
+    });
+
+    expect(window.localStorage.getItem("qwitch.locale")).toBe("en");
   });
 });

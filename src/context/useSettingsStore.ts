@@ -117,7 +117,8 @@ export function useSettingsStore({
       }
       setTheme(resolveTheme(normalized.theme));
       syncThemeStorage(normalized.theme);
-      setGlobalLocale(normalizeLocalePreference(normalized.locale));
+      // 后台同步/回读只更新内存态，不覆盖 localStorage 中的用户语言偏好。
+      setGlobalLocale(normalizeLocalePreference(normalized.locale), false);
       setCustomClientPaths(normalized.customClientPaths);
       if (forceDrafts || !jitterDirtyRef.current) {
         setJitterRangeMsState([normalized.jitterMinMs, normalized.jitterMaxMs]);
@@ -176,7 +177,8 @@ export function useSettingsStore({
           if (isTauriRuntime && !settingsHydratedRef.current) {
             try {
               const fresh = await invoke<AppSettings>("get_app_settings");
-              applyIncomingSettings(fresh, true);
+              // 回读磁盘设置只补全合并基线，不得覆盖用户尚未保存的抖动/日志保留草稿。
+              applyIncomingSettings(fresh);
             } catch (err) {
               showToast(
                 t("toast.settingsSaveFailed", {

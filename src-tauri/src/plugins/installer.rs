@@ -197,11 +197,74 @@ fn validate_manifest_semantics(manifest: &PluginManifest, dir: &Path) -> Result<
         validate_brand_icon(dir, &manifest.id, icon)?;
     }
     if let Some(profile) = &manifest.egress_profile {
+        if profile.wire_protocols.is_empty() {
+            return Err(format!(
+                "ERR_PLUGIN_MANIFEST_INVALID|{}: egressProfile.wireProtocols must not be empty",
+                manifest.id
+            ));
+        }
+        if let Some(http) = &profile.declarative_http {
+            let valid = reqwest::Url::parse(http.base_url.trim())
+                .ok()
+                .is_some_and(|url| {
+                    matches!(url.scheme(), "http" | "https")
+                        && url.host_str().is_some_and(|host| !host.trim().is_empty())
+                });
+            if !valid {
+                return Err(format!(
+                    "ERR_PLUGIN_MANIFEST_INVALID|{}: egressProfile.declarativeHttp.baseUrl must be an absolute http(s) URL with a host (got `{}`)",
+                    manifest.id, http.base_url
+                ));
+            }
+        }
         if profile.auth_methods.contains(&AuthMethod::WebviewOauth) {
             return Err(format!(
                 "ERR_PLUGIN_AUTH_METHOD_UNSUPPORTED|{}: webview_oauth",
                 manifest.id
             ));
+        }
+    }
+    if let Some(profile) = &manifest.ingress_profile {
+        if profile.wire_protocols.is_empty() {
+            return Err(format!(
+                "ERR_PLUGIN_MANIFEST_INVALID|{}: ingressProfile.wireProtocols must not be empty",
+                manifest.id
+            ));
+        }
+        if let Some(wiring) = &profile.declarative_wiring {
+            let format = wiring.patch.format.trim().to_ascii_lowercase();
+            if !matches!(format.as_str(), "json" | "jsonc") {
+                return Err(format!(
+                    "ERR_PLUGIN_MANIFEST_INVALID|{}: ingressProfile.declarativeWiring.patch.format must be json or jsonc (got `{}`)",
+                    manifest.id, wiring.patch.format
+                ));
+            }
+            let idx = wiring.patch.target_file_index;
+            let macos_len = wiring.detect.macos_config_paths.len();
+            let windows_len = wiring.detect.windows_config_paths.len();
+            if macos_len == 0 && windows_len == 0 {
+                return Err(format!(
+                    "ERR_PLUGIN_MANIFEST_INVALID|{}: ingressProfile.declarativeWiring.detect must declare at least one config path",
+                    manifest.id
+                ));
+            }
+            if (macos_len > 0 && idx >= macos_len) || (windows_len > 0 && idx >= windows_len) {
+                return Err(format!(
+                    "ERR_PLUGIN_MANIFEST_INVALID|{}: ingressProfile.declarativeWiring.patch.targetFileIndex {idx} is out of bounds",
+                    manifest.id
+                ));
+            }
+            if wiring
+                .patch
+                .drift_assert_contains
+                .iter()
+                .all(|s| s.trim().is_empty())
+            {
+                return Err(format!(
+                    "ERR_PLUGIN_MANIFEST_INVALID|{}: ingressProfile.declarativeWiring.patch.driftAssertContains must not be empty",
+                    manifest.id
+                ));
+            }
         }
     }
     Ok(())
@@ -1087,6 +1150,97 @@ mod tests {
 
         // 精确覆盖内置 ID（下划线形式）属于合法覆盖，仍应放行。
         write(serde_json::json!({ "id": "claude_desktop" }));
+        assert!(validate_plugin_dir(&root).is_ok());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_manifest_missing_runtime_prerequisites() {
+        let root = std::env::temp_dir().join(format!("qwitch_semantic_pre_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let write = |extra: serde_json::Value| {
+            let mut base = serde_json::json!({
+                "schemaVersion": 2,
+                "id": "pre_plugin",
+                "name": "Prereq",
+                "version": "0.1.0",
+                "kind": "ingress",
+                "transport": "declarative",
+                "ingressProfile": { "wireProtocols": ["openai_chat"] }
+            });
+            base.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            std::fs::write(root.join("manifest.json"), base.to_string()).unwrap();
+        };
+
+        write(serde_json::json!({ "ingressProfile": { "wireProtocols": [] } }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("ingressProfile.wireProtocols"), "{err}");
+
+        write(serde_json::json!({
+            "kind": "egress",
+            "ingressProfile": null,
+            "egressProfile": { "wireProtocols": [] }
+        }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("egressProfile.wireProtocols"), "{err}");
+
+        write(serde_json::json!({
+            "kind": "egress",
+            "ingressProfile": null,
+            "egressProfile": {
+                "wireProtocols": ["openai_chat"],
+                "declarativeHttp": { "baseUrl": "ftp://example.com" }
+            }
+        }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("declarativeHttp.baseUrl"), "{err}");
+
+        write(serde_json::json!({
+            "kind": "egress",
+            "ingressProfile": null,
+            "egressProfile": {
+                "wireProtocols": ["openai_chat"],
+                "declarativeHttp": { "baseUrl": "https://api.example.com" }
+            }
+        }));
+        assert!(validate_plugin_dir(&root).is_ok());
+
+        let wiring = |format: &str, index: u64, drift: serde_json::Value| {
+            serde_json::json!({
+                "ingressProfile": {
+                    "wireProtocols": ["openai_chat"],
+                    "declarativeWiring": {
+                        "detect": {
+                            "macosConfigPaths": ["~/.demo/config.json"],
+                            "windowsConfigPaths": ["%USERPROFILE%\\.demo\\config.json"]
+                        },
+                        "patch": {
+                            "format": format,
+                            "targetFileIndex": index,
+                            "setKeys": { "providers.qwitch.baseURL": "{{baseUrl}}/v1" },
+                            "driftAssertContains": drift
+                        }
+                    }
+                }
+            })
+        };
+
+        write(wiring("yaml", 0, serde_json::json!(["qwitch"])));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("patch.format"), "{err}");
+
+        write(wiring("json", 1, serde_json::json!(["qwitch"])));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("targetFileIndex"), "{err}");
+
+        write(wiring("json", 0, serde_json::json!([])));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("driftAssertContains"), "{err}");
+
+        write(wiring("json", 0, serde_json::json!(["qwitch"])));
         assert!(validate_plugin_dir(&root).is_ok());
 
         let _ = std::fs::remove_dir_all(&root);

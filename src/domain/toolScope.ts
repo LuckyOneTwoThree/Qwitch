@@ -21,6 +21,10 @@ export function isToolScopeReadonly(
  * - WorkBuddy / Qoder / Trae / MiniMax / 有道龙虾 / 自定义 API：HTTP/Bearer 或私有签名协议；
  * - 码道 CodeArts：华为云 AK/SK + STS 签名，走 `/api/v2/chat/completions`；
  * - 豆包工作：Cookie 会话直连 `https://www.doubao.com/chat/completion` + SSE 块解析，同样可调度。
+ *
+ * 当前所有内置工具都可被网关调度，集合刻意留空作为扩展点：调用方
+ * （RoutingPlansWorkspace 的模型探测/勾选门控）已按「可能不可调度」写好分支，
+ * 未来若出现暂不支持网关调度的工具，只需把其 id 加入此处。
  */
 const GATEWAY_UNROUTABLE_TOOLS = new Set<string>();
 
@@ -28,7 +32,7 @@ export function isToolGatewayRoutable(toolId: string): boolean {
   return !GATEWAY_UNROUTABLE_TOOLS.has(toolId);
 }
 
-/** 不可调度时给用户的原因（用于横幅与 tooltip），可调度返回 null。 */
+/** 不可调度时给用户的原因（用于横幅与 tooltip），可调度返回 null；当前恒为 null（扩展点）。 */
 export function gatewayUnsupportedReason(_toolId: string): string | null {
   return null;
 }

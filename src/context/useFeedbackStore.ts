@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "./useToast";
 import { useAppUpdate } from "./useAppUpdate";
 import { batchOutcome } from "../domain/batchOutcome";
+import { batchSummaryOutcome } from "../domain/batchSummary";
 import type { BatchProgressState, SwitchDialogState } from "../types/qwitch";
 
 interface UseFeedbackStoreArgs {
@@ -35,10 +36,11 @@ export function useFeedbackStore({ isTauriRuntime }: UseFeedbackStoreArgs) {
       batchDismissTimerRef.current = null;
     }
     if (!batchProgress || batchProgress.running) return;
-    const summary = batchProgress.summaryText ?? "";
-    const hasFailure =
-      batchOutcome(summary, batchProgress.outcome) ===
-      "failure";
+    // 与 BatchClaimBanner 同口径：结构化 summary 优先，缺省才回退 summaryText / outcome。
+    const outcome = batchProgress.summary
+      ? batchSummaryOutcome(batchProgress.summary)
+      : batchOutcome(batchProgress.summaryText ?? "", batchProgress.outcome);
+    const hasFailure = outcome === "failure";
     const delayMs = hasFailure ? 5000 : 3200;
     batchDismissTimerRef.current = window.setTimeout(() => {
       setBatchProgress(null);

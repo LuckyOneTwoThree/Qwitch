@@ -4,7 +4,15 @@ import App from "./App";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { getMockPlugins } from "./data/mockStoreLoader";
 import { loadPluginCatalog } from "./domain/pluginCatalog";
-import { ensureLocaleLoaded, getResolvedLocale, t } from "./i18n";
+import {
+  ensureLocaleLoaded,
+  getResolvedLocale,
+  isLocaleLoadFailed,
+  retryLocaleLoad,
+  subscribeLocale,
+  t,
+} from "./i18n";
+import type { ResolvedLocale } from "./i18n";
 
 import mainCssUrl from "./index.css?url";
 import trayCssUrl from "./tray.css?url";
@@ -63,6 +71,60 @@ function showStylesheetFallbackNotice() {
   document.body.appendChild(notice);
 }
 
+function showLocaleFallbackNotice(locale: ResolvedLocale) {
+  document.getElementById("qwitch-locale-fallback")?.remove();
+  const notice = document.createElement("div");
+  notice.id = "qwitch-locale-fallback";
+  notice.setAttribute("role", "status");
+  Object.assign(notice.style, {
+    position: "fixed",
+    bottom: "0",
+    left: "0",
+    right: "0",
+    zIndex: "2147483647",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "10px",
+    padding: "8px 16px",
+    background: "#fef3c7",
+    color: "#78350f",
+    borderTop: "1px solid #f59e0b",
+    font: "13px/1.5 system-ui, -apple-system, sans-serif",
+  });
+  const text = document.createElement("span");
+  text.textContent = t("app.localeLoadFailed");
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.textContent = t("app.localeLoadRetry");
+  Object.assign(retry.style, {
+    padding: "2px 10px",
+    border: "1px solid #b45309",
+    borderRadius: "6px",
+    background: "transparent",
+    color: "#78350f",
+    font: "inherit",
+    cursor: "pointer",
+  });
+  retry.addEventListener("click", () => {
+    retry.disabled = true;
+    void retryLocaleLoad(locale);
+  });
+  notice.append(text, retry);
+  document.body.appendChild(notice);
+}
+
+function syncLocaleFallbackNotice() {
+  const locale = getResolvedLocale();
+  if (isLocaleLoadFailed(locale)) {
+    showLocaleFallbackNotice(locale);
+    return;
+  }
+  document.getElementById("qwitch-locale-fallback")?.remove();
+}
+
+subscribeLocale(syncLocaleFallbackNotice);
+
 function showStartupFailureFallback(err: unknown) {
   const root = document.getElementById("root");
   if (!root) return;
@@ -98,6 +160,7 @@ async function bootstrap() {
   } catch (err) {
     console.error("[Qwitch] locale failed to load, continuing with fallback:", err);
   }
+  syncLocaleFallbackNotice();
   const root = document.getElementById("root");
   if (!root) {
     console.error("[Qwitch] #root mount point not found");

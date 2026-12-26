@@ -15,6 +15,9 @@ vi.mock("./domain/pluginCatalog", () => ({ loadPluginCatalog: vi.fn(async () => 
 vi.mock("./i18n", () => ({
   ensureLocaleLoaded: vi.fn(async () => {}),
   getResolvedLocale: () => "zh-CN",
+  isLocaleLoadFailed: () => false,
+  retryLocaleLoad: vi.fn(async () => {}),
+  subscribeLocale: vi.fn(() => () => {}),
   t: (key: string) => key,
 }));
 

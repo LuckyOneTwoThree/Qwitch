@@ -26,6 +26,7 @@ const LOADED: Partial<Record<ResolvedLocale, MessageDictionary>> = {
 };
 
 const LOADING = new Map<ResolvedLocale, Promise<void>>();
+const FAILED = new Map<ResolvedLocale, unknown>();
 
 /** 预加载某个语种的词典；重复调用复用同一个 Promise。 */
 export function ensureLocaleLoaded(locale: ResolvedLocale): Promise<void> {
@@ -38,13 +39,17 @@ export function ensureLocaleLoaded(locale: ResolvedLocale): Promise<void> {
     .then((dict) => {
       LOADED[locale] = dict;
       LOADING.delete(locale);
+      FAILED.delete(locale);
       // 语言包迟到：订阅者先按 zh-CN 回落渲染过一帧，到位后补一次重渲。
       localeVersion += 1;
       notifyListeners();
     })
     .catch((err: unknown) => {
       LOADING.delete(locale);
+      FAILED.set(locale, err);
       console.error(`[Qwitch] 语言包加载失败（${locale}），暂时回落到简中:`, err);
+      // 通知订阅者展示可读提示（不自动轮询重试，由用户或下次切换触发）。
+      notifyListeners();
     });
   LOADING.set(locale, task);
   return task;
@@ -53,6 +58,17 @@ export function ensureLocaleLoaded(locale: ResolvedLocale): Promise<void> {
 /** 词典是否已就位（供测试与语言包迟到场景判断）。 */
 export function isLocaleLoaded(locale: ResolvedLocale): boolean {
   return LOADED[locale] !== undefined;
+}
+
+/** 最近一次加载是否失败（供界面提示与重试入口判断）。 */
+export function isLocaleLoadFailed(locale: ResolvedLocale): boolean {
+  return FAILED.has(locale);
+}
+
+/** 手动重试加载失败的语言包；成功后清除失败状态并通知订阅者。 */
+export function retryLocaleLoad(locale: ResolvedLocale): Promise<void> {
+  FAILED.delete(locale);
+  return ensureLocaleLoaded(locale);
 }
 
 export function normalizeLocalePreference(raw: unknown): LocalePreference {

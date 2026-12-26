@@ -281,7 +281,13 @@ export function AccountDrawer({
 
     const onOutsideDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
-      if (!target || panelRef.current?.contains(target) || hasOverlay()) return;
+      if (!target) return;
+      if (panelRef.current?.contains(target)) {
+        // 点回面板内部说明用户没有离开详情区：取消卡片单击留下的延迟关闭定时器。
+        cancelPendingClose();
+        return;
+      }
+      if (hasOverlay()) return;
 
       cancelPendingClose();
       const element = target instanceof Element ? target : null;

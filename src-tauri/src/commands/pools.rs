@@ -149,11 +149,13 @@ fn build_workspace_state_inner(
     })
 }
 
-fn emit_workspace_updated(app: &AppHandle) {
+async fn emit_workspace_updated(app: &AppHandle) {
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     if let Some(state) = app.try_state::<AppState>() {
-        state.gateway.prune_cockpit_runtime_after_config_change();
-        state.gateway.notify_cockpit_changed();
+        let gateway = Arc::clone(&state.gateway);
+        drop(state);
+        gateway.prune_cockpit_runtime_after_config_change().await;
+        gateway.notify_cockpit_changed();
     }
 }
 
@@ -411,7 +413,7 @@ pub async fn apply_account_preset_models_cmd(
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -446,7 +448,7 @@ pub async fn apply_tool_preset_models_cmd(
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -614,7 +616,7 @@ pub async fn refresh_upstream_models_cmd(
         })
         .await?;
 
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(RefreshUpstreamModelsResult {
         workspace,
         probed_count,
@@ -652,7 +654,7 @@ pub async fn ensure_upstream_models_cmd(
             .map_err(|e| format!("ERR_POOL_PROBE_CACHE_TASK_FAILED|{e}"))?;
 
     if probed_count > 0 {
-        emit_workspace_updated(&app);
+        emit_workspace_updated(&app).await;
     }
 
     Ok(EnsureUpstreamModelsResult {
@@ -690,7 +692,7 @@ pub(crate) async fn toggle_gateway_running(
             )
             .await?;
     }
-    emit_workspace_updated(app);
+    emit_workspace_updated(app).await;
     Ok(state.gateway.is_running())
 }
 
@@ -941,7 +943,7 @@ pub async fn update_gateway_port_cmd(
             return Err(err);
         }
     };
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     if !sync_errors.is_empty() {
         return Err(format!(
             "ERR_GATEWAY_PORT_SYNC_PARTIAL|{port} ({})",
@@ -964,7 +966,7 @@ pub async fn toggle_proxy_simulation_cmd(
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -996,7 +998,7 @@ pub async fn create_routing_plan_cmd(
         Ok(CreateRoutingPlanResult { pool, workspace })
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(res)
 }
 
@@ -1016,7 +1018,7 @@ pub async fn update_account_pool(
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -1063,7 +1065,7 @@ pub async fn delete_account_pool(
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -1129,7 +1131,7 @@ pub async fn update_agent_mounted_pools_cmd(
         )
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -1245,7 +1247,7 @@ pub async fn bind_agent_to_plan_cmd(
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -1295,7 +1297,7 @@ pub async fn set_agent_default_model_cmd(
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -1326,7 +1328,7 @@ pub async fn unbind_agent_cmd(
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -1359,7 +1361,7 @@ pub async fn clear_agent_wiring_cmd(
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -1407,7 +1409,7 @@ pub async fn clear_all_agent_wiring_cmd(
         })
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(res)
 }
 
@@ -1459,7 +1461,7 @@ pub async fn repair_agent_drift_cmd(
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -1490,7 +1492,7 @@ pub async fn restart_agent_client_cmd(
     })
     .await
     .map_err(|e| format!("ERR_CLIENT_RESTART_TASK_INTERRUPTED|{e}"))??;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -1564,7 +1566,7 @@ pub async fn toggle_agent_option_cmd(
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -1577,7 +1579,7 @@ pub async fn detect_agent_environment_cmd(
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
     let ws = run_pool_blocking(move || build_workspace_state(&db, &master_key, &gateway)).await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -1591,7 +1593,7 @@ pub async fn run_pool_simulation_cmd(
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
     let res = run_pool_blocking(move || gateway.run_simulation(&db, &master_key, &input)).await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(res)
 }
 
@@ -1637,7 +1639,7 @@ pub async fn set_agent_tool_models_cmd(
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -1678,7 +1680,7 @@ pub async fn set_plan_tool_models_cmd(
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -1715,7 +1717,7 @@ pub async fn update_plan_tool_schedule_cmd(
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 
@@ -1736,7 +1738,7 @@ pub async fn clear_plan_config_cmd(
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
-    emit_workspace_updated(&app);
+    emit_workspace_updated(&app).await;
     Ok(ws)
 }
 

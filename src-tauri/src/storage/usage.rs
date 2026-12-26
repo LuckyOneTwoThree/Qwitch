@@ -739,7 +739,17 @@ impl QwitchDatabase {
             )?;
         }
 
-        let today = beijing_today();
+        let trace_created_at: Option<String> = tx
+            .query_row(
+                "SELECT created_at FROM gateway_request_logs WHERE trace_id = ?1",
+                params![trace.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let today = trace_created_at
+            .as_deref()
+            .map(beijing_date_from_rfc3339)
+            .unwrap_or_else(beijing_today);
         record_usage_daily_conn(
             &tx,
             &today,
@@ -1921,6 +1931,78 @@ mod tests {
         assert!(ov2.by_account[0].deleted);
         assert_eq!(ov2.by_account[0].label, "TempAcc");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finalize_routing_trace_attributes_usage_to_trace_created_day() {
+        let (db, _key, dir) = temp_db("finalize_midnight");
+        let trace = RoutingTraceItem {
+            id: "tr-midnight".into(),
+            timestamp: "23:59:00".into(),
+            agent_id: TargetAgentId::Opencode.into(),
+            pool_id: "p1".into(),
+            pool_name: "P1".into(),
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            upstream_protocol: WireProtocolKind::OpenaiChat,
+            requested_model: "deepseek-v4".into(),
+            final_account_label: "Trae".into(),
+            final_account_id: "a1".into(),
+            final_tool_id: "trae_cn".into(),
+            final_model: "deepseek-v4".into(),
+            status: RoutingTraceStatus::Success,
+            cache_affinity_hit: false,
+            ttft_ms: 100,
+            total_tokens: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            duration_ms: 0,
+            usage_source: UsageSource::Unmeasured,
+            cache_reported: false,
+            cache_unknown: false,
+            simulated: false,
+            attempts: vec![],
+        };
+        db.append_routing_trace(&trace).unwrap();
+        // 2026-01-01T15:59:00Z = 北京时间 2026-01-01 23:59；收尾发生在次日也应归到开始日。
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE gateway_request_logs SET created_at = ?1 WHERE trace_id = ?2",
+                rusqlite::params!["2026-01-01T15:59:00Z", "tr-midnight"],
+            )
+            .unwrap();
+        db.finalize_routing_trace(
+            &trace,
+            RoutingTraceStatus::Success,
+            None,
+            10,
+            5,
+            0,
+            0,
+            0,
+            1000,
+            100,
+            900,
+            UsageSource::Measured,
+        )
+        .unwrap();
+
+        let date: String = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT date FROM gateway_usage_daily WHERE tool_id = 'trae_cn'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(date, "2026-01-01");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -296,14 +296,20 @@ pub async fn test_api_provider_cmd(
         let ok = result.ok;
         let latency_ms = result.latency_ms;
         let error = result.error.clone();
-        let next_status = tested_account_id.as_ref().and_then(|_| {
-            next_account_status_after_probe(
-                tested_account_status.clone(),
-                result.ok,
-                result.credential_rejected,
-                result.http_status,
-            )
-        });
+        let write_back_account_status =
+            should_write_back_account_status(probe_off_stored_base, typed_key.is_some());
+        let next_status = if write_back_account_status {
+            tested_account_id.as_ref().and_then(|_| {
+                next_account_status_after_probe(
+                    tested_account_status.clone(),
+                    result.ok,
+                    result.credential_rejected,
+                    result.http_status,
+                )
+            })
+        } else {
+            None
+        };
         let discovered_models = if result.ok && !result.discovered_models.is_empty() {
             Some(result.discovered_models.clone())
         } else {
@@ -385,6 +391,14 @@ pub async fn save_api_provider_models_cmd(
     .map_err(|e| format!("ERR_API_MODEL_CATALOG_SAVE_FAILED|{e}"))??;
     emit_api_provider_events(&app);
     Ok(saved)
+}
+
+/// 测试连接是否允许把结果写回库内账号状态。
+///
+/// 预演新 Base URL（`probe_off_stored_base`）或用户显式传入新 Key（`typed_key_present`）
+/// 时，测的不是库内那把凭据，不能据此改写既有账号的 `expired` / `risk_paused` 状态。
+fn should_write_back_account_status(probe_off_stored_base: bool, typed_key_present: bool) -> bool {
+    !probe_off_stored_base && !typed_key_present
 }
 
 /// 测试连接结束后应写入的账号状态（`None` = 保持原状）。
@@ -484,6 +498,14 @@ mod tests {
             next_account_status_after_probe(Some(AccountStatus::Active), false, true, Some(403)),
             Some(AccountStatus::RiskPaused)
         );
+    }
+
+    #[test]
+    fn typed_key_probe_never_writes_back_account_status() {
+        assert!(should_write_back_account_status(false, false));
+        assert!(!should_write_back_account_status(false, true));
+        assert!(!should_write_back_account_status(true, false));
+        assert!(!should_write_back_account_status(true, true));
     }
 
     #[test]

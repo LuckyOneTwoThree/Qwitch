@@ -994,7 +994,8 @@ impl GatewayRuntime {
                     previous_account_id,
                     pinned_at_ms,
                     reason,
-                );
+                )
+                .await;
                 self.notify_cockpit_changed();
             }
             return;
@@ -1479,7 +1480,65 @@ impl GatewayRuntime {
         }
     }
 
-    fn emit_recovery_alert(
+    /// 恢复提醒的异步入口：在 Tokio 任务里把存储读取放进阻塞池，避免占住 worker。
+    async fn emit_recovery_alert(
+        &self,
+        pool_id: &str,
+        model_id: &str,
+        previous_account_id: &str,
+        pinned_at_ms: i64,
+        reason: &str,
+    ) {
+        let Some(sink) = self.cockpit_sink.get().cloned() else {
+            return;
+        };
+        let Some(db) = sink.db() else {
+            return;
+        };
+        let Ok(settings) = db_call(&db, |db| {
+            Ok::<_, String>(crate::commands::load_app_settings(db))
+        })
+        .await
+        else {
+            return;
+        };
+        if !settings.quota_alert_enabled || !settings.quota_recovery_alert_enabled {
+            return;
+        }
+        let dedup_key =
+            cockpit::recovery_dedup_key(pool_id, model_id, previous_account_id, pinned_at_ms);
+        let Ok(recorded) = db_call(&db, {
+            let dedup_key = dedup_key.clone();
+            move |db| {
+                db.record_quota_alert_dedup(&dedup_key, "recovery")
+                    .map_err(|e| e.to_string())
+            }
+        })
+        .await
+        else {
+            return;
+        };
+        if !recorded {
+            return;
+        }
+        let Ok(accounts) =
+            db_call(&db, |db| db.list_accounts(None).map_err(|e| e.to_string())).await
+        else {
+            return;
+        };
+        self.push_recovery_alert(
+            &settings,
+            &accounts,
+            pool_id,
+            model_id,
+            previous_account_id,
+            reason,
+            dedup_key,
+        );
+    }
+
+    /// 阻塞池上下文（`evaluate_cockpit_alerts_blocking`）里的同步版本。
+    fn emit_recovery_alert_blocking(
         &self,
         pool_id: &str,
         model_id: &str,
@@ -1506,6 +1565,28 @@ impl GatewayRuntime {
             return;
         }
         let accounts = db.list_accounts(None).unwrap_or_default();
+        self.push_recovery_alert(
+            &settings,
+            &accounts,
+            pool_id,
+            model_id,
+            previous_account_id,
+            reason,
+            dedup_key,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_recovery_alert(
+        &self,
+        settings: &crate::domain::AppSettingsDto,
+        accounts: &[crate::domain::AccountSummary],
+        pool_id: &str,
+        model_id: &str,
+        previous_account_id: &str,
+        reason: &str,
+        dedup_key: String,
+    ) {
         let prev_acc = accounts.iter().find(|a| a.id == previous_account_id);
         let prev_label = prev_acc
             .map(|a| a.label.clone())
@@ -1595,7 +1676,7 @@ impl GatewayRuntime {
                 }
             }
             for (pid, mid, prev_id, pinned_ms, reason) in recovered_events {
-                self.emit_recovery_alert(&pid, &mid, &prev_id, pinned_ms, &reason);
+                self.emit_recovery_alert_blocking(&pid, &mid, &prev_id, pinned_ms, &reason);
             }
         }
 

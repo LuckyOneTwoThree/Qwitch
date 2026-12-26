@@ -195,4 +195,24 @@ describe("AccountDrawer 点外部关闭", () => {
       vi.useRealTimers();
     }
   });
+
+  it("单击账号卡片后 260ms 内点面板内部：取消延迟关闭", () => {
+    vi.useFakeTimers();
+    try {
+      renderDrawer();
+      const card = document.createElement("button");
+      card.setAttribute("data-account-card", "");
+      document.body.appendChild(card);
+
+      fireEvent.mouseDown(card);
+      const drawer = screen.getByRole("dialog");
+      fireEvent.mouseDown(drawer);
+      vi.advanceTimersByTime(300);
+      expect(onClose).not.toHaveBeenCalled();
+
+      card.remove();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

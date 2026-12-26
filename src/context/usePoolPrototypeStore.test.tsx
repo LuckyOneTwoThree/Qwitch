@@ -240,8 +240,8 @@ describe("usePoolPrototypeStore v2", () => {
       planId = created!.id;
     });
     onToast.mockClear();
-    act(() => {
-      result.current.deletePool(planId);
+    await act(async () => {
+      await result.current.deletePool(planId);
     });
     const [message] = onToast.mock.calls[0];
     expect(message).toContain("Codex 方案");

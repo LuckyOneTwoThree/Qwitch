@@ -233,14 +233,16 @@ export function usePoolGateway({
     rawBindingsRef,
   ]);
 
-  const toggleProxySimulation = useCallback(() => {
+  const toggleProxySimulation = useCallback(async () => {
     const next = !gatewayRef.current.globalProxyDetected;
     setGateway((curr) => ({ ...curr, globalProxyDetected: next }));
-    notify(
-      next ? t("pool.toast.proxyWarningEnabled") : t("pool.toast.proxyWarningDisabled"),
-      next ? "warning" : "success"
-    );
-    void syncWorkspaceCommand("toggle_proxy_simulation_cmd");
+    const ok = await syncWorkspaceCommand("toggle_proxy_simulation_cmd");
+    if (ok) {
+      notify(
+        next ? t("pool.toast.proxyWarningEnabled") : t("pool.toast.proxyWarningDisabled"),
+        next ? "warning" : "success"
+      );
+    }
   }, [gatewayRef, notify, setGateway, syncWorkspaceCommand]);
 
   return {

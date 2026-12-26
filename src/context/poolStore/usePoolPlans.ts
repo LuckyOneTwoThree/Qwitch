@@ -86,40 +86,39 @@ export function usePoolPlans({
   const scheduleWriteChainRef = useRef<Map<string, Promise<void>>>(new Map());
 
   const updatePool = useCallback(
-    (poolId: string, patch: Partial<AccountPool>) => {
+    async (poolId: string, patch: Partial<AccountPool>): Promise<boolean> => {
       setPools((prev) =>
         prev.map((p) => (p.id === poolId ? { ...p, ...patch } : p))
       );
-      if (isTauriRuntime) {
-        void syncWorkspaceCommand("update_account_pool", {
-          poolId,
-          patch: {
-            ...(patch.name !== undefined ? { name: patch.name } : {}),
-            ...(patch.description !== undefined ? { description: patch.description } : {}),
-            ...(patch.strategy !== undefined ? { strategy: patch.strategy } : {}),
-            ...(patch.affinityMode !== undefined ? { affinityMode: patch.affinityMode } : {}),
-            ...(patch.skipActiveClientAccount !== undefined
-              ? { skipActiveClientAccount: patch.skipActiveClientAccount }
-              : {}),
-            ...(patch.cooldownSeconds !== undefined
-              ? { cooldownSeconds: patch.cooldownSeconds }
-              : {}),
-            ...(patch.autoRefreshOn401 !== undefined
-              ? { autoRefreshOn401: patch.autoRefreshOn401 }
-              : {}),
-            ...(patch.fallbackApiKeyEnabled !== undefined
-              ? { fallbackApiKeyEnabled: patch.fallbackApiKeyEnabled }
-              : {}),
-            ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
-          },
-        });
-      }
+      if (!isTauriRuntime) return true;
+      return syncWorkspaceCommand("update_account_pool", {
+        poolId,
+        patch: {
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.description !== undefined ? { description: patch.description } : {}),
+          ...(patch.strategy !== undefined ? { strategy: patch.strategy } : {}),
+          ...(patch.affinityMode !== undefined ? { affinityMode: patch.affinityMode } : {}),
+          ...(patch.skipActiveClientAccount !== undefined
+            ? { skipActiveClientAccount: patch.skipActiveClientAccount }
+            : {}),
+          ...(patch.cooldownSeconds !== undefined
+            ? { cooldownSeconds: patch.cooldownSeconds }
+            : {}),
+          ...(patch.autoRefreshOn401 !== undefined
+            ? { autoRefreshOn401: patch.autoRefreshOn401 }
+            : {}),
+          ...(patch.fallbackApiKeyEnabled !== undefined
+            ? { fallbackApiKeyEnabled: patch.fallbackApiKeyEnabled }
+            : {}),
+          ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+        },
+      });
     },
     [isTauriRuntime, setPools, syncWorkspaceCommand]
   );
 
   const deletePool = useCallback(
-    (poolId: string) => {
+    async (poolId: string) => {
       const currentPools = poolsRef.current;
       if (poolId === DEFAULT_PLAN_ID || currentPools.length <= 1) {
         notify(t("agents.plan.cannotDeleteDefault"), "warning");
@@ -154,12 +153,12 @@ export function usePoolPlans({
           };
         })
       );
-      if (target) {
-        notify(t("pool.toast.poolDeleted", { name: localizeBackendError(target.name) }), "warning");
-      }
-      void waitForInflightFlush().then(() =>
+      const ok = await waitForInflightFlush().then(() =>
         syncWorkspaceCommand("delete_account_pool", { poolId })
       );
+      if (ok && target) {
+        notify(t("pool.toast.poolDeleted", { name: localizeBackendError(target.name) }), "warning");
+      }
     },
     [
       cancelPendingModelWritesForPrefix,
@@ -393,17 +392,19 @@ export function usePoolPlans({
   );
 
   const renameRoutingPlan = useCallback(
-    (poolId: string, name: string, description?: string) => {
+    async (poolId: string, name: string, description?: string) => {
       const trimmed = name.trim();
       if (!trimmed) {
         notify(t("agents.plan.toastNameRequired"), "warning");
         return;
       }
-      updatePool(poolId, {
+      const ok = await updatePool(poolId, {
         name: trimmed,
         ...(description !== undefined ? { description: description.trim() } : {}),
       });
-      notify(t("agents.plan.toastRenamed", { name: trimmed }), "success");
+      if (ok) {
+        notify(t("agents.plan.toastRenamed", { name: trimmed }), "success");
+      }
     },
     [notify, updatePool]
   );
@@ -712,7 +713,7 @@ export function usePoolPlans({
   );
 
   const clearPlanConfig = useCallback(
-    (poolId: string, scope: "models" | "all") => {
+    async (poolId: string, scope: "models" | "all") => {
       const targetPool = poolsRef.current.find((p) => p.id === poolId);
       if (!targetPool) return;
 
@@ -779,16 +780,17 @@ export function usePoolPlans({
       setRawBindings(updatedBindings);
 
       const planName = localizeBackendError(targetPool.name);
-      notify(
-        scope === "all"
-          ? t("agents.plan.toastClearedAllConfig", { plan: planName })
-          : t("agents.plan.toastClearedAllModels", { plan: planName }),
-        "success"
-      );
-
-      void waitForInflightFlush().then(() =>
+      const ok = await waitForInflightFlush().then(() =>
         syncWorkspaceCommand("clear_plan_config_cmd", { poolId, scope })
       );
+      if (ok) {
+        notify(
+          scope === "all"
+            ? t("agents.plan.toastClearedAllConfig", { plan: planName })
+            : t("agents.plan.toastClearedAllModels", { plan: planName }),
+          "success"
+        );
+      }
     },
     [
       cancelPendingModelWritesForPrefix,
@@ -813,9 +815,9 @@ export function usePoolPlans({
         cooldownSeconds?: number;
       },
       toastMsg?: string
-    ) => {
+    ): Promise<void> => {
       const targetPool = poolsRef.current.find((p) => p.id === poolId);
-      if (!targetPool) return;
+      if (!targetPool) return Promise.resolve();
 
       let orderedAccIds: string[] = [];
       let enabledAccIds: string[] = [];
@@ -860,9 +862,6 @@ export function usePoolPlans({
 
       poolsRef.current = updatedPools;
       setPools(updatedPools);
-      if (toastMsg) {
-        notify(toastMsg, "success");
-      }
 
       const schedKey = `${poolId}:${toolId}`;
       const prevChain = scheduleWriteChainRef.current.get(schedKey) ?? Promise.resolve();
@@ -870,7 +869,7 @@ export function usePoolPlans({
         .catch(() => {})
         .then(async () => {
           await flushModelWrites();
-          await syncWorkspaceCommand("update_plan_tool_schedule_cmd", {
+          const ok = await syncWorkspaceCommand("update_plan_tool_schedule_cmd", {
             poolId,
             toolId,
             orderedAccountIds: orderedAccIds,
@@ -879,9 +878,12 @@ export function usePoolPlans({
             skipActiveClientAccount: patch?.skipActiveClientAccount ?? null,
             cooldownSeconds: patch?.cooldownSeconds ?? null,
           });
+          if (ok && toastMsg) {
+            notify(toastMsg, "success");
+          }
         });
       scheduleWriteChainRef.current.set(schedKey, nextChain);
-      void nextChain;
+      return nextChain;
     },
     [
       flushModelWrites,
@@ -895,7 +897,7 @@ export function usePoolPlans({
 
   const promotePlanToolPrimaryAccount = useCallback(
     (poolId: string, toolId: string, accountId: string) => {
-      commitPlanToolAccountSchedule(
+      return commitPlanToolAccountSchedule(
         poolId,
         toolId,
         (list) => {
@@ -913,7 +915,7 @@ export function usePoolPlans({
 
   const reorderPlanToolAccount = useCallback(
     (poolId: string, toolId: string, accountId: string, direction: "up" | "down") => {
-      commitPlanToolAccountSchedule(poolId, toolId, (list) => {
+      return commitPlanToolAccountSchedule(poolId, toolId, (list) => {
         const idx = list.findIndex((m) => m.accountId === accountId);
         if (idx < 0) return list;
         const swapIdx = direction === "up" ? idx - 1 : idx + 1;
@@ -928,7 +930,7 @@ export function usePoolPlans({
 
   const togglePlanToolAccountEnabled = useCallback(
     (poolId: string, toolId: string, accountId: string) => {
-      commitPlanToolAccountSchedule(poolId, toolId, (list) =>
+      return commitPlanToolAccountSchedule(poolId, toolId, (list) =>
         list.map((m) => (m.accountId === accountId ? { ...m, enabled: !m.enabled } : m))
       );
     },
@@ -937,7 +939,7 @@ export function usePoolPlans({
 
   const setAllPlanToolAccountsEnabled = useCallback(
     (poolId: string, toolId: string, mode: "all" | "primary_only") => {
-      commitPlanToolAccountSchedule(
+      return commitPlanToolAccountSchedule(
         poolId,
         toolId,
         (list) =>
@@ -954,7 +956,7 @@ export function usePoolPlans({
 
   const sortPlanToolAccountsByQuota = useCallback(
     (poolId: string, toolId: string) => {
-      commitPlanToolAccountSchedule(
+      return commitPlanToolAccountSchedule(
         poolId,
         toolId,
         (list) =>
@@ -981,7 +983,7 @@ export function usePoolPlans({
         cooldownSeconds?: number;
       }
     ) => {
-      commitPlanToolAccountSchedule(poolId, toolId, (list) => list, patch);
+      return commitPlanToolAccountSchedule(poolId, toolId, (list) => list, patch);
     },
     [commitPlanToolAccountSchedule]
   );

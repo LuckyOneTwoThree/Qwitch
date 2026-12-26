@@ -177,21 +177,13 @@ export function usePoolBindings({
           };
         })
       );
-      const agentName =
-        rawBindingsRef.current.find((b) => b.agentId === agentId)?.name ?? agentId;
-      notify(
-        uniqueIds.length === 0
-          ? t("pool.toast.agentMountRestored", { name: agentName })
-          : t("pool.toast.agentMountUpdated", { name: agentName, count: uniqueIds.length }),
-        uniqueIds.length === 0 ? "info" : "success"
-      );
       return uniqueIds;
     },
-    [notify, poolsRef, rawBindingsRef, setRawBindings]
+    [poolsRef, setRawBindings]
   );
 
   const updateAgentMountedPools = useCallback(
-    (
+    async (
       agentId: TargetAgentId,
       mountedPoolIds: string[],
       nextDefaultModelKey?: string | null
@@ -201,17 +193,26 @@ export function usePoolBindings({
         mountedPoolIds,
         nextDefaultModelKey
       );
-      void syncWorkspaceCommand("update_agent_mounted_pools_cmd", {
+      const ok = await syncWorkspaceCommand("update_agent_mounted_pools_cmd", {
         agentId,
         mountedPoolIds: uniqueIds,
         defaultModelKey: nextDefaultModelKey ?? null,
       });
+      if (!ok) return;
+      const agentName =
+        rawBindingsRef.current.find((b) => b.agentId === agentId)?.name ?? agentId;
+      notify(
+        uniqueIds.length === 0
+          ? t("pool.toast.agentMountRestored", { name: agentName })
+          : t("pool.toast.agentMountUpdated", { name: agentName, count: uniqueIds.length }),
+        uniqueIds.length === 0 ? "info" : "success"
+      );
     },
-    [applyMountedPoolsLocally, syncWorkspaceCommand]
+    [applyMountedPoolsLocally, notify, rawBindingsRef, syncWorkspaceCommand]
   );
 
   const setAgentDefaultModel = useCallback(
-    (agentId: TargetAgentId, modelKey: string) => {
+    async (agentId: TargetAgentId, modelKey: string) => {
       setRawBindings((prev) =>
         prev.map((b) => {
           if (b.agentId !== agentId) return b;
@@ -234,14 +235,19 @@ export function usePoolBindings({
         })
       );
       const modelName = modelKey.split("::")[1] ?? modelKey;
-      notify(t("pool.toast.defaultModelSwitched", { model: modelName }), "success");
-      void syncWorkspaceCommand("set_agent_default_model_cmd", { agentId, modelKey });
+      const ok = await syncWorkspaceCommand("set_agent_default_model_cmd", {
+        agentId,
+        modelKey,
+      });
+      if (ok) {
+        notify(t("pool.toast.defaultModelSwitched", { model: modelName }), "success");
+      }
     },
     [notify, setRawBindings, syncWorkspaceCommand]
   );
 
   const unbindAgent = useCallback(
-    (agentId: TargetAgentId) => {
+    async (agentId: TargetAgentId) => {
       // 解绑 Agent 绝不清空所引用的方案，确保共享方案与其他 Agent 不受影响。
       setRawBindings((prev) =>
         prev.map((b) => {
@@ -258,26 +264,28 @@ export function usePoolBindings({
       );
       const agentName =
         rawBindingsRef.current.find((b) => b.agentId === agentId)?.name ?? agentId;
-      notify(
-        agentId === "codex_desktop"
-          ? t("pool.toast.restoredTopLevel", { name: agentName })
-          : t("pool.toast.restoredOriginal", { name: agentName }),
-        "info"
-      );
-      void syncWorkspaceCommand("unbind_agent_cmd", { agentId });
+      const ok = await syncWorkspaceCommand("unbind_agent_cmd", { agentId });
+      if (ok) {
+        notify(
+          agentId === "codex_desktop"
+            ? t("pool.toast.restoredTopLevel", { name: agentName })
+            : t("pool.toast.restoredOriginal", { name: agentName }),
+          "info"
+        );
+      }
     },
     [notify, rawBindingsRef, setRawBindings, syncWorkspaceCommand]
   );
 
   const bindAgentToPlan = useCallback(
-    (
+    async (
       agentId: TargetAgentId,
       poolId: string | null,
       defaultModelKey?: string | null
     ) => {
       const targetId = poolId?.trim() || null;
       if (!targetId) {
-        unbindAgent(agentId);
+        await unbindAgent(agentId);
         return;
       }
       const targetPool = poolsRef.current.find((p) => p.id === targetId);
@@ -331,6 +339,12 @@ export function usePoolBindings({
       });
       rawBindingsRef.current = nextBindings;
       setRawBindings(nextBindings);
+      const ok = await syncWorkspaceCommand("bind_agent_to_plan_cmd", {
+        agentId,
+        poolId: targetId,
+        defaultModelKey: defaultModelKey ?? null,
+      });
+      if (!ok) return;
       notify(
         exposed.length === 0
           ? t("agents.plan.toastBoundBlank", {
@@ -343,11 +357,6 @@ export function usePoolBindings({
             }),
         "success"
       );
-      void syncWorkspaceCommand("bind_agent_to_plan_cmd", {
-        agentId,
-        poolId: targetId,
-        defaultModelKey: defaultModelKey ?? null,
-      });
     },
     [notify, poolsRef, rawBindingsRef, setRawBindings, syncWorkspaceCommand, unbindAgent]
   );
@@ -562,7 +571,7 @@ export function usePoolBindings({
   );
 
   const toggleAgentOption = useCallback(
-    (agentId: TargetAgentId, key: keyof AgentBindingOptions) => {
+    async (agentId: TargetAgentId, key: keyof AgentBindingOptions) => {
       setRawBindings((prev) =>
         prev.map((b) => {
           if (b.agentId !== agentId) return b;
@@ -587,8 +596,10 @@ export function usePoolBindings({
           };
         })
       );
-      notify(t("pool.toast.agentOptionsUpdated"), "info");
-      void syncWorkspaceCommand("toggle_agent_option_cmd", { agentId, key });
+      const ok = await syncWorkspaceCommand("toggle_agent_option_cmd", { agentId, key });
+      if (ok) {
+        notify(t("pool.toast.agentOptionsUpdated"), "info");
+      }
     },
     [notify, setRawBindings, syncWorkspaceCommand]
   );

@@ -166,10 +166,8 @@ fn merge_dsh_cordis_patch(existing: &str, qwitch_entry: &str) -> String {
             }
             skipping_llm_pi_ai = false;
         }
-        if !skipping_llm_pi_ai && !trimmed.is_empty() && !trimmed.starts_with('#') {
+        if !skipping_llm_pi_ai && (!trimmed.is_empty() || !preserved.is_empty()) {
             preserved.push(line.to_string());
-        } else if !skipping_llm_pi_ai && trimmed.is_empty() && !preserved.is_empty() {
-            preserved.push(String::new());
         }
     }
 
@@ -633,5 +631,23 @@ impl IngressPlugin for DshPlugin {
     fn restart_client(&self, options: &AgentBindingOptions) -> Result<String, String> {
         self.restart_process(options)?;
         Ok(self.id().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_dsh_cordis_patch_preserves_comments_outside_qwitch_section() {
+        let existing = "# top comment\n- id: other-plugin\n  name: Other\n# keep me\n- id: llm-pi-ai\n  name: old\n  config:\n    providers:\n      qwitch:\n        apiKeyEnv: QWITCH_GATEWAY_KEY\n- id: tail\n  name: Tail\n";
+        let merged = merge_dsh_cordis_patch(existing, "- id: llm-pi-ai\n  name: new\n");
+        assert!(merged.contains("# top comment"), "{merged}");
+        assert!(merged.contains("# keep me"), "{merged}");
+        assert!(merged.contains("- id: other-plugin"), "{merged}");
+        assert!(merged.contains("- id: tail"), "{merged}");
+        assert!(merged.contains("name: new"), "{merged}");
+        assert!(!merged.contains("name: old"), "{merged}");
+        assert_eq!(merged.matches("- id: llm-pi-ai").count(), 1, "{merged}");
     }
 }

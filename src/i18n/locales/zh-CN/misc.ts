@@ -65,6 +65,8 @@ export const miscMessages = {
   "app.previewCapsule": "悬浮胶囊驾驶舱",
   "app.stylesheetLoadFailed": "样式表加载失败，界面以无样式模式运行；请重启应用以恢复完整外观。",
   "app.startupFailed": "Qwitch 启动失败：{err}",
+  "app.localeLoadFailed": "语言包加载失败，界面暂时以简体中文显示。",
+  "app.localeLoadRetry": "重试",
 
   "account.autoLabel": "{tool} 账号",
   // ---- 确认弹窗 / 错误边界 / 窗口控制 ----

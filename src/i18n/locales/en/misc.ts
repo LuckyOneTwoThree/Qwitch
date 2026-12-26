@@ -65,6 +65,8 @@ export const miscMessages = {
   "app.previewCapsule": "Floating Capsule",
   "app.stylesheetLoadFailed": "Stylesheet failed to load. Running without styles; restart the app to restore the full appearance.",
   "app.startupFailed": "Qwitch failed to start: {err}",
+  "app.localeLoadFailed": "Language pack failed to load. The interface is temporarily shown in Simplified Chinese.",
+  "app.localeLoadRetry": "Retry",
 
   "account.autoLabel": "{tool} account",
   // ---- Confirm Dialog / ErrorBoundary / Window Controls ----

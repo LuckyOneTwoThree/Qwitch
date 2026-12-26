@@ -46,4 +46,33 @@ describe("词典按语种加载", () => {
     expect(result.current.translate).not.toBe(loadingT);
     expect(result.current.memoized).toMatch(/[A-Za-z]/);
   });
+
+  it("语言包加载失败时记录失败状态并通知订阅者，重试可恢复", async () => {
+    vi.resetModules();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      vi.doMock("./locales/en", () => {
+        throw new Error("chunk missing");
+      });
+      const freshI18n = await import("./index");
+      const listener = vi.fn();
+      freshI18n.subscribeLocale(listener);
+
+      await freshI18n.ensureLocaleLoaded("en");
+
+      expect(freshI18n.isLocaleLoadFailed("en")).toBe(true);
+      expect(freshI18n.isLocaleLoaded("en")).toBe(false);
+      expect(listener).toHaveBeenCalled();
+
+      vi.doUnmock("./locales/en");
+      await freshI18n.retryLocaleLoad("en");
+
+      expect(freshI18n.isLocaleLoadFailed("en")).toBe(false);
+      expect(freshI18n.isLocaleLoaded("en")).toBe(true);
+      expect(freshI18n.t("common.save", undefined, "en")).toMatch(/[A-Za-z]/);
+    } finally {
+      errorSpy.mockRestore();
+      vi.doUnmock("./locales/en");
+    }
+  });
 });

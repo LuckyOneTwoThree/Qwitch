@@ -224,4 +224,83 @@ describe("Agent 页高频操作的往返开销", () => {
       ([cmd]) => cmd === "apply_account_preset_models_cmd"
     );
     expect(call?.[1]).toMatchObject({ accountId: "acc-codearts-1" });
-  });});
+  });
+
+  it("模型写入失败时保留乐观勾选并自动重试，不会静默回退", async () => {
+    const onToast = vi.fn();
+    const planWithMember = {
+      ...PLAN_FIXTURE,
+      members: [
+        {
+          id: "pm-1",
+          accountId: "acc-1",
+          toolId: "workbuddy",
+          label: "账号 1",
+          uidMasked: "u***1",
+          supportedModels: [],
+          tier: "t1_primary",
+          channel: "rust_native",
+          enabled: true,
+          priority: 1,
+          quotaPercent: 50,
+          quotaText: "",
+        },
+      ],
+    } as unknown as AccountPool;
+    const workspace = { ...EMPTY_WORKSPACE, pools: [planWithMember] };
+    let writeAttempts = 0;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_pool_workspace_state") return workspace;
+      if (cmd === "detect_agent_running_cmd") return [];
+      if (cmd === "ensure_upstream_models_cmd") {
+        return {
+          probedCount: 0,
+          skippedCount: 0,
+          noCredentialCount: 0,
+          liveCount: 0,
+          fallbackCount: 0,
+          failedCount: 0,
+        };
+      }
+      if (cmd === "set_plan_tool_models_cmd") {
+        writeAttempts += 1;
+        if (writeAttempts === 1) throw new Error("disk full");
+        return workspace;
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const { result } = renderHook(() => usePoolPrototype(), {
+      wrapper: createWrapper(onToast),
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    invokeMock.mockClear();
+    onToast.mockClear();
+
+    act(() => {
+      result.current.setPlanToolModels(PLAN_FIXTURE.id, "workbuddy", ["deepseek-v4-pro"]);
+    });
+
+    // 首次下发失败并触发 refreshWorkspace：乐观勾选不能被后端空快照抹掉
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    expect(writeAttempts).toBe(1);
+    expect(
+      result.current.getPlanToolEnabledModelIds(PLAN_FIXTURE.id, "workbuddy")
+    ).toEqual(["deepseek-v4-pro"]);
+    expect(onToast).toHaveBeenCalledWith(expect.stringContaining("操作同步失败"), "error");
+
+    // 自动重试成功后清除 pending 并提示成功
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    });
+    expect(writeAttempts).toBe(2);
+    expect(
+      result.current.getPlanToolEnabledModelIds(PLAN_FIXTURE.id, "workbuddy")
+    ).toEqual(["deepseek-v4-pro"]);
+    expect(onToast).toHaveBeenCalledWith(expect.stringContaining("已更新"), "success");
+  });
+});

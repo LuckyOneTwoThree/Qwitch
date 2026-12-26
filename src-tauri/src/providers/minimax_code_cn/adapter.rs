@@ -115,12 +115,16 @@ fn md5_hex(input: &str) -> String {
 
 fn stable_cloud_identity(uid: &str) -> (String, String, String) {
     let trimmed = uid.trim();
-    let user_id = if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+    let is_numeric = !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit());
+    let user_id = if is_numeric {
         trimmed.to_string()
     } else {
         "0".to_string()
     };
-    let h = md5_hex(&format!("qwitch-minimax-cloud:{user_id}"));
+    // 非数字 UID（裸 token / 缺 userId / 本机回退产生的 minimax_cn_<hash>）仍以 UID 本身
+    // 参与设备身份派生，避免不同账号折叠到同一 uuid/device_id；仅线上 user_id 字段回落 "0"。
+    let identity_seed = if trimmed.is_empty() { "0" } else { trimmed };
+    let h = md5_hex(&format!("qwitch-minimax-cloud:{identity_seed}"));
     let uuid = format!(
         "{}-{}-4{}-8{}-{}",
         &h[0..8],
@@ -2373,6 +2377,47 @@ mod tests {
         );
         assert!(get_signed.url.contains("user_id=0&"));
         assert!(get_signed.url.starts_with(CODE_ORIGIN));
+    }
+
+    #[test]
+    fn stable_cloud_identity_isolates_non_numeric_uids() {
+        let uid_a = "minimax_cn_aaaaaaaaaaaa";
+        let uid_b = "minimax_cn_bbbbbbbbbbbb";
+        let (user_a, uuid_a, device_a) = stable_cloud_identity(uid_a);
+        let (user_b, uuid_b, device_b) = stable_cloud_identity(uid_b);
+        assert_eq!(user_a, "0");
+        assert_eq!(user_b, "0");
+        assert_ne!(uuid_a, uuid_b);
+        assert_ne!(device_a, device_b);
+        assert_ne!(uuid_a, stable_cloud_identity("0").1);
+
+        // 同一 UID 派生结果稳定
+        assert_eq!(
+            stable_cloud_identity(uid_a),
+            (user_a.clone(), uuid_a.clone(), device_a.clone())
+        );
+
+        // 数字 UID 行为保持不变：user_id 原样透传，uuid/device_id 仍由数字 UID 派生
+        let numeric = "579720922978729989";
+        let (user_id, uuid, device_id) = stable_cloud_identity(numeric);
+        assert_eq!(user_id, numeric);
+        let h = md5_hex(&format!("qwitch-minimax-cloud:{numeric}"));
+        assert_eq!(
+            uuid,
+            format!(
+                "{}-{}-4{}-8{}-{}",
+                &h[0..8],
+                &h[8..12],
+                &h[13..16],
+                &h[17..20],
+                &h[20..32]
+            )
+        );
+        let seed = u64::from_str_radix(&h[0..8], 16).unwrap_or(0);
+        assert_eq!(device_id, (10_000_000 + (seed % 90_000_000)).to_string());
+
+        // 空白 UID 仍回落到 user_id=0，且与数字 0 同源
+        assert_eq!(stable_cloud_identity("   "), stable_cloud_identity("0"));
     }
 
     #[test]

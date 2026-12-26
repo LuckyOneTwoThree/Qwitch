@@ -40,7 +40,7 @@ use super::upstream_call::{
 use super::upstream_classify::{
     auth_expired_reason, is_account_unusable_message, is_auth_expired_response,
     is_concurrency_limit_response, is_doubao_moderation_block, is_model_scoped_rate_limit,
-    is_risk_challenge_message, is_risk_challenge_response, is_session_cap_body,
+    is_risk_challenge_response, is_risk_challenge_stream_message, is_session_cap_body,
     is_transient_transport_error, normalize_success_body_error, redact_upstream_body,
 };
 use super::upstream_send::send_upstream_stream;
@@ -1866,7 +1866,7 @@ pub(super) async fn handle_http_connection(
                                                 chrono::Utc::now().timestamp_millis()
                                                     + (cool_sec as i64) * 1000,
                                             );
-                                        } else if is_risk_challenge_message(reason) {
+                                        } else if is_risk_challenge_stream_message(reason) {
                                             let cool_sec = pool.cooldown_seconds.max(60);
                                             runtime.set_member_cooldown(
                                                 &cand.account_id,

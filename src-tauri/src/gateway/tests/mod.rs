@@ -7043,6 +7043,18 @@ fn risk_challenge_message_matches_without_http_status() {
 }
 
 #[test]
+fn stream_risk_challenge_uses_strict_terms() {
+    use super::upstream_classify::is_risk_challenge_stream_message;
+    assert!(is_risk_challenge_stream_message("access_rejected [U002]"));
+    assert!(is_risk_challenge_stream_message("风控验证"));
+    assert!(is_risk_challenge_stream_message("人机验证 required"));
+    assert!(!is_risk_challenge_stream_message(
+        "invalid challenge parameter"
+    ));
+    assert!(!is_risk_challenge_stream_message("ordinary upstream error"));
+}
+
+#[test]
 fn minimax_1008_success_body_normalizes_to_429() {
     let mut res = Ok((
         200u16,

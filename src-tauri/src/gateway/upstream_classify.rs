@@ -94,6 +94,17 @@ pub(super) fn is_risk_challenge_message(body: &str) -> bool {
         || lower.contains("access_rejected")
 }
 
+/// 流中断分支没有 HTTP 状态码可守卫，只能依赖更严格的显式风控词表，
+/// 避免普通错误文案里的 `challenge` 等宽泛词误触发 60s 冷却。
+pub(super) fn is_risk_challenge_stream_message(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    body.contains("风控")
+        || body.contains("人机验证")
+        || lower.contains("captcha")
+        || lower.contains("risk_control")
+        || lower.contains("access_rejected")
+}
+
 /// 判定一次上游响应是否为「豆包内容安全审核拦截」。
 ///
 /// 豆包网页出口的审核话术是以正常流（200）或 502 下发的固定文案，与账号状态无关、

@@ -572,7 +572,7 @@ pub async fn refresh_account_quota(
                 );
                 let _ = app.emit("qwitch://account-updated", &summary.id);
                 let _ = app.emit("qwitch://logs-updated", ());
-                return Err(message);
+                return Err(unified_error_string(code, message));
             }
         }
     };
@@ -719,9 +719,14 @@ pub async fn refresh_account_quota(
             );
             let _ = app.emit("qwitch://account-updated", &summary.id);
             let _ = app.emit("qwitch://logs-updated", ());
-            Err(message)
+            Err(unified_error_string(code, message))
         }
     }
+}
+
+/// 保留 `ERR_UNIFIED_<CODE>|` 前缀，避免前端丢失统一错误码语义或显示裸英文消息。
+fn unified_error_string(code: UnifiedErrorCode, message: String) -> String {
+    AdapterError::Unified { code, message }.to_string()
 }
 
 #[tauri::command]
@@ -1278,6 +1283,13 @@ mod tests {
 
     /// 回归：正常完成时命令层**不能**再补一条通用终态，否则会覆盖调度器刚发出的
     /// 「成功 N / 跳过 M / 异常 K」统计（前端是整体替换，不是合并）。
+    #[test]
+    fn refresh_quota_failure_preserves_unified_error_prefix() {
+        let err = unified_error_string(UnifiedErrorCode::AuthExpired, "token expired".to_string());
+        assert!(err.starts_with("ERR_UNIFIED_AUTH_EXPIRED|"), "{err}");
+        assert!(err.contains("token expired"), "{err}");
+    }
+
     #[test]
     fn terminal_event_only_sent_when_scheduler_never_finished() {
         let ok: Result<Result<(), String>, Box<dyn std::any::Any + Send>> = Ok(Ok(()));

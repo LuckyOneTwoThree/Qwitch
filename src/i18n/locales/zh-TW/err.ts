@@ -434,7 +434,6 @@ export const errMessages = {
   "err.plugin_hash_mismatch": "外部外掛 {detail} 的內容校驗雜湊與磁碟不一致，可能已被修改，請重新整理後再試",
   "err.plugin_trust_required": "外掛 {detail} 缺少原生信任確認：請在設定頁重新點擊啟用並在系統彈窗中確認",
   "err.client_path_invalid": "工具 {detail} 的自訂用戶端路徑不存在或不是絕對路徑",
-  "err.plugin_hybrid_unsupported": "暫不支援 Hybrid 入口外掛 {detail}（目前僅支援 declarative Ingress）",
   "err.plugin_transport_unsupported": "暫不支援入口外掛 {detail} 的該 transport（僅支援 declarative）",
   "err.plugin_direction_unknown": "未知外掛方向：{detail}",
   "err.plugin_api_provider_managed_elsewhere": "API 供應商由帳號設定管理，不能在擴充中心啟停",

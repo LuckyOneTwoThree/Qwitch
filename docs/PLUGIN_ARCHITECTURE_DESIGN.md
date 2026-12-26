@@ -262,7 +262,7 @@ manifest 的 schema 版本只有一个真相源：`src-tauri/src/plugins/mod.rs`
 
 **用量与缓存口径**：上游返回的 `usage` 载荷由内核统一解析（`gateway/ir.rs`）。当插件/厂商的上游不统计提示缓存时，可在 `usage` 中携带 `magpie_cache_unknown: true`（与 magpie 同名同义）；内核将其记为 `cache_unknown`，从缓存命中率分母中剔除，而不是显示成 0% 命中。内置厂商的同类能力由 `providers/mod.rs` 的 `Provider.counts_no_cache` 声明。
 
-**复杂入口（Ingress）的实现方式**：当前子进程 RPC 不提供 `ingress_detect` / `ingress_wire` / `ingress_check_drift` / `ingress_unwire` 这类入口方法（旧文档曾列出，实际不存在）；内置入口插件通过 `IngressPlugin` trait 在 Rust 侧实现，外部入口插件目前仅支持声明式 `declarativeWiring`。需要新增入口类 RPC 时须同步更新本节与 `subprocess.rs`。
+**复杂入口（Ingress）的实现方式**：当前子进程 RPC 不提供 `ingress_detect` / `ingress_wire` / `ingress_check_drift` / `ingress_unwire` 这类入口方法（旧文档曾列出，实际不存在）；内置入口插件通过 `IngressPlugin` trait 在 Rust 侧实现，外部入口插件目前仅支持声明式 `declarativeWiring`。`hybrid` 外部插件同时声明 `egressProfile` 与 `ingressProfile`，其入口侧同样只支持声明式 `declarativeWiring`（`transport: declarative`）；`subprocess` 的入口侧在安装期会被明确拒绝，不会静默降级。需要新增入口类 RPC 时须同步更新本节与 `subprocess.rs`。
 
 **凭据对象的命名风格**：manifest 顶层字段是 camelCase；而 RPC 往返的 `CredentialEnvelope` / `CredentialPayload` 采用 snake_case（`tool_id`、`access_token`、`refresh_token`、`expires_at`、`extra`、`cookies`、`user_agent`、`files`），由 `domain/mod.rs` 的 serde 定义决定。插件实现 `account.*` 方法时须按 snake_case 返回凭据对象（`auth_refreshed` 事件里的 `authPatch` 除外，它用 camelCase 字段名）。
 

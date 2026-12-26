@@ -220,15 +220,13 @@ pub(crate) fn build_external_tool_adapter(
 }
 
 /// 从清单构建外部入口插件。非入口插件返回 `Ok(None)`；
-/// 入口插件的非声明式 transport 明确报错（Phase 2 不支持 Subprocess/Hybrid）。
+/// 入口插件目前仅支持声明式 transport（Hybrid 的入口侧同样走声明式），
+/// Subprocess/Builtin 入口明确报错。
 pub(crate) fn build_external_ingress_plugin(
     manifest: &PluginManifest,
 ) -> Result<Option<Arc<dyn IngressPlugin>>, String> {
     if !matches!(manifest.kind, PluginKind::Ingress | PluginKind::Hybrid) {
         return Ok(None);
-    }
-    if manifest.kind == PluginKind::Hybrid {
-        return Err(format!("ERR_PLUGIN_HYBRID_UNSUPPORTED|{}", manifest.id));
     }
     match manifest.transport {
         PluginTransport::Declarative => DeclarativeIngressPlugin::from_manifest(manifest)
@@ -1411,7 +1409,7 @@ mod tests {
     }
 
     #[test]
-    fn build_external_ingress_plugin_rejects_hybrid_and_ignores_egress() {
+    fn build_external_ingress_plugin_supports_declarative_hybrid_and_ignores_egress() {
         let egress: PluginManifest = serde_json::from_str(
             r#"{"schemaVersion":2,"id":"demo_egress","name":"Demo","version":"1.0.0","kind":"egress","transport":"declarative"}"#,
         )
@@ -1419,14 +1417,61 @@ mod tests {
         assert!(build_external_ingress_plugin(&egress).unwrap().is_none());
 
         let hybrid: PluginManifest = serde_json::from_str(
-            r#"{"schemaVersion":2,"id":"demo_hybrid","name":"Demo","version":"1.0.0","kind":"hybrid","transport":"declarative"}"#,
+            r#"{
+                "schemaVersion": 2,
+                "id": "demo_hybrid",
+                "name": "Demo",
+                "version": "1.0.0",
+                "kind": "hybrid",
+                "transport": "declarative",
+                "egressProfile": {
+                    "wireProtocols": ["openai_chat"],
+                    "declarativeHttp": { "baseUrl": "https://api.example.com" }
+                },
+                "ingressProfile": {
+                    "wireProtocols": ["openai_chat"],
+                    "declarativeWiring": {
+                        "detect": {
+                            "macosConfigPaths": ["~/.demo/config.json"],
+                            "windowsConfigPaths": ["%USERPROFILE%\\.demo\\config.json"]
+                        },
+                        "patch": {
+                            "format": "json",
+                            "setKeys": { "providers.qwitch.baseURL": "{{baseUrl}}/v1" }
+                        }
+                    }
+                }
+            }"#,
         )
         .unwrap();
-        let err = build_external_ingress_plugin(&hybrid)
-            .err()
-            .expect("hybrid 入口插件必须被拒绝");
+        let ingress = build_external_ingress_plugin(&hybrid)
+            .expect("declarative hybrid 入口必须可构建")
+            .expect("hybrid 必须返回入口插件");
+        assert_eq!(ingress.id(), "demo_hybrid");
         assert!(
-            err.starts_with("ERR_PLUGIN_HYBRID_UNSUPPORTED|demo_hybrid"),
+            build_external_egress_transport(&hybrid, &std::env::temp_dir(), "hash").is_some(),
+            "declarative hybrid 出口也必须可构建"
+        );
+
+        let subprocess_hybrid: PluginManifest = serde_json::from_str(
+            r#"{
+                "schemaVersion": 2,
+                "id": "demo_hybrid_sub",
+                "name": "Demo Sub",
+                "version": "1.0.0",
+                "kind": "hybrid",
+                "transport": "subprocess",
+                "entry": { "command": "node", "args": ["plugin.mjs"] },
+                "egressProfile": { "wireProtocols": ["openai_chat"] },
+                "ingressProfile": { "wireProtocols": ["openai_chat"] }
+            }"#,
+        )
+        .unwrap();
+        let err = build_external_ingress_plugin(&subprocess_hybrid)
+            .err()
+            .expect("subprocess hybrid 入口必须被拒绝");
+        assert!(
+            err.starts_with("ERR_PLUGIN_TRANSPORT_UNSUPPORTED|demo_hybrid_sub"),
             "{err}"
         );
     }

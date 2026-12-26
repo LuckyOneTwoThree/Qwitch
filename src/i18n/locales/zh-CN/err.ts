@@ -434,7 +434,6 @@ export const errMessages = {
   "err.plugin_hash_mismatch": "外部插件 {detail} 的内容校验哈希与磁盘不一致，可能已被修改，请刷新后重试",
   "err.plugin_trust_required": "插件 {detail} 缺少原生信任确认：请在设置页重新点击启用并在系统弹窗中确认",
   "err.client_path_invalid": "工具 {detail} 的自定义客户端路径不存在或不是绝对路径",
-  "err.plugin_hybrid_unsupported": "暂不支持 Hybrid 入口插件 {detail}（当前仅支持 declarative Ingress）",
   "err.plugin_transport_unsupported": "暂不支持入口插件 {detail} 的该 transport（仅支持 declarative）",
   "err.plugin_direction_unknown": "未知插件方向：{detail}",
   "err.plugin_api_provider_managed_elsewhere": "API 供应商由账号配置管理，不能在插件中心启停",

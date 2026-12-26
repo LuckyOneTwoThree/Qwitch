@@ -817,10 +817,11 @@ impl AntiRiskScheduler {
                     break;
                 }
                 // 拿锁后重读最新凭据，防止等锁期间保活/网关刚轮换过 refresh_token
-                let cred = db
+                let cred = adb
                     .get_account_credential(master_key, &summary.id)
+                    .await
                     .map(|(_, latest)| latest)
-                    .unwrap_or(cred);
+                    .unwrap_or_else(|_| cred.clone());
                 match adapter.refresh_credential(&cred).await {
                     Ok(Some(updated)) => {
                         if let Err(e) = adb
@@ -1941,10 +1942,11 @@ impl AntiRiskScheduler {
                     break;
                 }
                 // 拿锁后重读最新凭据，防止等锁期间保活/网关刚轮换过 refresh_token
-                let cred = db
+                let cred = adb
                     .get_account_credential(master_key, &summary.id)
+                    .await
                     .map(|(_, latest)| latest)
-                    .unwrap_or(cred);
+                    .unwrap_or_else(|_| cred.clone());
                 match adapter.refresh_credential(&cred).await {
                     Ok(Some(updated)) => {
                         if let Err(e) = adb
@@ -3579,5 +3581,94 @@ mod tests {
             AccountStatus::Active
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 回归（A3）：批量领取在持锁刷新段内重读凭据必须走阻塞池。
+    ///
+    /// 备份/迁移持住存储连接锁时，若在 async 任务里同步重读凭据，current_thread
+    /// 运行时会被整段冻住；这里在第二次冻结态复查（第 4 次取连接锁）刚拿到锁时
+    /// 让另一个线程抢占连接锁，验证心跳任务仍能被调度。
+    #[tokio::test(flavor = "current_thread")]
+    async fn claim_batch_credential_reread_does_not_block_worker_when_db_lock_held() {
+        let (db_path, db, key) = open_test_db();
+        let acc = db
+            .upsert_account(&key, Some("a1"), &token_env("tool_lock", "u1", "tok"))
+            .unwrap()
+            .id;
+        // 把冻结标记撑大，拉长第二次 is_migration_frozen 持锁窗口，让抢锁线程稳定命中。
+        let huge = "f".repeat(256 * 1024);
+        db.set_setting(crate::commands::MIGRATION_FREEZE_KEY, &huge)
+            .unwrap();
+        db.reset_lock_wait_stats();
+
+        let mut adapter = MockAdapter::new("tool_lock");
+        adapter.refresh_fn = StdMutex::new(Box::new(|_| Ok(None)));
+        let mut adapters: HashMap<String, Arc<dyn ToolAdapter>> = HashMap::new();
+        adapters.insert("tool_lock".to_string(), Arc::new(adapter));
+
+        let gateway = Arc::new(crate::gateway::GatewayRuntime::new());
+        gateway.set_backup_rwlock(Arc::new(tokio::sync::RwLock::new(())));
+        let scheduler = Arc::new(AntiRiskScheduler::new());
+        scheduler.set_refresh_gate(Arc::clone(&gateway));
+
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let ticks_bg = Arc::clone(&ticks);
+        let heartbeat = tokio::spawn(async move {
+            loop {
+                ticks_bg.fetch_add(1, Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+
+        let db_holder = Arc::clone(&db);
+        let holder = std::thread::spawn(move || {
+            while db_holder.lock_wait_snapshot().acquisitions < 4 {
+                std::hint::spin_loop();
+            }
+            db_holder.hold_connection_lock_for_test(Duration::from_millis(600));
+        });
+
+        let scheduler_task = Arc::clone(&scheduler);
+        let db_task = Arc::clone(&db);
+        let adapters_task = adapters.clone();
+        let acc_task = acc.clone();
+        let before = ticks.load(Ordering::Relaxed);
+        let started = std::time::Instant::now();
+        let handle = tokio::spawn(async move {
+            let sink = MockEventSink::default();
+            scheduler_task
+                .run_daily_claim_batch_with_sink(
+                    &sink,
+                    &db_task,
+                    &key,
+                    &adapters_task,
+                    vec![acc_task],
+                    JitterConfig {
+                        min_ms: 0,
+                        max_ms: 0,
+                    },
+                    (0, 0),
+                )
+                .await
+                .unwrap();
+        });
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("批量领取必须在连接锁释放后完成")
+            .unwrap();
+        let waited = started.elapsed();
+        let during = ticks.load(Ordering::Relaxed) - before;
+        holder.join().unwrap();
+        heartbeat.abort();
+        let _ = std::fs::remove_file(&db_path);
+
+        assert!(
+            waited >= Duration::from_millis(300),
+            "用例必须真的等到了连接锁释放，否则是空测：{waited:?}"
+        );
+        assert!(
+            during >= 30,
+            "等锁期间运行时被冻住：心跳只走了 {during} 次（同步重读凭据会让它停在 0）"
+        );
     }
 }

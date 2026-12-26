@@ -31,7 +31,9 @@ use crate::gateway::ir::{
 };
 use crate::platform::PlatformHost;
 use crate::plugins::egress::EgressTransport;
-use crate::plugins::manifest::{PluginEntry, PluginEntryMode, PluginManifest};
+use crate::plugins::manifest::{
+    select_egress_protocol, PluginEntry, PluginEntryMode, PluginManifest,
+};
 
 const MAX_SUBPROCESS_STREAM_BODY: usize = 64 * 1024 * 1024;
 const MAX_SUBPROCESS_LINE_BYTES: usize = 8 * 1024 * 1024;
@@ -1129,7 +1131,7 @@ impl SubprocessPluginHost {
         let wire_model = resolve_vendor_wire_model_id(tool_id, bare);
         let profile = self.manifest.egress_profile.as_ref();
         let protocol = profile
-            .and_then(|p| p.wire_protocols.first().copied())
+            .map(|p| select_egress_protocol(&p.wire_protocols, ir_req.incoming_protocol))
             .unwrap_or(WireProtocolKind::OpenaiChat);
         let constraints = profile.map(|p| &p.constraints);
         let stream = constraints.is_some_and(|c| c.must_stream) || ir_req.stream;
@@ -2300,6 +2302,84 @@ mod tests {
                 extra: HashMap::new(),
             },
         }
+    }
+
+    fn sample_ir_request(incoming_protocol: WireProtocolKind) -> IrRequest {
+        IrRequest {
+            incoming_protocol,
+            model: "m".into(),
+            stream: true,
+            system_prompt: None,
+            messages: vec![crate::gateway::ir::IrMessage {
+                role: crate::gateway::ir::IrRole::User,
+                parts: vec![crate::gateway::ir::IrPart::Text("hi".into())],
+            }],
+            tools: Vec::new(),
+            tool_choice: None,
+            max_tokens: None,
+            temperature: None,
+            thinking: None,
+            session: None,
+            raw_body: None,
+            is_compact: false,
+        }
+    }
+
+    #[test]
+    fn build_invoke_request_negotiates_protocol_with_incoming() {
+        let dir = std::env::temp_dir().join(format!("qwitch_sub_proto_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = PluginManifest {
+            schema_version: 2,
+            min_qwitch_version: None,
+            reasoning_efforts: None,
+            id: "multi_proto_egress".into(),
+            name: "Multi Proto".into(),
+            version: "1.0.0".into(),
+            kind: PluginKind::Egress,
+            transport: PluginTransport::Subprocess,
+            platforms: Vec::new(),
+            brand: PluginBrand::default(),
+            entry: Some(PluginEntry {
+                command: "node".into(),
+                args: vec!["plugin.mjs".into()],
+                mode: PluginEntryMode::Oneshot,
+                timeout_ms: 10_000,
+            }),
+            egress_profile: Some(EgressProfile {
+                wire_protocols: vec![
+                    WireProtocolKind::OpenaiResponses,
+                    WireProtocolKind::AnthropicMessages,
+                ],
+                ..Default::default()
+            }),
+            ingress_profile: None,
+        };
+        let host = SubprocessPluginHost::new(manifest, dir.clone(), "hash".into()).unwrap();
+
+        let (protocol, _, body, _) = host.build_invoke_request(
+            "multi_proto_egress",
+            &sample_ir_request(WireProtocolKind::AnthropicMessages),
+            "m",
+        );
+        assert_eq!(protocol, WireProtocolKind::AnthropicMessages);
+        assert!(
+            body.get("messages").is_some(),
+            "Anthropic 请求体应包含 messages：{body}"
+        );
+
+        let (protocol, _, body, _) = host.build_invoke_request(
+            "multi_proto_egress",
+            &sample_ir_request(WireProtocolKind::OpenaiChat),
+            "m",
+        );
+        assert_eq!(protocol, WireProtocolKind::OpenaiResponses);
+        assert!(
+            body.get("input").is_some(),
+            "Responses 请求体应包含 input：{body}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

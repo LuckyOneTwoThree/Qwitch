@@ -1551,6 +1551,44 @@ pub fn upstream_model_protocol(tool_id: &str, model_id: &str) -> WireProtocolKin
     }
 }
 
+/// 与 [`upstream_model_protocol`] 相同，但多协议出口会按入口协议协商：
+/// 入口协议在出口支持列表内时优先同协议直通，否则按声明优先级取首个。
+pub fn upstream_model_protocol_for_incoming(
+    tool_id: &str,
+    model_id: &str,
+    incoming_protocol: WireProtocolKind,
+) -> WireProtocolKind {
+    if tool_id == "custom_api_key" {
+        if let Some(protocols) = crate::plugins::registry::global_egress_profile(tool_id)
+            .map(|p| p.wire_protocols)
+            .filter(|p| !p.is_empty())
+        {
+            let proto =
+                crate::plugins::manifest::select_egress_protocol(&protocols, incoming_protocol);
+            if proto != WireProtocolKind::OpenaiChat || !is_anthropic_model_name(model_id) {
+                return proto;
+            }
+        }
+        return if is_anthropic_model_name(model_id) {
+            WireProtocolKind::AnthropicMessages
+        } else {
+            WireProtocolKind::OpenaiChat
+        };
+    }
+    if let Some(protocols) = crate::plugins::registry::global_egress_profile(tool_id)
+        .map(|p| p.wire_protocols)
+        .filter(|p| !p.is_empty())
+    {
+        return crate::plugins::manifest::select_egress_protocol(&protocols, incoming_protocol);
+    }
+    // 未初始化全局注册表（如纯单测环境）时的内置工具确定性兜底
+    match tool_id {
+        "codex_sub" => WireProtocolKind::OpenaiResponses,
+        "minimax_code_cn" => WireProtocolKind::AnthropicMessages,
+        _ => WireProtocolKind::OpenaiChat,
+    }
+}
+
 pub fn sync_pool_model_policies(
     slug: &str,
     members: &[PoolMember],

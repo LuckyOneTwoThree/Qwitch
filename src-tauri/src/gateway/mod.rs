@@ -34,7 +34,7 @@ use uuid::Uuid;
 use crate::adapter::ToolAdapter;
 use crate::agent_wiring::{detect_bridge_runtime, detect_global_proxy_active};
 use crate::domain::{
-    upstream_model_protocol, AccountPool, CredentialEnvelope, CredentialPayload,
+    upstream_model_protocol_for_incoming, AccountPool, CredentialEnvelope, CredentialPayload,
     GatewayRuntimeState, PoolMember, RoutingAttempt, RoutingAttemptOutcome, RoutingTraceItem,
     RoutingTraceStatus, RunPoolSimulationInput, RunPoolSimulationResult, SimulationFailureMode,
     WireProtocolKind,
@@ -2264,7 +2264,13 @@ impl GatewayRuntime {
         };
         let upstream_protocol = final_member
             .as_ref()
-            .map(|m| upstream_model_protocol(&m.tool_id, &effective_model))
+            .map(|m| {
+                upstream_model_protocol_for_incoming(
+                    &m.tool_id,
+                    &effective_model,
+                    incoming_protocol,
+                )
+            })
             .unwrap_or(WireProtocolKind::OpenaiChat);
         let ttft_ms: u64 = attempts.iter().map(|a| a.latency_ms).sum();
         let total_tokens = ((input.prompt.trim().len() as u64) * 38 + 2400).max(1200);

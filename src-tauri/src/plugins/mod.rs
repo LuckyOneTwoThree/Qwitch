@@ -220,4 +220,44 @@ mod e2e_tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn upstream_model_protocol_negotiates_for_multi_protocol_external_egress() {
+        let mut reg = PluginRegistry::new_with_builtins();
+        let manifest: PluginManifest = serde_json::from_str(
+            r#"{
+                "schemaVersion": 2,
+                "id": "multi_proto_egress",
+                "name": "Multi Proto",
+                "version": "1.0.0",
+                "kind": "egress",
+                "transport": "declarative",
+                "egressProfile": {
+                    "wireProtocols": ["openai_responses", "anthropic_messages"],
+                    "declarativeHttp": { "baseUrl": "https://api.example.com" }
+                }
+            }"#,
+        )
+        .unwrap();
+        reg.register_external(manifest, "hash".into(), PathBuf::from("/tmp"), true)
+            .unwrap();
+        let _guard = crate::plugins::registry::GlobalRegistryTestGuard::lock_and_publish(&reg);
+
+        assert_eq!(
+            crate::domain::upstream_model_protocol_for_incoming(
+                "multi_proto_egress",
+                "m",
+                crate::domain::WireProtocolKind::AnthropicMessages,
+            ),
+            crate::domain::WireProtocolKind::AnthropicMessages
+        );
+        assert_eq!(
+            crate::domain::upstream_model_protocol_for_incoming(
+                "multi_proto_egress",
+                "m",
+                crate::domain::WireProtocolKind::OpenaiChat,
+            ),
+            crate::domain::WireProtocolKind::OpenaiResponses
+        );
+    }
 }

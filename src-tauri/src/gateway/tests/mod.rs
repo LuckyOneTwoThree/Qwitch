@@ -6993,6 +6993,43 @@ fn trae_4011_refusal_requires_code_boundary() {
 }
 
 #[test]
+fn auth_expired_summary_requires_majority_of_failures() {
+    use super::http_ingress::auth_expired_dominates_failures;
+    let attempt = |outcome| RoutingAttempt {
+        account_label: "a".into(),
+        tool_id: "trae_cn".into(),
+        model: "m".into(),
+        tier: None,
+        outcome,
+        latency_ms: 0,
+        detail: String::new(),
+    };
+    assert!(!auth_expired_dominates_failures(&[]));
+    assert!(auth_expired_dominates_failures(&[attempt(
+        RoutingAttemptOutcome::AuthExpired
+    )]));
+    assert!(auth_expired_dominates_failures(&[
+        attempt(RoutingAttemptOutcome::AuthExpired),
+        attempt(RoutingAttemptOutcome::AuthExpired),
+        attempt(RoutingAttemptOutcome::HttpError),
+    ]));
+    assert!(!auth_expired_dominates_failures(&[
+        attempt(RoutingAttemptOutcome::AuthExpired),
+        attempt(RoutingAttemptOutcome::HttpError),
+    ]));
+    assert!(!auth_expired_dominates_failures(&[
+        attempt(RoutingAttemptOutcome::AuthExpired),
+        attempt(RoutingAttemptOutcome::HttpError),
+        attempt(RoutingAttemptOutcome::HttpError),
+    ]));
+    assert!(auth_expired_dominates_failures(&[
+        attempt(RoutingAttemptOutcome::AuthExpired),
+        attempt(RoutingAttemptOutcome::SkippedActive),
+        attempt(RoutingAttemptOutcome::FollowUp),
+    ]));
+}
+
+#[test]
 fn risk_challenge_message_matches_without_http_status() {
     assert!(super::upstream_classify::is_risk_challenge_message(
         "access_rejected [U002]"

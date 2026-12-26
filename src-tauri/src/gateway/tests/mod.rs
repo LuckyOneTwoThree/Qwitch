@@ -1428,6 +1428,133 @@ async fn held_db_lock_does_not_freeze_the_runtime() {
     );
 }
 
+struct TestCockpitSink {
+    db: Arc<QwitchDatabase>,
+    master_key: [u8; 32],
+    alerts: Mutex<Vec<crate::gateway::cockpit::CockpitAlertDto>>,
+    notifications: Mutex<Vec<(String, String)>>,
+}
+
+impl crate::gateway::cockpit::CockpitEventSink for TestCockpitSink {
+    fn schedule_snapshot_emit(&self) {}
+
+    fn emit_alert(&self, alert: &crate::gateway::cockpit::CockpitAlertDto) {
+        self.alerts.lock().unwrap().push(alert.clone());
+    }
+
+    fn send_os_notification(&self, title: &str, body: &str) {
+        self.notifications
+            .lock()
+            .unwrap()
+            .push((title.to_string(), body.to_string()));
+    }
+
+    fn has_visible_consumer(&self) -> bool {
+        false
+    }
+
+    fn db(&self) -> Option<Arc<QwitchDatabase>> {
+        Some(Arc::clone(&self.db))
+    }
+
+    fn master_key(&self) -> Option<[u8; 32]> {
+        Some(self.master_key)
+    }
+
+    fn scheduler(&self) -> Option<Arc<crate::scheduler::AntiRiskScheduler>> {
+        None
+    }
+
+    fn backup_rwlock(&self) -> Option<Arc<tokio::sync::RwLock<()>>> {
+        None
+    }
+}
+
+/// 回归（A1）：恢复提醒路径的存储读取必须走阻塞池。
+///
+/// `mark_override_recovered` 在 `tokio::spawn` 的异步任务里调用恢复提醒；
+/// 备份/迁移持住连接锁时，同步读取设置/去重/账号列表会占住 worker。
+#[tokio::test(flavor = "current_thread")]
+async fn recovery_alert_db_reads_do_not_freeze_the_runtime() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let root = std::env::temp_dir().join(format!("qwitch-recovery-lock-{}", Uuid::new_v4()));
+    let db = Arc::new(QwitchDatabase::open(&root.join("qwitch.db")).unwrap());
+    let key = [7u8; 32];
+    let acc = db
+        .upsert_account(
+            &key,
+            Some("恢复提醒账号"),
+            &CredentialEnvelope {
+                tool_id: "trae_cn".into(),
+                uid: "uid-recovery".into(),
+                display_name: None,
+                display_email: None,
+                payload: CredentialPayload::Token {
+                    access_token: "tok".into(),
+                    refresh_token: None,
+                    expires_at: None,
+                    extra: HashMap::new(),
+                },
+            },
+        )
+        .unwrap();
+    db.set_setting(
+        crate::commands::SETTINGS_KEY,
+        r#"{"quotaAlertEnabled":true,"quotaRecoveryAlertEnabled":true}"#,
+    )
+    .unwrap();
+
+    let sink = Arc::new(TestCockpitSink {
+        db: Arc::clone(&db),
+        master_key: key,
+        alerts: Mutex::new(Vec::new()),
+        notifications: Mutex::new(Vec::new()),
+    });
+    let runtime = Arc::new(GatewayRuntime::new());
+    runtime.set_cockpit_sink(sink.clone());
+
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let ticks_bg = Arc::clone(&ticks);
+    let heartbeat = tokio::spawn(async move {
+        loop {
+            ticks_bg.fetch_add(1, Ordering::Relaxed);
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    });
+
+    let hold = std::time::Duration::from_millis(600);
+    let holder_db = Arc::clone(&db);
+    let holder = std::thread::spawn(move || holder_db.hold_connection_lock_for_test(hold));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let before = ticks.load(Ordering::Relaxed);
+    let started = std::time::Instant::now();
+    runtime
+        .emit_recovery_alert("pool-1", "trae_cn/model-1", &acc.id, 123, "cooldown_ended")
+        .await;
+    let waited = started.elapsed();
+    let during = ticks.load(Ordering::Relaxed) - before;
+
+    holder.join().unwrap();
+    heartbeat.abort();
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert!(
+        waited >= std::time::Duration::from_millis(300),
+        "用例必须真的等到了锁释放，否则是空测：{waited:?}"
+    );
+    assert!(
+        during >= 20,
+        "等锁期间运行时被冻住：心跳只走了 {during} 次（同步读库会让它停在 0）"
+    );
+    assert_eq!(
+        sink.alerts.lock().unwrap().len(),
+        1,
+        "恢复提醒应在锁释放后正常发出"
+    );
+}
+
 #[test]
 fn classifies_auth_expired_responses() {
     // 华为云 APIG.0301 两条真实文案（signature fail / access key not found）

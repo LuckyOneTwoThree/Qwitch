@@ -1512,12 +1512,24 @@ pub(super) async fn handle_http_connection(
                 &cand.tool_id,
             );
             let account_id = cand.account_id.clone();
-            let Ok((_, mut cred)) = db_call(&db, move |db| {
+            let (_, mut cred) = match db_call(&db, move |db| {
                 db.get_account_credential(&master_key, &account_id)
             })
             .await
-            else {
-                continue;
+            {
+                Ok(v) => v,
+                Err(err) => {
+                    attempts.push(RoutingAttempt {
+                        account_label: cand.label.clone(),
+                        tool_id: cand.tool_id.clone(),
+                        model: plan.effective_model.clone(),
+                        tier: Some(cand.tier),
+                        outcome: RoutingAttemptOutcome::HttpError,
+                        latency_ms: 0,
+                        detail: format!("ERR_GATEWAY_CREDENTIAL_READ_FAILED|{err}"),
+                    });
+                    continue;
+                }
             };
             let t_hop = std::time::Instant::now();
             let upstream_proto = upstream_model_protocol_for_incoming(

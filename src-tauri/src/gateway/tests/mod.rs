@@ -2286,6 +2286,102 @@ async fn gateway_rejects_agent_with_empty_mounted_pools() {
 }
 
 #[tokio::test]
+async fn credential_read_failure_records_routing_attempt() {
+    let root = std::env::temp_dir().join(format!("qwitch-cred-read-fail-{}", Uuid::new_v4()));
+    let db = Arc::new(QwitchDatabase::open(&root.join("qwitch.db")).unwrap());
+    let write_key = [21u8; 32];
+    let read_key = [22u8; 32];
+    let acc = db
+        .upsert_account(
+            &write_key,
+            Some("Cred Fail"),
+            &CredentialEnvelope {
+                tool_id: "trae_cn".into(),
+                uid: "uid-cred-fail".into(),
+                display_name: Some("Cred Fail".into()),
+                display_email: None,
+                payload: CredentialPayload::Token {
+                    access_token: "tok-cred-fail".into(),
+                    refresh_token: None,
+                    expires_at: None,
+                    extra: HashMap::new(),
+                },
+            },
+        )
+        .unwrap();
+    db.create_pool(
+        &write_key,
+        &CreatePoolInput {
+            id: None,
+            name: "Cred Fail Pool".into(),
+            description: String::new(),
+            scene_tag: "Coding".into(),
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::Off,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: false,
+            fallback_api_key_enabled: true,
+            members: vec![CreatePoolMemberInput {
+                account_id: acc.id,
+                supported_models: vec!["Doubao-Seed-2.1-Turbo".into()],
+                tier: MemberTier::T1Primary,
+            }],
+            enabled_model_ids: None,
+        },
+    )
+    .unwrap();
+    let rt = Arc::new(GatewayRuntime::new());
+    {
+        rt.inner.lock().unwrap().port = 0;
+    }
+    let port = rt
+        .start_server(Arc::clone(&db), read_key, Arc::new(HashMap::new()))
+        .await
+        .expect("start gateway");
+    let model = db
+        .list_pools(&read_key, &HashMap::new())
+        .unwrap()
+        .into_iter()
+        .flat_map(|p| p.model_policies)
+        .map(|p| p.model_id)
+        .next()
+        .unwrap_or_else(|| "Doubao-Seed-2.1-Turbo".to_string());
+    let resp = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+        .bearer_auth("qwitch-bind-opencode")
+        .json(&json!({
+            "model": model,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 502);
+    let body = resp.text().await.unwrap();
+    assert!(body.contains("all_candidates_failed"), "body: {body}");
+    let mut trace = None;
+    for _ in 0..40 {
+        if let Some(t) = db.list_routing_traces(1).unwrap().into_iter().next() {
+            trace = Some(t);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let trace = trace.expect("routing trace written");
+    assert!(
+        trace
+            .attempts
+            .iter()
+            .any(|a| a.detail.contains("ERR_GATEWAY_CREDENTIAL_READ_FAILED")),
+        "attempts: {:?}",
+        trace.attempts
+    );
+    rt.stop_server();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn cross_protocol_openai_client_from_anthropic_upstream_streams() {
     let mock = MockServer::start().await;
     Mock::given(method("POST"))

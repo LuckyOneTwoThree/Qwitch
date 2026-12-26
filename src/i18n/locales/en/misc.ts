@@ -63,6 +63,8 @@ export const miscMessages = {
   "app.previewDashboard": "Main Dashboard",
   "app.previewTray": "System Tray Popover",
   "app.previewCapsule": "Floating Capsule",
+  "app.stylesheetLoadFailed": "Stylesheet failed to load. Running without styles; restart the app to restore the full appearance.",
+  "app.startupFailed": "Qwitch failed to start: {err}",
 
   "account.autoLabel": "{tool} account",
   // ---- Confirm Dialog / ErrorBoundary / Window Controls ----

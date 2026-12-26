@@ -91,7 +91,7 @@ export const poolMessages = {
   "pool.toast.routeTestFailover": "Route test complete: failed over to \"{label}\" ({model})",
   "pool.toast.routeTestSuccess": "Route test hit \"{label}\" ({model} · {latency}ms)",
   "pool.toast.routeTestStrictFailed": "Strict lock \"{model}\" failed: no account currently available",
-  "pool.toast.simulationPersistFailed": "Failed to persist the routing simulation: {err}",
+  "pool.toast.simulationFailed": "Routing simulation failed: {err}",
   "pool.toast.lowRateKept": "This tool has no obvious low-rate or Flash models; kept the first 2 models",
   "pool.toast.defaultModelSet": "Set {tool} · {model} as the default preferred model",
   "pool.toast.scheduleSyncedAll": "Synced \"{tool}\" primary/backup order to all Agents",

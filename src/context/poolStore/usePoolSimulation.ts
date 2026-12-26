@@ -46,7 +46,7 @@ export function usePoolSimulation({
   const sessionAffinityRef = useRef<Record<string, string>>({});
 
   const runPoolSimulation = useCallback(
-    async (input: RunPoolSimulationInput): Promise<RunPoolSimulationResult> => {
+    async (input: RunPoolSimulationInput): Promise<RunPoolSimulationResult | null> => {
       const pools = poolsRef.current;
       const now = Date.now();
       const pool = pools.find((p) => p.id === input.poolId) ?? pools[0];
@@ -410,7 +410,7 @@ export function usePoolSimulation({
 
       // 真机（Tauri）下后端 `run_simulation` 与真实路由共用同一套候选筛选、
       // 运行时冷却、disabled 状态与桌面端活跃探测，必须以后端返回为唯一真源；
-      // 本地推演只用于浏览器 Mock，且仅在后端命令失败时作为兜底展示。
+      // 本地推演只用于浏览器 Mock，后端命令失败时返回 null（不把近似推演当权威结果展示）。
       try {
         const res = await invoke<RunPoolSimulationResult>("run_pool_simulation_cmd", {
           input: {
@@ -427,16 +427,13 @@ export function usePoolSimulation({
         return res;
       } catch (err) {
         notify(
-          t("pool.toast.simulationPersistFailed", {
+          t("pool.toast.simulationFailed", {
             err: localizeBackendError(err instanceof Error ? err.message : String(err)),
           }),
           "error"
         );
         void refreshWorkspace();
-        return {
-          trace: newTrace,
-          cooledMemberId,
-        };
+        return null;
       }
     },
     [isTauriRuntime, notify, poolsRef, refreshWorkspace, setPools, setRawBindings, setTraces]

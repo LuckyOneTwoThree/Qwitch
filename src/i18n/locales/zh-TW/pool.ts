@@ -91,7 +91,7 @@ export const poolMessages = {
   "pool.toast.routeTestFailover": "路由測試完成：已切至「{label}」({model})",
   "pool.toast.routeTestSuccess": "路由測試命中「{label}」({model} · {latency}ms)",
   "pool.toast.routeTestStrictFailed": "嚴格鎖模「{model}」失敗：目前無可用帳號",
-  "pool.toast.simulationPersistFailed": "排程演練持久化失敗：{err}",
+  "pool.toast.simulationFailed": "排程演練失敗：{err}",
   "pool.toast.lowRateKept": "該工具暫無明顯低倍率或 Flash 模型，已保留前 2 個模型",
   "pool.toast.defaultModelSet": "已將 {tool} · {model} 設為預設首選模型",
   "pool.toast.scheduleSyncedAll": "已將「{tool}」的主備順位同步至全部 Agent",

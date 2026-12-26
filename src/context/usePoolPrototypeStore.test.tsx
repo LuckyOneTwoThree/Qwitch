@@ -86,10 +86,10 @@ describe("usePoolPrototypeStore v2", () => {
         prompt: "测试同工具主备切备",
         failureMode: "429_first",
       });
-      expect(sim.trace.status).toBe("failover_success");
-      expect(sim.trace.attempts[0].toolId).toBe("workbuddy");
-      expect(sim.trace.attempts[1].toolId).toBe("workbuddy");
-      expect(sim.trace.attempts[0].accountLabel).toBe(secondAcc.label);
+      expect(sim?.trace.status).toBe("failover_success");
+      expect(sim?.trace.attempts[0].toolId).toBe("workbuddy");
+      expect(sim?.trace.attempts[1].toolId).toBe("workbuddy");
+      expect(sim?.trace.attempts[0].accountLabel).toBe(secondAcc.label);
     });
 
     // 按额度自动重排并仅启用主号

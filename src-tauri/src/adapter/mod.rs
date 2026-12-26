@@ -627,7 +627,8 @@ pub fn is_valid_adapter_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// 内置与历史数据保留的适配器 ID，外部插件不得使用（防止冒名接收旧账号凭据）
+/// 内置与历史数据保留的适配器 ID，外部插件不得使用（防止冒名接收旧账号凭据）。
+/// 必须覆盖 `providers::all()` 中每个厂商的 `id` 与 `aliases`，由单测守住。
 pub const RESERVED_ADAPTER_IDS: &[&str] = &[
     "trae",
     "qoder",
@@ -639,6 +640,9 @@ pub const RESERVED_ADAPTER_IDS: &[&str] = &[
     "lobsterai",
     "doubaowork",
     "codearts",
+    "codex_sub",
+    "github_copilot",
+    "claude_sub",
 ];
 
 #[cfg(test)]
@@ -730,6 +734,67 @@ mod tests {
         assert!(!is_valid_adapter_id("."));
         assert!(!is_valid_adapter_id(".hidden"));
         assert!(!is_valid_adapter_id("plugin."));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reserved_adapter_ids_cover_all_builtin_providers() {
+        for provider in crate::providers::all() {
+            assert!(
+                RESERVED_ADAPTER_IDS.contains(&provider.id),
+                "内置厂商 ID {} 必须列入保留表",
+                provider.id
+            );
+            for alias in provider.aliases {
+                assert!(
+                    RESERVED_ADAPTER_IDS.contains(alias),
+                    "内置厂商别名 {} 必须列入保留表",
+                    alias
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn external_adapters_cannot_spoof_builtin_provider_ids() {
+        let root = std::env::temp_dir().join(format!(
+            "qwitch_reserved_spoof_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let host: Arc<dyn PlatformHost> = Arc::new(crate::platform::NativePlatformHost);
+
+        let mut trusted = Vec::new();
+        let mut hashes = HashMap::new();
+        for provider in crate::providers::all() {
+            for id in std::iter::once(provider.id).chain(provider.aliases.iter().copied()) {
+                write_manifest(&root, id);
+                let hash =
+                    external::adapter_content_hash(&root.join("adapters").join(id)).expect("hash");
+                trusted.push(id.to_string());
+                hashes.insert(id.to_string(), hash);
+            }
+        }
+
+        let adapters = create_all_adapters(&root, &trusted, &hashes, host);
+        for provider in crate::providers::all() {
+            let builtin = adapters
+                .get(provider.id)
+                .unwrap_or_else(|| panic!("内置适配器 {} 不应被外部插件覆盖", provider.id));
+            assert!(
+                builtin.manifest().is_builtin,
+                "内置适配器 {} 不应被外部插件覆盖",
+                provider.id
+            );
+            for alias in provider.aliases {
+                assert!(
+                    !adapters.contains_key(*alias),
+                    "别名 {} 不应被外部插件注册",
+                    alias
+                );
+            }
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

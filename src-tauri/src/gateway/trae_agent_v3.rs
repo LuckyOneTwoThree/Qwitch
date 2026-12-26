@@ -1550,7 +1550,7 @@ impl V3StreamState {
         out
     }
 
-    fn finish(self) -> Vec<u8> {
+    fn tool_call_frames(&self) -> (Vec<u8>, usize) {
         let mut out = Vec::new();
         let mut emitted_calls = 0usize;
         for c in &self.calls {
@@ -1578,6 +1578,19 @@ impl V3StreamState {
             ));
             emitted_calls += 1;
         }
+        (out, emitted_calls)
+    }
+
+    /// 中断收尾：补发已缓冲的工具调用，但不补发 finish_reason / usage / `[DONE]`。
+    /// 调用方随后会补一帧结构化 error，与 `run_trae_stream` 的 `settle_aborted` 对齐。
+    fn settle_aborted(&self) -> Vec<u8> {
+        self.tool_call_frames().0
+    }
+
+    fn finish(self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let (calls_out, emitted_calls) = self.tool_call_frames();
+        out.extend_from_slice(&calls_out);
         if !self.saw_done && !self.saw_text && emitted_calls == 0 {
             let err = json!({
                 "error": {
@@ -1618,6 +1631,14 @@ impl V3StreamState {
     }
 }
 
+async fn abort_v3_stream(state: &V3StreamState, sink: &SseSink, err: Value) {
+    let tail = state.settle_aborted();
+    if !tail.is_empty() && !sink.send(tail).await {
+        return;
+    }
+    let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
+}
+
 async fn run_trae_v3_stream(
     mut resp: reqwest::Response,
     mut reader: SseBlockReader,
@@ -1641,7 +1662,7 @@ async fn run_trae_v3_stream(
             let err = json!({
                 "error": { "code": code, "message": msg, "type": "trae_error" }
             });
-            let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
+            abort_v3_stream(&state, &sink, err).await;
             return;
         }
         let chunk = state.on_block(&block);
@@ -1671,7 +1692,7 @@ async fn run_trae_v3_stream(
                             let err = json!({
                                 "error": { "message": "Trae agent-v3 stream exceeded the size limit", "type": "trae_error" }
                             });
-                            let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
+                            abort_v3_stream(&state, &sink, err).await;
                             return;
                         }
                         reader.push(&bytes);
@@ -1679,7 +1700,7 @@ async fn run_trae_v3_stream(
                             let err = json!({
                                 "error": { "message": "Trae agent-v3 SSE frame exceeded the buffer limit", "type": "trae_error" }
                             });
-                            let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
+                            abort_v3_stream(&state, &sink, err).await;
                             return;
                         }
                         while let Some(block) = reader.pop_block() {
@@ -1687,7 +1708,7 @@ async fn run_trae_v3_stream(
                                 let err = json!({
                                     "error": { "code": code, "message": msg, "type": "trae_error" }
                                 });
-                                let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
+                                abort_v3_stream(&state, &sink, err).await;
                                 return;
                             }
                             let chunk = state.on_block(&block);
@@ -1702,7 +1723,7 @@ async fn run_trae_v3_stream(
                             let err = json!({
                                 "error": { "message": "Trae agent-v3 SSE frame exceeded the buffer limit", "type": "trae_error" }
                             });
-                            let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
+                            abort_v3_stream(&state, &sink, err).await;
                             return;
                         }
                         while let Some(block) = reader.pop_block() {
@@ -1710,7 +1731,7 @@ async fn run_trae_v3_stream(
                                 let err = json!({
                                     "error": { "code": code, "message": msg, "type": "trae_error" }
                                 });
-                                let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
+                                abort_v3_stream(&state, &sink, err).await;
                                 return;
                             }
                             let chunk = state.on_block(&block);
@@ -1727,7 +1748,7 @@ async fn run_trae_v3_stream(
                                 "type": "trae_error"
                             }
                         });
-                        let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
+                        abort_v3_stream(&state, &sink, err).await;
                         return;
                     }
                 }
@@ -1736,7 +1757,7 @@ async fn run_trae_v3_stream(
                 let err = json!({
                     "error": { "message": "Trae agent-v3 stream idle timeout", "type": "trae_error" }
                 });
-                let _ = sink.send(format!("data: {err}\n\n").into_bytes()).await;
+                abort_v3_stream(&state, &sink, err).await;
                 return;
             }
         }
@@ -2119,6 +2140,41 @@ mod tests {
         assert!(normalize_v3_upload_host("http://upload.mchost.guru").is_none());
         assert!(normalize_v3_upload_host("https://evil.example.com").is_none());
         assert!(normalize_v3_upload_host("https://mchost.guru.evil.example.com").is_none());
+    }
+
+    #[tokio::test]
+    async fn v3_stream_error_flushes_buffered_tool_calls_before_error_frame() {
+        let body = concat!(
+            "event: tool_call\ndata: {\"toolcall_id\":\"c1\",\"tool_name\":\"run_mcp\",\"arguments\":{\"tool_name\":\"client_list_dir\",\"args\":{\"path\":\".\"}}}\n\n",
+            "event: error\ndata: {\"code\":\"500\",\"message\":\"upstream boom\"}\n\n"
+        );
+        let http_resp = http::Response::builder()
+            .status(200)
+            .header("content-type", "text/event-stream")
+            .body(reqwest::Body::from(body.to_string()))
+            .unwrap();
+        let resp = reqwest::Response::from(http_resp);
+        let declared = HashSet::from(["list_dir".to_string()]);
+        let state = V3StreamState::new("trae_cn/deepseek-v4.1-flash", declared);
+        let (sink, mut rx) = privstream::sse_channel();
+        run_trae_v3_stream(resp, SseBlockReader::default(), state, sink).await;
+        let mut all = Vec::new();
+        while let Some(Ok(chunk)) = rx.recv().await {
+            all.extend_from_slice(&chunk);
+        }
+        let text = String::from_utf8(all).unwrap();
+        assert!(
+            text.contains("\"name\":\"list_dir\""),
+            "错误路径必须补发已缓冲的工具调用：{text}"
+        );
+        assert!(
+            text.contains("\"error\"") && text.contains("upstream boom"),
+            "随后仍要下发结构化错误帧：{text}"
+        );
+        assert!(
+            !text.contains("\"finish_reason\":\"") && !text.contains("data: [DONE]"),
+            "中断收尾不能伪造正常收尾帧：{text}"
+        );
     }
 
     #[test]

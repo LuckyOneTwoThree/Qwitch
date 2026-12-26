@@ -57,6 +57,8 @@ function makeAdapter(
 describe("getEffectiveClaimStatus", () => {
   it("每日重置型工具今日已领且在宽限窗内时覆盖服务端缓存的 Available", () => {
     for (const toolId of [
+      "trae_cn",
+      "trae",
       "workbuddy",
       "workbuddy_ai",
       "minimax_code_cn",

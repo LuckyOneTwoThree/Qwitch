@@ -22,6 +22,25 @@ export type ClaimActionState =
 
 const CLAIM_CACHE_GRACE_MS = 120_000;
 
+/**
+ * 每日重置型工具：与后端 `storage::is_daily_reset_tool` 同口径，
+ * 由 `src/data/__fixtures__/claimRules.golden.json` 跨端 golden 锁定。
+ */
+export const DAILY_RESET_TOOLS: readonly ToolId[] = [
+  "trae_cn",
+  "trae",
+  "workbuddy",
+  "workbuddy_ai",
+  "minimax_code_cn",
+  "lobsterai",
+  "doubaowork",
+  "codearts",
+];
+const DAILY_RESET_TOOL_SET = new Set<string>(DAILY_RESET_TOOLS);
+
+/** 缺本机快照时无需补快照的工具（无本机切号能力，见 `isAccountMissingLocalSnapshot`）。 */
+export const MISSING_SNAPSHOT_EXEMPT_TOOLS: readonly ToolId[] = ["codearts"];
+
 function isFreshPostClaimSnapshot(
   fetchedAt?: string,
   lastClaimedAt?: string
@@ -40,15 +59,7 @@ export function getEffectiveClaimStatus(acc: AccountSummary): ClaimStatus {
   // 与后端 normalize_daily_claim_status 同口径：每日重置型工具在刚领完的短宽限窗内
   // 以 lastClaimedAt 兜底屏蔽服务端缓存延迟；超过宽限窗后若服务端仍明确返回 available，
   // 以服务端真实状态为准；Qoder 活动按周期，不做自然日覆盖。
-  const dailyResetTool =
-    acc.toolId === "trae_cn" ||
-    acc.toolId === "trae" ||
-    acc.toolId === "workbuddy" ||
-    acc.toolId === "workbuddy_ai" ||
-    acc.toolId === "minimax_code_cn" ||
-    acc.toolId === "lobsterai" ||
-    acc.toolId === "doubaowork" ||
-    acc.toolId === "codearts";
+  const dailyResetTool = DAILY_RESET_TOOL_SET.has(acc.toolId);
   if (dailyResetTool && acc.lastClaimedAt && isSameCstDay(acc.lastClaimedAt)) {
     if (
       raw === "available" &&
@@ -85,7 +96,7 @@ export function isAccountMissingLocalSnapshot(
   if (acc.hasLocalSnapshot !== false) return false;
   const adapter = adapters?.find((a) => a.id === acc.toolId);
   if (adapter) return adapter.capabilities.supportsClientSwitch === true;
-  return acc.toolId !== "codearts";
+  return !MISSING_SNAPSHOT_EXEMPT_TOOLS.includes(acc.toolId);
 }
 
 export function isAccountClaimBlockedByMissingSnapshot(
@@ -235,10 +246,11 @@ export interface ClaimCandidateOptions {
  * 失败再引导用户打开客户端手动签到。它们不进批量/自动领取队列——
  * 批量会串行杀/启客户端，打断用户正在做的事，收益远低于干扰。
  */
-const MANUAL_CLAIM_ONLY_TOOLS = new Set<ToolId>(["doubaowork"]);
+export const MANUAL_CLAIM_ONLY_TOOLS: readonly ToolId[] = ["doubaowork"];
+const MANUAL_CLAIM_ONLY_TOOL_SET = new Set<string>(MANUAL_CLAIM_ONLY_TOOLS);
 
 export function isManualClaimOnlyTool(toolId: ToolId): boolean {
-  return MANUAL_CLAIM_ONLY_TOOLS.has(toolId);
+  return MANUAL_CLAIM_ONLY_TOOL_SET.has(toolId);
 }
 
 /**

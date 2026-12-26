@@ -1,0 +1,63 @@
+{
+  "dailyResetTools": [
+    "trae_cn",
+    "trae",
+    "workbuddy",
+    "workbuddy_ai",
+    "minimax_code_cn",
+    "lobsterai",
+    "doubaowork",
+    "codearts"
+  ],
+  "note": "领取规则的跨端契约：由 Rust 实现生成，前端 `src/domain/selectors.golden.test.ts` 用同一份 fixture 校验每日重置型工具清单与硬编码工具 id。改实现后用 QWITCH_WRITE_CLAIM_RULES_GOLDEN=1 重新生成并人工 diff。",
+  "providers": [
+    {
+      "aliases": [
+        "trae"
+      ],
+      "id": "trae_cn"
+    },
+    {
+      "aliases": [],
+      "id": "workbuddy"
+    },
+    {
+      "aliases": [],
+      "id": "workbuddy_ai"
+    },
+    {
+      "aliases": [
+        "qoder"
+      ],
+      "id": "qoder_cn"
+    },
+    {
+      "aliases": [],
+      "id": "minimax_code_cn"
+    },
+    {
+      "aliases": [],
+      "id": "lobsterai"
+    },
+    {
+      "aliases": [],
+      "id": "doubaowork"
+    },
+    {
+      "aliases": [],
+      "id": "codearts"
+    },
+    {
+      "aliases": [],
+      "id": "codex_sub"
+    },
+    {
+      "aliases": [],
+      "id": "github_copilot"
+    },
+    {
+      "aliases": [],
+      "id": "claude_sub"
+    }
+  ]
+}

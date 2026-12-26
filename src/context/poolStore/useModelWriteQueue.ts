@@ -4,6 +4,9 @@ import type { PendingModelWrite } from "../usePoolPrototypeStore.modelPlan";
 
 /** 勾选模型的合并窗口：窗口内同一 (agent, tool) 只下发一次写命令 */
 const MODEL_WRITE_DEBOUNCE_MS = 250;
+/** 写命令失败后的自动重试间隔与次数上限，避免瞬时 IPC 失败直接丢掉用户勾选 */
+const MODEL_WRITE_RETRY_MS = 1000;
+const MAX_MODEL_WRITE_RETRIES = 3;
 
 export function useModelWriteQueue({
   syncWorkspaceCommand,
@@ -17,6 +20,7 @@ export function useModelWriteQueue({
   const modelWriteGenRef = useRef<Map<string, number>>(new Map());
   const modelFlushPromiseRef = useRef<Promise<void>>(Promise.resolve());
   const modelWriteTimerRef = useRef<number | null>(null);
+  const modelWriteRetryCountRef = useRef<Map<string, number>>(new Map());
 
   /**
    * 合并同一 (agent, tool) 的高频模型勾选。
@@ -41,26 +45,53 @@ export function useModelWriteQueue({
       for (const { key, write, gen } of entries) {
         if ((modelWriteGenRef.current.get(key) ?? 0) !== gen) continue;
         if (pendingModelWritesRef.current.get(key) !== write) continue;
-        // 仅在真正下发本条前移除自己，保留后续未落盘工具的乐观状态不被回写覆盖
-        pendingModelWritesRef.current.delete(key);
-        const ok =
-          write.kind === "plan" && write.poolId
-            ? await syncWorkspaceCommand("set_plan_tool_models_cmd", {
-                poolId: write.poolId,
-                toolId: write.toolId,
-                modelIds: write.modelIds,
-                enableListed: write.enableListed ?? true,
-              })
-            : await syncWorkspaceCommand("set_agent_tool_models_cmd", {
-                agentId: write.agentId,
-                toolId: write.toolId,
-                modelIds: write.modelIds,
-                defaultModelKey: write.defaultModelKey,
-                enableListed: write.enableListed ?? false,
-              });
+        // 写入在确认成功前一直留在 pending：失败时 refreshWorkspace 回流的新快照
+        // 会通过 reapplyPendingModelWrites 重放它，乐观勾选不会被静默回退。
+        let ok = false;
+        try {
+          ok =
+            write.kind === "plan" && write.poolId
+              ? await syncWorkspaceCommand("set_plan_tool_models_cmd", {
+                  poolId: write.poolId,
+                  toolId: write.toolId,
+                  modelIds: write.modelIds,
+                  enableListed: write.enableListed ?? true,
+                })
+              : await syncWorkspaceCommand("set_agent_tool_models_cmd", {
+                  agentId: write.agentId,
+                  toolId: write.toolId,
+                  modelIds: write.modelIds,
+                  defaultModelKey: write.defaultModelKey,
+                  enableListed: write.enableListed ?? false,
+                });
+        } catch (err) {
+          console.error("[Qwitch] model write command failed:", err);
+        }
         if ((modelWriteGenRef.current.get(key) ?? 0) !== gen) continue;
-        if (ok && !write.silent) {
-          notify(write.message, "success");
+        // 期间有更新的勾选覆盖了同一个 key：交给新写入自己的 flush 处理
+        if (pendingModelWritesRef.current.get(key) !== write) continue;
+        if (ok) {
+          pendingModelWritesRef.current.delete(key);
+          modelWriteRetryCountRef.current.delete(key);
+          if (!write.silent) {
+            notify(write.message, "success");
+          }
+          if (
+            pendingModelWritesRef.current.size === 0 &&
+            modelWriteTimerRef.current !== null
+          ) {
+            window.clearTimeout(modelWriteTimerRef.current);
+            modelWriteTimerRef.current = null;
+          }
+        } else {
+          const retries = (modelWriteRetryCountRef.current.get(key) ?? 0) + 1;
+          modelWriteRetryCountRef.current.set(key, retries);
+          if (retries <= MAX_MODEL_WRITE_RETRIES && modelWriteTimerRef.current === null) {
+            modelWriteTimerRef.current = window.setTimeout(() => {
+              modelWriteTimerRef.current = null;
+              void flushModelWrites();
+            }, MODEL_WRITE_RETRY_MS);
+          }
         }
       }
     });
@@ -75,6 +106,7 @@ export function useModelWriteQueue({
           ? `plan:${write.poolId}:${write.toolId}`
           : `${write.agentId}:${write.toolId}`;
       pendingModelWritesRef.current.set(key, write);
+      modelWriteRetryCountRef.current.delete(key);
       // 显式登记代际号键，确保 deletePool / clearPlanConfig 遍历 modelWriteGenRef.keys() 时
       // 也能作废已经弹出正在 in-flight 的写入。
       if (!modelWriteGenRef.current.has(key)) {
@@ -103,6 +135,7 @@ export function useModelWriteQueue({
       modelWriteGenRef.current.set(key, (modelWriteGenRef.current.get(key) ?? 0) + 1);
     }
     pendingModelWritesRef.current.clear();
+    modelWriteRetryCountRef.current.clear();
     if (modelWriteTimerRef.current !== null) {
       window.clearTimeout(modelWriteTimerRef.current);
       modelWriteTimerRef.current = null;
@@ -120,6 +153,11 @@ export function useModelWriteQueue({
       for (const key of Array.from(modelWriteGenRef.current.keys())) {
         if (key.startsWith(prefix)) {
           modelWriteGenRef.current.set(key, (modelWriteGenRef.current.get(key) ?? 0) + 1);
+        }
+      }
+      for (const key of Array.from(modelWriteRetryCountRef.current.keys())) {
+        if (key.startsWith(prefix)) {
+          modelWriteRetryCountRef.current.delete(key);
         }
       }
       if (pendingModelWritesRef.current.size === 0 && modelWriteTimerRef.current !== null) {

@@ -40,16 +40,19 @@ impl DeclarativeEgressPlugin {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        let mut inner = StandardHttpEgress::new(manifest.id.clone(), http_spec.base_url.clone())
+        let inner = StandardHttpEgress::new(manifest.id.clone(), http_spec.base_url.clone())
             .with_headers(headers)
             .with_auth(
                 crate::domain::ApiAuthScheme::from_str_lossy(&http_spec.auth_scheme),
                 None,
-            );
-        if let Some(wire) = profile.wire_protocols.first().copied() {
-            inner = inner.with_protocol(wire);
-        }
+            )
+            .with_protocols(profile.wire_protocols.clone());
         Ok(Self { inner })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn protocol_for(&self, incoming: WireProtocolKind) -> Option<WireProtocolKind> {
+        self.inner.protocol_for(incoming)
     }
 }
 
@@ -1854,6 +1857,57 @@ mod tests {
         assert_eq!(cleared.status, AgentBindingStatus::Unbound);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn declarative_egress_negotiates_protocol_with_incoming() {
+        let manifest: PluginManifest = serde_json::from_str(
+            r#"{
+                "schemaVersion": 2,
+                "id": "multi_proto_egress",
+                "name": "Multi Proto",
+                "version": "1.0.0",
+                "kind": "egress",
+                "transport": "declarative",
+                "egressProfile": {
+                    "wireProtocols": ["openai_responses", "anthropic_messages"],
+                    "declarativeHttp": { "baseUrl": "https://api.example.com" }
+                }
+            }"#,
+        )
+        .unwrap();
+        let plugin = DeclarativeEgressPlugin::from_manifest(&manifest).unwrap();
+        assert_eq!(
+            plugin.protocol_for(WireProtocolKind::AnthropicMessages),
+            Some(WireProtocolKind::AnthropicMessages),
+            "入口协议在出口支持列表内时必须同协议直通"
+        );
+        assert_eq!(
+            plugin.protocol_for(WireProtocolKind::OpenaiChat),
+            Some(WireProtocolKind::OpenaiResponses),
+            "入口协议不在列表内时按声明优先级取首个"
+        );
+
+        let single: PluginManifest = serde_json::from_str(
+            r#"{
+                "schemaVersion": 2,
+                "id": "single_proto_egress",
+                "name": "Single Proto",
+                "version": "1.0.0",
+                "kind": "egress",
+                "transport": "declarative",
+                "egressProfile": {
+                    "wireProtocols": ["anthropic_messages"],
+                    "declarativeHttp": { "baseUrl": "https://api.example.com" }
+                }
+            }"#,
+        )
+        .unwrap();
+        let plugin = DeclarativeEgressPlugin::from_manifest(&single).unwrap();
+        assert_eq!(
+            plugin.protocol_for(WireProtocolKind::OpenaiChat),
+            Some(WireProtocolKind::AnthropicMessages)
+        );
     }
 
     #[test]

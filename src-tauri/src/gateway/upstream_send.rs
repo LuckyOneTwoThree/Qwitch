@@ -22,8 +22,8 @@ use super::urlguard::{
 use super::FollowUpTracker;
 use crate::adapter::common::{limited_redirect_streaming_http_client, streaming_http_client};
 use crate::domain::{
-    resolve_vendor_wire_model_id, upstream_model_protocol, CredentialEnvelope, CredentialPayload,
-    PoolMember, WireProtocolKind,
+    resolve_vendor_wire_model_id, upstream_model_protocol_for_incoming, CredentialEnvelope,
+    CredentialPayload, PoolMember, WireProtocolKind,
 };
 
 pub(super) type UpstreamAuthResult = (String, String, Vec<(&'static str, String)>);
@@ -220,9 +220,9 @@ pub(crate) async fn send_standard_http_stream(
     let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare);
     let (base_url, token, extra_headers, cred_extra_headers) =
         resolve_standard_http_auth(member, cred, &opts)?;
-    let protocol = opts
-        .explicit_protocol
-        .unwrap_or_else(|| upstream_model_protocol(&member.tool_id, &wire_model));
+    let protocol = opts.explicit_protocol.unwrap_or_else(|| {
+        upstream_model_protocol_for_incoming(&member.tool_id, &wire_model, ir_req.incoming_protocol)
+    });
     let constraints =
         crate::plugins::registry::global_egress_profile(&member.tool_id).map(|p| p.constraints);
     let max_output =

@@ -206,6 +206,21 @@ pub struct EgressProfile {
     pub default_models: Vec<String>,
 }
 
+/// 按入口协议协商出口线协议：入口协议在出口支持列表内时优先同协议直通，
+/// 否则按 manifest 声明的优先级取第一个；列表为空时回退 OpenAI Chat。
+pub fn select_egress_protocol(
+    wire_protocols: &[WireProtocolKind],
+    incoming: WireProtocolKind,
+) -> WireProtocolKind {
+    if wire_protocols.contains(&incoming) {
+        return incoming;
+    }
+    wire_protocols
+        .first()
+        .copied()
+        .unwrap_or(WireProtocolKind::OpenaiChat)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct IngressRequires {
@@ -364,6 +379,26 @@ mod tests {
         assert!(!is_valid_plugin_id("-bad"));
         assert!(!is_valid_plugin_id("UpperCase"));
         assert!(!is_valid_plugin_id("bad/slash"));
+    }
+
+    #[test]
+    fn select_egress_protocol_prefers_incoming_then_priority_order() {
+        let protocols = [
+            WireProtocolKind::OpenaiResponses,
+            WireProtocolKind::AnthropicMessages,
+        ];
+        assert_eq!(
+            select_egress_protocol(&protocols, WireProtocolKind::AnthropicMessages),
+            WireProtocolKind::AnthropicMessages
+        );
+        assert_eq!(
+            select_egress_protocol(&protocols, WireProtocolKind::OpenaiChat),
+            WireProtocolKind::OpenaiResponses
+        );
+        assert_eq!(
+            select_egress_protocol(&[], WireProtocolKind::AnthropicMessages),
+            WireProtocolKind::OpenaiChat
+        );
     }
 
     #[test]

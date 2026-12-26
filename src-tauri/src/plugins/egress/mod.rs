@@ -91,7 +91,7 @@ pub struct StandardHttpEgress {
     id: String,
     default_base_url: String,
     extra_headers: Vec<(String, String)>,
-    wire_protocol: Option<WireProtocolKind>,
+    wire_protocols: Vec<WireProtocolKind>,
     auth_scheme: ApiAuthScheme,
     auth_header_name: Option<String>,
     allow_lan_http: bool,
@@ -103,7 +103,7 @@ impl StandardHttpEgress {
             id: id.into(),
             default_base_url: default_base_url.into(),
             extra_headers: Vec::new(),
-            wire_protocol: None,
+            wire_protocols: Vec::new(),
             auth_scheme: ApiAuthScheme::Bearer,
             auth_header_name: None,
             allow_lan_http: false,
@@ -116,8 +116,24 @@ impl StandardHttpEgress {
     }
 
     pub fn with_protocol(mut self, protocol: WireProtocolKind) -> Self {
-        self.wire_protocol = Some(protocol);
+        self.wire_protocols = vec![protocol];
         self
+    }
+
+    pub fn with_protocols(mut self, protocols: Vec<WireProtocolKind>) -> Self {
+        self.wire_protocols = protocols;
+        self
+    }
+
+    pub(crate) fn protocol_for(&self, incoming: WireProtocolKind) -> Option<WireProtocolKind> {
+        if self.wire_protocols.is_empty() {
+            None
+        } else {
+            Some(crate::plugins::manifest::select_egress_protocol(
+                &self.wire_protocols,
+                incoming,
+            ))
+        }
     }
 
     pub fn with_auth(mut self, scheme: ApiAuthScheme, header_name: Option<String>) -> Self {
@@ -153,7 +169,7 @@ impl EgressTransport for StandardHttpEgress {
             crate::gateway::StandardHttpOptions {
                 default_base: &self.default_base_url,
                 plugin_headers: &self.extra_headers,
-                explicit_protocol: self.wire_protocol,
+                explicit_protocol: self.protocol_for(ir_req.incoming_protocol),
                 auth_scheme: self.auth_scheme,
                 auth_header_name: self.auth_header_name.as_deref(),
                 allow_lan_http: self.allow_lan_http,
@@ -177,7 +193,7 @@ impl EgressTransport for StandardHttpEgress {
             crate::gateway::StandardHttpOptions {
                 default_base: &self.default_base_url,
                 plugin_headers: &self.extra_headers,
-                explicit_protocol: self.wire_protocol,
+                explicit_protocol: self.protocol_for(ir_req.incoming_protocol),
                 auth_scheme: self.auth_scheme,
                 auth_header_name: self.auth_header_name.as_deref(),
                 allow_lan_http: self.allow_lan_http,

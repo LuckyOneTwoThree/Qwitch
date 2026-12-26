@@ -144,7 +144,7 @@ manifest 的 schema 版本只有一个真相源：`src-tauri/src/plugins/mod.rs`
 
 ```jsonc
 {
-  "wireProtocols": ["openai_responses"], // 上游支持的线协议（按优先级排序）
+  "wireProtocols": ["openai_responses"], // 上游支持的线协议（按优先级排序；运行时优先选择与入口协议相同的协议直通，否则取列表首个）
   "authMethods": ["local_import", "token_paste"], // 外部插件仅支持 local_import / token_paste；webview_oauth 仅内置厂商可用，外部插件声明会被安装器拒绝（ERR_PLUGIN_AUTH_METHOD_UNSUPPORTED）
   "accountCapabilities": {
     "supportsQuotaQuery": true,

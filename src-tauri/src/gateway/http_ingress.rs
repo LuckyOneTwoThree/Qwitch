@@ -50,9 +50,9 @@ use super::{reasoning, textguard};
 use crate::adapter::ToolAdapter;
 use crate::agent_wiring::{agent_id_from_token, agent_id_str_from_token};
 use crate::domain::{
-    compute_ingress_exposed_models, resolve_vendor_wire_model_id, upstream_model_protocol,
-    AccountPool, AgentId, PoolMember, RoutingAttempt, RoutingAttemptOutcome, RoutingTraceItem,
-    RoutingTraceStatus, TargetAgentId, WireProtocolKind,
+    compute_ingress_exposed_models, resolve_vendor_wire_model_id,
+    upstream_model_protocol_for_incoming, AccountPool, AgentId, PoolMember, RoutingAttempt,
+    RoutingAttemptOutcome, RoutingTraceItem, RoutingTraceStatus, TargetAgentId, WireProtocolKind,
 };
 use crate::storage::QwitchDatabase;
 
@@ -1520,7 +1520,11 @@ pub(super) async fn handle_http_connection(
                 continue;
             };
             let t_hop = std::time::Instant::now();
-            let upstream_proto = upstream_model_protocol(&cand.tool_id, &plan.effective_model);
+            let upstream_proto = upstream_model_protocol_for_incoming(
+                &cand.tool_id,
+                &plan.effective_model,
+                ir_req.incoming_protocol,
+            );
             // 流式策略：同协议直接透传；OpenAI Chat <-> Anthropic Messages 支持带 tools 增量翻译
             // （文本/思考实时下发，tool_calls 在流尾整块发出）；Responses 跨协议携带 tools 仍走缓冲。
             enum StreamKind {
@@ -3083,7 +3087,11 @@ pub(super) async fn handle_http_connection(
     if let Some(note) = reasoning::trace_note(
         ir_req.thinking,
         &winner.tool_id,
-        upstream_model_protocol(&winner.tool_id, &plan.effective_model),
+        upstream_model_protocol_for_incoming(
+            &winner.tool_id,
+            &plan.effective_model,
+            ir_req.incoming_protocol,
+        ),
         &plan.effective_model,
     ) {
         if let Some(last) = attempts.last_mut() {
@@ -3101,7 +3109,11 @@ pub(super) async fn handle_http_connection(
         pool_id: pool.id.clone(),
         pool_name: pool.name.clone(),
         incoming_protocol: ir_req.incoming_protocol,
-        upstream_protocol: upstream_model_protocol(&winner.tool_id, &plan.effective_model),
+        upstream_protocol: upstream_model_protocol_for_incoming(
+            &winner.tool_id,
+            &plan.effective_model,
+            ir_req.incoming_protocol,
+        ),
         requested_model,
         final_account_label: winner.label.clone(),
         final_account_id: winner.account_id.clone(),

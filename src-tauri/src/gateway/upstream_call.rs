@@ -39,8 +39,8 @@ use crate::adapter::common::{
     limited_redirect_long_running_http_client, long_running_http_client, streaming_http_client,
 };
 use crate::domain::{
-    resolve_vendor_wire_model_id, upstream_model_protocol, CredentialEnvelope, PoolMember,
-    WireProtocolKind,
+    resolve_vendor_wire_model_id, upstream_model_protocol_for_incoming, CredentialEnvelope,
+    PoolMember, WireProtocolKind,
 };
 
 /// 将上游 SSE 响应逐帧转发给客户端（无 Content-Length，Connection: close）。
@@ -283,9 +283,9 @@ pub(crate) async fn call_standard_http_buffered(
         resolve_standard_http_auth(member, cred, &opts)?;
     let (_, bare_upstream_model) = crate::domain::split_scoped_model_id(upstream_model);
     let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare_upstream_model);
-    let protocol = opts
-        .explicit_protocol
-        .unwrap_or_else(|| upstream_model_protocol(&member.tool_id, &wire_model));
+    let protocol = opts.explicit_protocol.unwrap_or_else(|| {
+        upstream_model_protocol_for_incoming(&member.tool_id, &wire_model, ir_req.incoming_protocol)
+    });
     let constraints =
         crate::plugins::registry::global_egress_profile(&member.tool_id).map(|p| p.constraints);
     let max_output =

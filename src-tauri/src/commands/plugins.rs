@@ -777,6 +777,14 @@ pub async fn set_plugin_permissions_cmd(
 ///
 /// - `db_state_written`：本次是否已写入外部插件状态行；
 /// - `saved_restore_snapshot`：覆盖内置前是否保存过恢复快照。
+/// 覆盖安装/升级外部插件时继承旧记录的启用状态，避免用户此前停用的插件被静默重新启用。
+fn inherited_external_enabled(existing: Option<&StoredPluginState>) -> bool {
+    existing
+        .filter(|st| st.source == "external")
+        .map(|st| st.enabled)
+        .unwrap_or(true)
+}
+
 fn rollback_failed_external_install(
     state: &AppState,
     plugin_id: &str,
@@ -1026,12 +1034,18 @@ pub async fn install_external_plugin_cmd(
     let transport = build_external_egress_transport(&manifest, &final_dir, &hash);
     let discoverer = build_external_model_discoverer(&manifest, &final_dir, &hash);
     let tool_adapter = build_external_tool_adapter(&manifest, &final_dir, &hash);
+    let existing_state = state
+        .db
+        .list_plugin_states()
+        .ok()
+        .and_then(|states| states.into_iter().find(|st| st.plugin_id == manifest.id));
+    let install_enabled = inherited_external_enabled(existing_state.as_ref());
     let now = Utc::now().to_rfc3339();
     let stored = StoredPluginState {
         plugin_id: manifest.id.clone(),
         kind: kind_to_str(manifest.kind).to_string(),
         source: "external".to_string(),
-        enabled: true,
+        enabled: install_enabled,
         added: true,
         pinned_hash: Some(hash.clone()),
         overrides_builtin,
@@ -1110,7 +1124,7 @@ pub async fn install_external_plugin_cmd(
             .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
         // 覆盖安装前先回收旧版本的 daemon 进程，避免新旧两版同时驻留。
         crate::plugins::shutdown_daemon_pools(Some(&manifest.id));
-        reg.register_external(manifest.clone(), hash, final_dir, true)?;
+        reg.register_external(manifest.clone(), hash, final_dir, install_enabled)?;
         if let Some(tr) = transport {
             reg.register_egress_transport(tr);
         }
@@ -1357,6 +1371,27 @@ mod tests {
         assert_eq!(kind_to_str(PluginKind::Hybrid), "hybrid");
         assert_eq!(source_to_str(PluginSource::Builtin), "builtin");
         assert_eq!(source_to_str(PluginSource::External), "external");
+    }
+
+    #[test]
+    fn overwrite_external_plugin_inherits_previous_enabled_state() {
+        let state = |source: &str, enabled: bool| StoredPluginState {
+            plugin_id: "demo".into(),
+            kind: "ingress".into(),
+            source: source.into(),
+            enabled,
+            added: true,
+            pinned_hash: None,
+            overrides_builtin: false,
+            migrated_from_v1: false,
+            permissions: Vec::new(),
+            installed_at: "2026-12-04T00:00:00Z".into(),
+            updated_at: "2026-12-04T00:00:00Z".into(),
+        };
+        assert!(inherited_external_enabled(None));
+        assert!(inherited_external_enabled(Some(&state("external", true))));
+        assert!(!inherited_external_enabled(Some(&state("external", false))));
+        assert!(inherited_external_enabled(Some(&state("builtin", false))));
     }
 
     #[test]

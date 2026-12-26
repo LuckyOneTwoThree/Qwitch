@@ -1597,9 +1597,7 @@ async fn prune_cockpit_runtime_db_reads_do_not_freeze_the_runtime() {
 
     let before = ticks.load(Ordering::Relaxed);
     let started = std::time::Instant::now();
-    runtime
-        .prune_cockpit_runtime_after_config_change()
-        .await;
+    runtime.prune_cockpit_runtime_after_config_change().await;
     let waited = started.elapsed();
     let during = ticks.load(Ordering::Relaxed) - before;
 

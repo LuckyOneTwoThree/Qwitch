@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 1312 个错误码。
+共 1313 个错误码。
 
 ## account
 
@@ -825,6 +825,7 @@
 | `minimax_code_non_utf8` | MiniMax Code 配置文件不是有效的 UTF-8 文本，无法安全写入 | The MiniMax Code config is not valid UTF-8 text and cannot be written safely. |
 | `minimax_code_restart_required` | 配置已更新，重启 MiniMax Code 后生效 | Config updated — restart MiniMax Code to apply |
 | `minimax_code_selfcheck_failed` | MiniMax Code 写入自检失败，请检查配置后重新同步接入设置 | MiniMax Code write self-check failed. Check the config and re-sync the agent wiring. |
+| `minimax_code_yaml_unsafe` | MiniMax Code 配置中的 custom_provider 结构无法安全合并：{detail}；请先手动整理 config.yaml | The custom_provider structure in the MiniMax Code config cannot be merged safely: {detail}. Fix config.yaml manually first. |
 | `minimax_config_decode_failed` | MiniMax 配置解码失败：{detail} | Failed to decode the MiniMax config: {detail} |
 | `minimax_context_failed` | MiniMax 操作失败：{detail} | MiniMax operation failed: {detail} |
 | `minimax_ctx_account_info` | 获取 MiniMax 账号信息 | Fetch MiniMax account info |

@@ -637,6 +637,7 @@ export const errMessages = {
   "err.minimax_code_config_drift": "MiniMax Code config changed or is missing the Qwitch custom provider. Re-sync the agent wiring.",
   "err.minimax_code_non_utf8": "The MiniMax Code config is not valid UTF-8 text and cannot be written safely.",
   "err.minimax_code_selfcheck_failed": "MiniMax Code write self-check failed. Check the config and re-sync the agent wiring.",
+  "err.minimax_code_yaml_unsafe": "The custom_provider structure in the MiniMax Code config cannot be merged safely: {detail}. Fix config.yaml manually first.",
   "err.plan_empty_no_models": "This plan has no enabled models; nothing to repair. Enable models in the plan first.",
   "err.hermes_config_drift": "Hermes Agent config is not in sync with the Qwitch provider (port, token, or model route mismatch). Re-sync the agent wiring.",
   "err.hermes_config_path_missing": "The Hermes Agent primary config path is missing.",

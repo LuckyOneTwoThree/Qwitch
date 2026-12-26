@@ -2292,18 +2292,12 @@ fn is_fresh_post_claim_snapshot(fetched_at: &str, last_claimed_at: Option<&str>)
     fetched_dt.signed_duration_since(claimed_dt).num_seconds() > CLAIM_CACHE_GRACE_SECS
 }
 
-fn normalize_daily_claim_status_on_date(
-    raw_status: ClaimStatus,
-    fetched_at: &str,
-    last_claimed_at: Option<&str>,
-    today_cst: NaiveDate,
-    tool_id: &str,
-) -> ClaimStatus {
-    // 每日重置型工具（Trae/WorkBuddy/MiniMax/LobsterAI/豆包工作）在刚领完的短宽限窗内
-    // 以 last_claimed_at 兜底屏蔽服务端缓存延迟；超过宽限窗后若服务端仍明确返回 Available，
-    // 以服务端真实状态为准，防止假成功或未入账被永久掩盖为「今日已领」。
-    // Qoder 活动按周期而非自然日，不适用"今日已领即 Claimed"覆盖。
-    let daily_reset_tool = matches!(
+/// 每日重置型工具（Trae/WorkBuddy/MiniMax/LobsterAI/豆包工作/码道）：
+/// 刚领完的短宽限窗内以 last_claimed_at 兜底屏蔽服务端缓存延迟。
+/// 与前端 `src/domain/selectors.ts` 的 `DAILY_RESET_TOOLS` 同口径，
+/// 由 `claim_rules_golden_fixture_is_up_to_date` 生成跨端 golden 校验。
+pub(crate) fn is_daily_reset_tool(tool_id: &str) -> bool {
+    matches!(
         tool_id,
         "trae"
             | "trae_cn"
@@ -2313,7 +2307,21 @@ fn normalize_daily_claim_status_on_date(
             | "lobsterai"
             | "doubaowork"
             | "codearts"
-    );
+    )
+}
+
+fn normalize_daily_claim_status_on_date(
+    raw_status: ClaimStatus,
+    fetched_at: &str,
+    last_claimed_at: Option<&str>,
+    today_cst: NaiveDate,
+    tool_id: &str,
+) -> ClaimStatus {
+    // 每日重置型工具在刚领完的短宽限窗内以 last_claimed_at 兜底屏蔽服务端缓存延迟；
+    // 超过宽限窗后若服务端仍明确返回 Available，以服务端真实状态为准，防止假成功
+    // 或未入账被永久掩盖为「今日已领」。
+    // Qoder 活动按周期而非自然日，不适用"今日已领即 Claimed"覆盖。
+    let daily_reset_tool = is_daily_reset_tool(tool_id);
     let claimed_today = last_claimed_at
         .map(|ts| is_same_cst_day(ts, today_cst))
         .unwrap_or(false);

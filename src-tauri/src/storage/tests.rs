@@ -2619,3 +2619,53 @@ fn quota_alert_dedup_is_idempotent_prunes_old_and_upgrades_v5_to_v6() {
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 跨端契约：领取规则（每日重置型工具清单）由 Rust 实现生成 golden fixture，
+/// 前端 `src/domain/selectors.golden.test.ts` 用同一份 fixture 校验
+/// `getEffectiveClaimStatus` 与硬编码工具清单。
+///
+/// - 默认：重新计算并与仓库里的 golden fixture 逐字节比对；
+/// - `QWITCH_WRITE_CLAIM_RULES_GOLDEN=1`：把当前实现的结果写回 fixture（确认是有意变更后再用）。
+#[test]
+fn claim_rules_golden_fixture_is_up_to_date() {
+    let providers: Vec<serde_json::Value> = crate::providers::all()
+        .iter()
+        .map(|provider| {
+            serde_json::json!({
+                "id": provider.id,
+                "aliases": provider.aliases,
+            })
+        })
+        .collect();
+    let daily_reset_tools: Vec<&str> = crate::providers::all()
+        .iter()
+        .flat_map(|provider| std::iter::once(provider.id).chain(provider.aliases.iter().copied()))
+        .filter(|tool_id| is_daily_reset_tool(tool_id))
+        .collect();
+    let fixture = serde_json::json!({
+        "note": "领取规则的跨端契约：由 Rust 实现生成，前端 `src/domain/selectors.golden.test.ts` 用同一份 fixture 校验每日重置型工具清单与硬编码工具 id。改实现后用 QWITCH_WRITE_CLAIM_RULES_GOLDEN=1 重新生成并人工 diff。",
+        "providers": providers,
+        "dailyResetTools": daily_reset_tools,
+    });
+    let json = serde_json::to_string_pretty(&fixture).expect("serialize claim rules golden");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("repo root")
+        .join("src/data/__fixtures__/claimRules.golden.json");
+    if std::env::var("QWITCH_WRITE_CLAIM_RULES_GOLDEN").as_deref() == Ok("1") {
+        std::fs::create_dir_all(path.parent().expect("fixture dir")).expect("mkdir");
+        std::fs::write(&path, format!("{json}\n")).expect("write claim rules golden");
+        return;
+    }
+    let committed = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "读取 golden fixture 失败（{e}）：{}；确认实现后用 QWITCH_WRITE_CLAIM_RULES_GOLDEN=1 生成",
+            path.display()
+        )
+    });
+    assert_eq!(
+        committed.trim_end(),
+        json,
+        "golden fixture 与当前 Rust 实现不一致：确认每一处变化都是预期的，再用 QWITCH_WRITE_CLAIM_RULES_GOLDEN=1 重新生成并人工 diff"
+    );
+}

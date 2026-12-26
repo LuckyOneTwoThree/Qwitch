@@ -6993,6 +6993,45 @@ fn trae_4011_refusal_requires_code_boundary() {
 }
 
 #[test]
+fn forget_account_clears_session_affinity_and_recent_agent_activity() {
+    let rt = GatewayRuntime::new();
+    let activity = |account_id: &str| cockpit::AgentActivityRecord {
+        pool_id: "p1".into(),
+        model_id: "m1".into(),
+        account_id: account_id.into(),
+        account_label: account_id.into(),
+        tool_id: "trae_cn".into(),
+        last_active_ms: 1,
+        last_output_tps: None,
+        last_ttft_ms: None,
+        last_speed_ms: None,
+    };
+    {
+        let mut g = rt.inner.lock().unwrap();
+        g.session_affinity
+            .insert("p1::m1::s1".into(), "acc-1".into());
+        g.session_affinity
+            .insert("p1::m1::s2".into(), "acc-2".into());
+        g.affinity_order.push_back("p1::m1::s1".into());
+        g.affinity_order.push_back("p1::m1::s2".into());
+        g.recent_agent_activity
+            .insert("opencode".into(), activity("acc-1"));
+        g.recent_agent_activity
+            .insert("claude_code".into(), activity("acc-2"));
+    }
+    rt.forget_account("acc-1");
+    let g = rt.inner.lock().unwrap();
+    assert!(!g.session_affinity.contains_key("p1::m1::s1"));
+    assert!(g.session_affinity.contains_key("p1::m1::s2"));
+    assert_eq!(
+        g.affinity_order.iter().cloned().collect::<Vec<_>>(),
+        vec!["p1::m1::s2".to_string()]
+    );
+    assert!(!g.recent_agent_activity.contains_key("opencode"));
+    assert!(g.recent_agent_activity.contains_key("claude_code"));
+}
+
+#[test]
 fn auth_expired_summary_requires_majority_of_failures() {
     use super::http_ingress::auth_expired_dominates_failures;
     let attempt = |outcome| RoutingAttempt {

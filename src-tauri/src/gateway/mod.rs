@@ -776,6 +776,13 @@ impl GatewayRuntime {
                 ov.pinned_account_id != account_id && ov.previous_account_id != account_id
             });
             g.active_alerts.retain(|a| a.account_id != account_id);
+            g.session_affinity.retain(|_, v| v != account_id);
+            let live_affinity_keys: std::collections::HashSet<String> =
+                g.session_affinity.keys().cloned().collect();
+            g.affinity_order
+                .retain(|k| live_affinity_keys.contains(k));
+            g.recent_agent_activity
+                .retain(|_, act| act.account_id != account_id);
         }
         {
             // 锁条目本身持有 1 个强引用；若 >1 说明仍有 in-flight 任务（网关 401

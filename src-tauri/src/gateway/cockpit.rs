@@ -616,7 +616,7 @@ fn pool_urgency_rank(
         let acc = accounts_by_id.get(m.account_id.as_str()).copied();
         let bucket = pick_account_bottleneck_bucket(acc.and_then(|a| a.latest_quota.as_ref()));
         let fails = effective_failure_count(rt.consecutive_failures, &m.account_id, now_ms);
-        let cool = account_cooldown_until(rt.cooldowns, &m.account_id, m.cooldown_until_ms);
+        let cool = account_cooldown_until(rt.cooldowns, &m.account_id, None, m.cooldown_until_ms);
         let lvl = account_health_level(&bucket, fails, cool, now_ms, threshold_pct);
         if lvl > worst {
             worst = lvl;
@@ -771,18 +771,21 @@ type ScoredPoolMember<'a> = (
 fn account_cooldown_until(
     cooldowns: &HashMap<String, i64>,
     account_id: &str,
+    model_id: Option<&str>,
     member_cool: Option<i64>,
 ) -> Option<i64> {
-    let model_prefix = format!("{account_id}::model::");
-    let model_max = cooldowns
-        .iter()
-        .filter(|(k, _)| k.starts_with(&model_prefix))
-        .map(|(_, v)| *v)
-        .max();
-    [cooldowns.get(account_id).copied(), model_max, member_cool]
-        .into_iter()
-        .flatten()
-        .max()
+    match model_id {
+        Some(model_id) => crate::gateway::scheduler::effective_member_cooldown(
+            cooldowns,
+            account_id,
+            model_id,
+            member_cool,
+        ),
+        None => [cooldowns.get(account_id).copied(), member_cool]
+            .into_iter()
+            .flatten()
+            .max(),
+    }
 }
 
 fn score_pool_member<'a>(
@@ -791,11 +794,17 @@ fn score_pool_member<'a>(
     rt: &CockpitRuntimeView<'_>,
     now_ms: i64,
     threshold_pct: u8,
+    model_id: Option<&str>,
 ) -> ScoredPoolMember<'a> {
     let acc = accounts_by_id.get(m.account_id.as_str()).copied();
     let bucket = pick_account_bottleneck_bucket(acc.and_then(|a| a.latest_quota.as_ref()));
     let fails = effective_failure_count(rt.consecutive_failures, &m.account_id, now_ms);
-    let cool = account_cooldown_until(rt.cooldowns, &m.account_id, m.cooldown_until_ms);
+    let cool = account_cooldown_until(
+        rt.cooldowns,
+        &m.account_id,
+        model_id,
+        m.cooldown_until_ms,
+    );
     let lvl = account_health_level(&bucket, fails, cool, now_ms, threshold_pct);
     (m, acc, bucket, fails, cool, lvl)
 }
@@ -838,7 +847,9 @@ fn compute_pool_bottleneck(
         all_enabled_members
     };
 
-    let score_member = |m| score_pool_member(m, accounts_by_id, rt, now_ms, threshold_pct);
+    let score_member = |m, model_id: Option<&str>| {
+        score_pool_member(m, accounts_by_id, rt, now_ms, threshold_pct, model_id)
+    };
 
     let mut effective_model_id = model_id.or_else(|| {
         candidate_members
@@ -867,7 +878,7 @@ fn compute_pool_bottleneck(
                     if !r.model.trim().is_empty() {
                         effective_model_id = Some(r.model.clone());
                     }
-                    score_member(m)
+                    score_member(m, effective_model_id.as_deref())
                 })
         });
 
@@ -916,7 +927,7 @@ fn compute_pool_bottleneck(
             pool.members
                 .iter()
                 .find(|m| m.account_id == *winner_id)
-                .map(score_member)
+                .map(|m| score_member(m, effective_model_id.as_deref()))
         })
     } else {
         None
@@ -925,7 +936,7 @@ fn compute_pool_bottleneck(
     let picked = in_flight_picked.or(scheduler_picked).or_else(|| {
         candidate_members
             .into_iter()
-            .map(score_member)
+            .map(|m| score_member(m, effective_model_id.as_deref()))
             .max_by(|a, b| {
                 // 全部候选被硬过滤阻塞时的诊断兜底：优先最严重健康等级；
                 // 同等级内**同工具**才按剩余百分比更低 / 重置更早排序。
@@ -1102,7 +1113,7 @@ pub fn compute_cockpit_snapshot(
             .map(|a| {
                 let bucket = pick_account_bottleneck_bucket(a.latest_quota.as_ref());
                 let fails = effective_failure_count(rt.consecutive_failures, &a.id, now_ms);
-                let cool = account_cooldown_until(rt.cooldowns, &a.id, None);
+                let cool = account_cooldown_until(rt.cooldowns, &a.id, None, None);
                 let lvl = account_health_level(&bucket, fails, cool, now_ms, threshold_pct);
                 (a, bucket, fails, cool, lvl)
             })
@@ -3759,6 +3770,125 @@ mod tests {
             Some("high-acc")
         );
         assert_eq!(agent.active_account_id.as_deref(), Some("high-acc"));
+    }
+
+    #[test]
+    fn bottleneck_cooldown_is_scoped_to_effective_model() {
+        use crate::domain::{AgentBindingOptions, AgentId};
+
+        let now_ms = 1_766_300_000_000_i64;
+        let pool = AccountPool {
+            id: "p1".into(),
+            slug: "coding".into(),
+            name: "Coding".into(),
+            description: String::new(),
+            scene_tag: "coding".into(),
+            enabled: true,
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::Off,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: true,
+            fallback_api_key_enabled: false,
+            model_policies: Vec::new(),
+            members: vec![PoolMember {
+                id: "m1".into(),
+                account_id: "acc-1".into(),
+                tool_id: "trae_cn".into(),
+                label: "A1".into(),
+                uid_masked: "u***".into(),
+                supported_models: vec!["trae_cn/model-a".into(), "trae_cn/model-b".into()],
+                tier: MemberTier::T1Primary,
+                channel: crate::domain::UpstreamChannel::RustNative,
+                enabled: true,
+                priority: 0,
+                quota_percent: 85,
+                quota_text: "85%".into(),
+                quota_sort_value: 85.0,
+                cooldown_until_ms: None,
+                is_active_on_client: Some(false),
+                account_status: Some("active".into()),
+                code_arts_mode: None,
+                last_latency_ms: None,
+            }],
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: "2026-12-20T00:00:00Z".into(),
+        };
+        let accounts = vec![make_account(
+            "acc-1",
+            "trae_cn",
+            "A1",
+            vec![make_bucket("5h", 85.0, 100.0, None, true)],
+        )];
+        let bindings = vec![StoredAgentBinding {
+            agent_id: AgentId::new("claude_code").unwrap(),
+            mounted_pool_ids: vec!["p1".into()],
+            default_model_key: Some("p1::trae_cn/model-b".into()),
+            options: AgentBindingOptions::default(),
+            status: AgentBindingStatus::Bound,
+            last_hit_at: None,
+        }];
+        let mut cooldowns = HashMap::new();
+        cooldowns.insert(
+            crate::gateway::scheduler::model_cooldown_key("acc-1", "trae_cn/model-a"),
+            now_ms + 60_000,
+        );
+        let rt = CockpitRuntimeView {
+            gateway_running: true,
+            gateway_port: 8187,
+            cooldowns: &cooldowns,
+            manual_overrides: &HashMap::new(),
+            in_flight: &[],
+            paused_agents: &HashSet::new(),
+            consecutive_failures: &HashMap::new(),
+            recent_pool_traffic: &HashMap::new(),
+            recent_model_by_pool: &HashMap::new(),
+            recent_agent_activity: &HashMap::new(),
+            session_affinity: None,
+            active_alerts: &[],
+            selected_pool_id: Some("p1"),
+            selected_agent_id: Some("claude_code"),
+            running_clients: None,
+            running_agents: None,
+            fallback_agent_speeds: None,
+        };
+        let snap = compute_cockpit_snapshot(
+            &[pool.clone()],
+            &bindings,
+            &accounts,
+            &AppSettingsDto::default(),
+            &rt,
+            now_ms,
+        );
+        let bottleneck = snap.bottleneck.expect("bottleneck");
+        assert_eq!(bottleneck.model_id.as_deref(), Some("trae_cn/model-b"));
+        assert_eq!(bottleneck.cooldown_until_ms, None);
+        assert_ne!(snap.health_level, CockpitHealthLevel::Critical);
+
+        let mut cooldowns_b = HashMap::new();
+        cooldowns_b.insert(
+            crate::gateway::scheduler::model_cooldown_key("acc-1", "trae_cn/model-b"),
+            now_ms + 60_000,
+        );
+        let rt_b = CockpitRuntimeView {
+            cooldowns: &cooldowns_b,
+            ..rt
+        };
+        let snap_b = compute_cockpit_snapshot(
+            &[pool],
+            &bindings,
+            &accounts,
+            &AppSettingsDto::default(),
+            &rt_b,
+            now_ms,
+        );
+        assert_eq!(snap_b.health_level, CockpitHealthLevel::Critical);
+        assert_eq!(
+            snap_b.bottleneck.and_then(|b| b.cooldown_until_ms),
+            Some(now_ms + 60_000)
+        );
     }
 
     #[test]

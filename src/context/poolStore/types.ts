@@ -81,7 +81,8 @@ export interface PoolPrototypeActions {
   toggleAgentOption: (agentId: TargetAgentId, key: keyof AgentBindingOptions) => void;
   detectAgentEnvironment: () => Promise<void>;
   refreshAgentRunning: () => void;
-  runPoolSimulation: (input: RunPoolSimulationInput) => Promise<RunPoolSimulationResult>;
+  /** 真机后端失败时返回 null（不把本地近似推演当权威结果展示）。 */
+  runPoolSimulation: (input: RunPoolSimulationInput) => Promise<RunPoolSimulationResult | null>;
   /** 创建新的调度方案（空白方案或从现有方案克隆），可选直接绑定到指定 Agent */
   createRoutingPlan: (
     name: string,

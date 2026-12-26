@@ -91,7 +91,7 @@ export const poolMessages = {
   "pool.toast.routeTestFailover": "路由测试完成：已切至「{label}」({model})",
   "pool.toast.routeTestSuccess": "路由测试命中「{label}」({model} · {latency}ms)",
   "pool.toast.routeTestStrictFailed": "严格锁模「{model}」失败：当前无可用账号",
-  "pool.toast.simulationPersistFailed": "调度演练持久化失败：{err}",
+  "pool.toast.simulationFailed": "调度演练失败：{err}",
   "pool.toast.lowRateKept": "该工具暂无明显低倍率或 Flash 模型，已保留前 2 个模型",
   "pool.toast.defaultModelSet": "已将 {tool} · {model} 设为默认首选模型",
   "pool.toast.scheduleSyncedAll": "已将「{tool}」的主备顺位同步至全部 Agent",

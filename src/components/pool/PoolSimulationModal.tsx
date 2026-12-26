@@ -171,6 +171,8 @@ export function PoolSimulationModal({
         sessionKey: `sim-session-${sessionSeq}`,
       });
       if (!aliveRef.current || simSeqRef.current !== seq) return;
+      // 后端失败时返回 null：错误已由 toast 提示，不展示本地近似推演结果。
+      if (!res) return;
       setResultTrace(res.trace);
       setTurnCount((c) => c + 1);
     } finally {

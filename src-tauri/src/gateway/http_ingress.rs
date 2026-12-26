@@ -2962,6 +2962,7 @@ pub(super) async fn handle_http_connection(
                     || d.contains(crate::gateway::doubao::DOUBAO_MODERATION_MARKER)
             });
         let final_tool_id = infer_trace_tool_id(&requested_model, &attempts);
+        let auth_expired_dominant = auth_expired_dominates_failures(&attempts);
         let trace = RoutingTraceItem {
             id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
             timestamp: now_local_hms(),
@@ -2994,7 +2995,7 @@ pub(super) async fn handle_http_connection(
         };
         // 若本次失败全部/主要源于凭据失效，返回可操作的 503 与精确文案，
         // 而不是误导性的 502 "first byte"。
-        let resp = if !auth_expired_hits.is_empty() {
+        let resp = if auth_expired_dominant {
             let first_label = &auth_expired_hits[0].0;
             let first_reason = &auth_expired_hits[0].1;
             let client_reason =
@@ -3291,6 +3292,26 @@ fn append_tool_arg_failure_note(attempts: &mut [RoutingAttempt], failures: &[Too
         last.detail
             .push_str(&format!("ERR_GATEWAY_TOOL_ARGS_INVALID|{names}"));
     }
+}
+
+/// 判定本次失败是否「全部/主要」源于凭据失效：只有凭据失效占实际失败尝试的
+/// 多数时才返回 503 auth_expired，避免混合失败（如一个 401 + 一个 500）误报。
+pub(super) fn auth_expired_dominates_failures(attempts: &[RoutingAttempt]) -> bool {
+    let mut failures = 0usize;
+    let mut auth_expired = 0usize;
+    for attempt in attempts {
+        match attempt.outcome {
+            RoutingAttemptOutcome::SkippedActive
+            | RoutingAttemptOutcome::SkippedIncompatible
+            | RoutingAttemptOutcome::FollowUp => continue,
+            RoutingAttemptOutcome::AuthExpired => {
+                failures += 1;
+                auth_expired += 1;
+            }
+            _ => failures += 1,
+        }
+    }
+    auth_expired > 0 && auth_expired * 2 > failures
 }
 
 /// 失败路径的路由轨迹改为响应之后 fire-and-forget 落库，避免批量查额持锁时

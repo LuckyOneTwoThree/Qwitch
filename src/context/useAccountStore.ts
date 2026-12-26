@@ -123,6 +123,9 @@ export function useAccountStore({
 
   // 账号/适配器全量同步的请求序号：用于丢弃「先发出但后返回」的过期响应
   const accountSyncSeqRef = useRef(0);
+  // 定向增量刷新按账号记录请求序号：同一账号并发刷新时只接受最新一次响应
+  const accountSummarySeqRef = useRef(0);
+  const accountSummaryRequestSeqRef = useRef<Record<string, number>>({});
   const didMountLogsRef = useRef(false);
   const syncDebounceTimerRef = useRef<number | null>(null);
   const accountSyncTimerRef = useRef<number | null>(null);
@@ -339,24 +342,37 @@ export function useAccountStore({
 
   // 定向增量刷新若干账号（`qwitch://account-updated` 后只取被改动账号），
   // 任一 id 取不到（如删除/工具级事件传的是 tool_id）则回退全量同步以保持一致。
-  // 只校验「期间未发生更新的全量同步」而非互斥增量序号，避免相邻两次单卡刷新互相丢弃。
+  // 全量同步用 `accountSyncSeqRef` 丢弃过期响应；增量刷新按账号记录请求序号，
+  // 同一账号并发刷新时只接受最新一次响应，避免先发后到的旧数据覆盖新状态。
   const refreshAccountSummaries = useCallback(
     async (ids: string[]): Promise<boolean> => {
       if (!isTauriRuntime || ids.length === 0) return false;
       const baseFullSeq = accountSyncSeqRef.current;
+      const requestSeq = ++accountSummarySeqRef.current;
+      const requestedIds = Array.from(new Set(ids));
+      for (const id of requestedIds) {
+        accountSummaryRequestSeqRef.current[id] = requestSeq;
+      }
       try {
         const fetched = await Promise.all(
-          ids.map((id) =>
+          requestedIds.map((id) =>
             invoke<AccountSummary>("get_account_summary", { accountId: id }).catch(() => null)
           )
         );
         if (baseFullSeq !== accountSyncSeqRef.current) {
           return false;
         }
-        if (fetched.some((a) => a === null)) {
+        const current = fetched.filter(
+          (_item, index) =>
+            accountSummaryRequestSeqRef.current[requestedIds[index]] === requestSeq
+        );
+        if (current.length === 0) {
+          return false;
+        }
+        if (current.some((a) => a === null)) {
           return syncFromBackend();
         }
-        const list = fetched as AccountSummary[];
+        const list = current as AccountSummary[];
         setAccounts((prev) => {
           const byId = new Map(list.map((a) => [a.id, a] as const));
           // 若本次更新含某个工具新的本机使用中账号，清除本地同工具下其他账号的旧标记，

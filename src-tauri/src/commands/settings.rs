@@ -1396,6 +1396,32 @@ mod plugin_trust_ticket_tests {
         )
         .is_err());
     }
+
+    #[test]
+    fn reserved_builtin_ids_cannot_be_trusted() {
+        use super::resolve_trusted_adapters_and_hashes;
+        use crate::domain::AppSettingsDto;
+
+        let store: Mutex<PluginTrustTicketMap> = Mutex::new(HashMap::new());
+        let previous = AppSettingsDto::default();
+        for provider in crate::providers::all() {
+            for id in std::iter::once(provider.id).chain(provider.aliases.iter().copied()) {
+                let err = resolve_trusted_adapters_and_hashes(
+                    &previous,
+                    &[id.to_string()],
+                    &HashMap::new(),
+                    &HashMap::new(),
+                    None,
+                    &store,
+                )
+                .expect_err("内置厂商 ID 不得被信任");
+                assert!(
+                    err.contains("ERR_PLUGIN_ID_INVALID_FOR_TRUST"),
+                    "{id}: {err}"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]

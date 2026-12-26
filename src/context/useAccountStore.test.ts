@@ -640,4 +640,68 @@ describe("useAccountStore", () => {
       runningState: "unknown",
     });
   });
+
+  it("同账号并发增量刷新：先发后到的旧响应不覆盖新响应", async () => {
+    const { deps } = makeDeps({ isTauriRuntime: true });
+    const baseAccount: AccountSummary = {
+      id: "acc-1",
+      toolId: "trae_cn",
+      label: "旧标签",
+      uidMasked: "u_1***",
+      status: "active",
+      isActiveOnClient: false,
+      hasApiToken: true,
+      latestQuota: {
+        claimStatus: "available",
+        fetchedAt: new Date().toISOString(),
+        buckets: [],
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    const pendingSummaries: Array<(value: AccountSummary) => void> = [];
+    h.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_accounts") return [baseAccount];
+      if (cmd === "list_adapters") return [];
+      if (cmd === "get_action_logs") return [];
+      if (cmd === "get_action_log_stats") {
+        return { activeCount: 0, archivedCount: 0, failedActiveCount: 0, noiseActiveCount: 0 };
+      }
+      if (cmd === "get_app_settings") return DEFAULT_SETTINGS;
+      if (cmd === "refresh_account_quota") return { claimStatus: "available" };
+      if (cmd === "get_account_summary") {
+        return new Promise<AccountSummary>((resolve) => pendingSummaries.push(resolve));
+      }
+      return [];
+    });
+
+    const { result } = renderHook(() => useAccountStore(deps));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.accounts[0]?.label).toBe("旧标签");
+
+    let first!: Promise<string>;
+    let second!: Promise<string>;
+    await act(async () => {
+      first = result.current.verifyClaimStatus("acc-1");
+      second = result.current.verifyClaimStatus("acc-1");
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    });
+    expect(pendingSummaries).toHaveLength(2);
+
+    // 第二次请求先返回新数据
+    await act(async () => {
+      pendingSummaries[1]({ ...baseAccount, label: "新标签" });
+      await second;
+    });
+    expect(result.current.accounts[0]?.label).toBe("新标签");
+
+    // 第一次请求后返回旧数据：必须被丢弃，不能覆盖新状态
+    await act(async () => {
+      pendingSummaries[0]({ ...baseAccount, label: "旧标签" });
+      await first;
+    });
+    expect(result.current.accounts[0]?.label).toBe("新标签");
+  });
 });

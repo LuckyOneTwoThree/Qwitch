@@ -21,7 +21,7 @@
    - 保持「查额手动、自动化默认关闭」（`AppSettingsDto.auto_refresh_on_startup = false`、`auto_refresh_interval_minutes = 0`）的产品底线不变。
    - 常驻表面只展示已有缓存（`quota_snapshots`）并标注数据时间戳（`fetched_at`），绝不为常驻显示开启默认后台轮询。
    - 低频自动刷新只能由用户主动开启，且必须明示频率与上游风控风险。
-   - 「网关流量顺带刷新」严格收口为三级边界（详见 §4.5）：响应头零成本解析 + 异常/429 即时感知 + 仅针对刚服务流量的单个账号做强节流被动查额。
+   - 「网关流量顺带刷新」严格收口为两级边界（详见 §4.5）：异常/429 即时感知 + 仅针对刚服务流量的单个账号做强节流被动查额。
 2. **瓶颈口径（单出口真实数字）**
    - 以当前活跃路由计划（`AccountPool`）为上下文，报计划内下一个最先耗尽的出口；无活跃计划时退化为最近恢复 / 最快到期账号。
    - **绝不跨工具聚合百分比**，只报单一出口的真实数字。
@@ -136,11 +136,12 @@ M1 与 M2 共享 Rust 侧单一真相源模块，实现位于 `src-tauri/src/gat
     - 流式转发阶段把 `cancel_rx` 传入 `relay_*` 函数，在读取 `resp.chunk()` 的 `tokio::select!` 中优雅中止，并走 `record_stream_routing_trace` 落盘 `Failed` 与**已消耗的 token / TTFT**，绝不丢弃失控请求的用量证据。
 - **一键恢复**：从 `paused_agents` 移除 `agent_id` 即可恢复放行。
 
-### 4.5 网关流量顺带刷新（三级边界）
+### 4.5 网关流量顺带刷新（两级边界）
 在 `http_ingress.rs` 收到上游响应后触发，绝不阻塞下游首字节（TTFB）与流式透传：
-1. **响应头零成本解析**：按厂商白名单解析真正代表周期配额桶的响应头，**严禁将 RPM/TPM 速率限制头写入 `quota_snapshots`**。
-2. **异常 / 耗尽即时感知**：上游返回明确额度耗尽错误或 429 时，立即写入冷却/耗尽标记并通知 `QuotaWatchNotifier` 评估提醒。
-3. **单账号强节流被动查额**：仅在用户已开启 `quota_alert_enabled || capsule_enabled` 时激活；若该账号刚刚成功服务了一次网关请求、账号状态为 `Active`、且距离上次 `fetched_at` 与上次被动刷新均超过冷却窗（默认 `10 分钟`，常量可调），在后台 `tokio::spawn` 仅对**这一个账号**执行一次 `inspect_quota`；严格遵守现有 `AntiRiskScheduler` 并发门禁、`backup_rwlock.try_read()`（避免阻塞备份导入写锁）与 `refresh_lock_for(account_id)`（账号级单飞锁），且在迁移冻结期自动跳过。
+1. **异常 / 耗尽即时感知**：上游返回明确额度耗尽错误或 429 时，立即写入冷却/耗尽标记并通知 `QuotaWatchNotifier` 评估提醒。
+2. **单账号强节流被动查额**：仅在用户已开启 `quota_alert_enabled || capsule_enabled` 时激活；若该账号刚刚成功服务了一次网关请求、账号状态为 `Active`、且距离上次 `fetched_at` 与上次被动刷新均超过冷却窗（默认 `10 分钟`，常量可调），在后台 `tokio::spawn` 仅对**这一个账号**执行一次 `inspect_quota`；严格遵守现有 `AntiRiskScheduler` 并发门禁、`backup_rwlock.try_read()`（避免阻塞备份导入写锁）与 `refresh_lock_for(account_id)`（账号级单飞锁），且在迁移冻结期自动跳过。
+
+> 响应头周期配额解析当前未接线：没有厂商提供稳定的周期配额响应头，且 RPM/TPM 速率限制头严禁写入 `quota_snapshots`，因此不保留未使用的解析函数。
 
 ### 4.6 周期去重状态机与持久化存储
 - **设置项扩展（`AppSettingsDto`，向后兼容 `#[serde(default)]`）**：

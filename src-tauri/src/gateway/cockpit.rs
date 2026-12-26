@@ -456,36 +456,6 @@ pub fn upstream_error_dedup_key(account_id: &str, now_ms: i64) -> String {
     format!("err:{account_id}:cst:{hour}")
 }
 
-/// 一级顺带刷新：按严格白名单解析响应头中真正的周期配额字段。
-/// 明确拒绝 RPM/TPM 速率限制头（如 `x-ratelimit-remaining-requests` / `-tokens`），
-/// 防止把瞬时速率窗口误写入 `quota_snapshots`。
-pub fn extract_quota_hint_from_headers(
-    _tool_id: &str,
-    headers: &reqwest::header::HeaderMap,
-) -> Option<(f64, Option<f64>, Option<String>)> {
-    // 仅识别明确语义为周期额度（quota/credit）且不含 request/token 速率词的头。
-    let rem = headers
-        .get("x-quota-remaining")
-        .or_else(|| headers.get("x-credit-remaining"))
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .filter(|v| v.is_finite() && *v >= 0.0)?;
-    let total = headers
-        .get("x-quota-limit")
-        .or_else(|| headers.get("x-credit-limit"))
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .filter(|v| v.is_finite() && *v > 0.0);
-    let reset = headers
-        .get("x-quota-reset")
-        .or_else(|| headers.get("x-credit-reset"))
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    Some((rem, total, reset))
-}
-
 /// 按时间衰减规则读取账号连续失败次数。
 pub fn effective_failure_count(
     failures: &HashMap<String, (u32, i64, String)>,
@@ -1848,21 +1818,6 @@ mod tests {
         assert_eq!(snap.health_level, CockpitHealthLevel::Critical);
         assert_eq!(snap.active_overrides.len(), 1);
         assert!(!snap.active_overrides[0].effective);
-    }
-
-    #[test]
-    fn header_parser_ignores_rpm_tpm_rate_limit_headers() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert("x-ratelimit-remaining-requests", "42".parse().unwrap());
-        headers.insert("x-ratelimit-remaining-tokens", "9000".parse().unwrap());
-        assert!(extract_quota_hint_from_headers("openai", &headers).is_none());
-
-        headers.insert("x-quota-remaining", "18".parse().unwrap());
-        headers.insert("x-quota-limit", "100".parse().unwrap());
-        assert_eq!(
-            extract_quota_hint_from_headers("custom", &headers),
-            Some((18.0, Some(100.0), None))
-        );
     }
 
     fn make_bottleneck_for_alert(

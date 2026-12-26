@@ -264,9 +264,9 @@ pub enum IrPart {
 - **接入协议**：OpenAI Chat Completions。
 - **写入内容**：在顶层 `custom_provider:` 下插入带 `# qwitch:managed-start` / `# qwitch:managed-end` 哨兵的 `qwitch:` 块（`kind: custom`、`api: openai-completions`、`options.baseURL` / `options.apiKey`、逐模型的 `limit.context` / `limit.output`），并把顶层 `defaultModel` 指向 `qwitch/<model>`。
 - **核心规范（防坑要点）**：
-  1. 只替换哨兵块内的内容，块外的注释与其它自定义 provider 不动；旧版直接写在 `custom_provider.qwitch` 下的块也会被识别并清理。
+  1. 只替换哨兵块内的内容，块外的注释与其它自定义 provider 不动；旧版直接写在 `custom_provider.qwitch` 下的块也会被识别并清理。顶层 `custom_provider` 为单行内联 flow mapping 时按顶层逗号安全展开后合并；多行 flow mapping、锚点/别名等无法安全合并的形态直接拒绝写入（`ERR_MINIMAX_CODE_YAML_UNSAFE`），不改动原配置。
   2. 解绑删除哨兵块与残留的 `defaultModel: qwitch/...`；`custom_provider:` 若已无子项，连表头一起移除，避免留下空壳把客户端配置弄坏。
-  3. 写盘后自检 `custom_provider:`、`qwitch:`、`api: openai-completions`、端口、令牌五项，失败报 `ERR_MINIMAX_CODE_SELFCHECK_FAILED`。
+  3. 写盘后自检 `custom_provider:`、`qwitch:`、`api: openai-completions`、端口、令牌五项，并校验 flow 结构、`custom_provider` 唯一性与块内单行 flow；失败报 `ERR_MINIMAX_CODE_SELFCHECK_FAILED`。
   4. 改模型清单或网关端口后需重启客户端生效；macOS 上插件会重启 `/Applications/MiniMax Code.app`。
   5. 安装探测以 `mcode` CLI、`~/.minimax` 目录或 App 包为准。
 

@@ -20,6 +20,420 @@ const AGENT_ID: &str = "minimax_code";
 const MANAGED_START: &str = "  # qwitch:managed-start";
 const MANAGED_END: &str = "  # qwitch:managed-end";
 
+fn strip_yaml_comment(raw: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut prev_sig: Option<char> = None;
+    let mut prev_was_space = true;
+    let mut iter = raw.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        if escaped {
+            escaped = false;
+            prev_sig = Some(ch);
+            prev_was_space = false;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            prev_sig = Some(ch);
+            prev_was_space = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                if iter.peek().is_some_and(|(_, next)| *next == '\'') {
+                    iter.next();
+                } else {
+                    in_single = false;
+                }
+            }
+            prev_sig = Some(ch);
+            prev_was_space = false;
+            continue;
+        }
+        let quote_start = matches!(ch, '"' | '\'')
+            && (prev_sig.is_none()
+                || prev_was_space
+                || matches!(prev_sig, Some('{' | '[' | ',' | ':' | '-' | '?')));
+        if quote_start {
+            if ch == '"' {
+                in_double = true;
+            } else {
+                in_single = true;
+            }
+            prev_sig = Some(ch);
+            prev_was_space = false;
+            continue;
+        }
+        if ch == '#' && (prev_sig.is_none() || prev_was_space) {
+            return &raw[..idx];
+        }
+        prev_sig = Some(ch);
+        prev_was_space = ch.is_whitespace();
+    }
+    raw
+}
+
+fn find_top_level_colon(s: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut prev_sig: Option<char> = None;
+    let mut prev_was_space = true;
+    let mut iter = s.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        if escaped {
+            escaped = false;
+            prev_sig = Some(ch);
+            prev_was_space = false;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            prev_sig = Some(ch);
+            prev_was_space = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                if iter.peek().is_some_and(|(_, next)| *next == '\'') {
+                    iter.next();
+                } else {
+                    in_single = false;
+                }
+            }
+            prev_sig = Some(ch);
+            prev_was_space = false;
+            continue;
+        }
+        let quote_start = matches!(ch, '"' | '\'')
+            && (prev_sig.is_none()
+                || prev_was_space
+                || matches!(prev_sig, Some('{' | '[' | ',' | ':' | '-' | '?')));
+        if quote_start {
+            if ch == '"' {
+                in_double = true;
+            } else {
+                in_single = true;
+            }
+            prev_sig = Some(ch);
+            prev_was_space = false;
+            continue;
+        }
+        match ch {
+            '{' | '[' => depth += 1,
+            '}' | ']' => depth -= 1,
+            ':' if depth == 0 => return Some(idx),
+            _ => {}
+        }
+        prev_sig = Some(ch);
+        prev_was_space = ch.is_whitespace();
+    }
+    None
+}
+
+fn split_flow_mapping_entries(inner: &str) -> Result<Vec<String>, String> {
+    let mut entries = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0i32;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut prev_sig: Option<char> = None;
+    let mut prev_was_space = true;
+    let mut iter = inner.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        if escaped {
+            escaped = false;
+            prev_sig = Some(ch);
+            prev_was_space = false;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            prev_sig = Some(ch);
+            prev_was_space = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                if iter.peek().is_some_and(|(_, next)| *next == '\'') {
+                    iter.next();
+                } else {
+                    in_single = false;
+                }
+            }
+            prev_sig = Some(ch);
+            prev_was_space = false;
+            continue;
+        }
+        let quote_start = matches!(ch, '"' | '\'')
+            && (prev_sig.is_none()
+                || prev_was_space
+                || matches!(prev_sig, Some('{' | '[' | ',' | ':' | '-' | '?')));
+        if quote_start {
+            if ch == '"' {
+                in_double = true;
+            } else {
+                in_single = true;
+            }
+            prev_sig = Some(ch);
+            prev_was_space = false;
+            continue;
+        }
+        match ch {
+            '{' | '[' => depth += 1,
+            '}' | ']' => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err("ERR_MINIMAX_CODE_YAML_UNSAFE|unbalanced flow mapping".into());
+                }
+            }
+            ',' if depth == 0 => {
+                let part = inner[start..idx].trim();
+                if part.is_empty() {
+                    return Err("ERR_MINIMAX_CODE_YAML_UNSAFE|empty flow mapping entry".into());
+                }
+                entries.push(part.to_string());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+        prev_sig = Some(ch);
+        prev_was_space = ch.is_whitespace();
+    }
+    if in_single || in_double || depth != 0 {
+        return Err("ERR_MINIMAX_CODE_YAML_UNSAFE|unbalanced flow mapping".into());
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        entries.push(tail.to_string());
+    } else if entries.is_empty() && !inner.trim().is_empty() {
+        return Err("ERR_MINIMAX_CODE_YAML_UNSAFE|empty flow mapping entry".into());
+    }
+    for entry in &entries {
+        let colon = find_top_level_colon(entry).ok_or_else(|| {
+            "ERR_MINIMAX_CODE_YAML_UNSAFE|flow mapping entry is not key: value".to_string()
+        })?;
+        let key = entry[..colon].trim();
+        if key.is_empty() || key.starts_with('?') {
+            return Err("ERR_MINIMAX_CODE_YAML_UNSAFE|flow mapping entry has invalid key".into());
+        }
+    }
+    Ok(entries)
+}
+
+fn scan_yaml_line_flow(
+    line: &str,
+    stack: &mut Vec<char>,
+    in_single: &mut bool,
+    in_double: &mut bool,
+    escaped: &mut bool,
+) -> Result<(), String> {
+    let mut prev_sig: Option<char> = None;
+    let mut prev_was_space = true;
+    let mut iter = line.chars().peekable();
+    while let Some(ch) = iter.next() {
+        if *escaped {
+            *escaped = false;
+            prev_sig = Some(ch);
+            prev_was_space = false;
+            continue;
+        }
+        if *in_double {
+            if ch == '\\' {
+                *escaped = true;
+            } else if ch == '"' {
+                *in_double = false;
+            }
+            prev_sig = Some(ch);
+            prev_was_space = false;
+            continue;
+        }
+        if *in_single {
+            if ch == '\'' {
+                if iter.peek() == Some(&'\'') {
+                    iter.next();
+                } else {
+                    *in_single = false;
+                }
+            }
+            prev_sig = Some(ch);
+            prev_was_space = false;
+            continue;
+        }
+        let quote_start = matches!(ch, '"' | '\'')
+            && (prev_sig.is_none()
+                || prev_was_space
+                || matches!(prev_sig, Some('{' | '[' | ',' | ':' | '-' | '?')));
+        if quote_start {
+            if ch == '"' {
+                *in_double = true;
+            } else {
+                *in_single = true;
+            }
+            prev_sig = Some(ch);
+            prev_was_space = false;
+            continue;
+        }
+        if ch == '#' && (prev_sig.is_none() || prev_was_space) {
+            break;
+        }
+        match ch {
+            '{' => stack.push('}'),
+            '[' => stack.push(']'),
+            '}' | ']' => match stack.pop() {
+                Some(expected) if expected == ch => {}
+                _ => {
+                    return Err("ERR_MINIMAX_CODE_YAML_UNSAFE|unbalanced flow collection".into());
+                }
+            },
+            _ => {}
+        }
+        prev_sig = Some(ch);
+        prev_was_space = ch.is_whitespace();
+    }
+    Ok(())
+}
+
+fn is_block_scalar_header(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return false;
+    }
+    let value = if let Some(rest) = trimmed.strip_prefix("- ") {
+        rest.trim()
+    } else if let Some(idx) = find_top_level_colon(trimmed) {
+        trimmed[idx + 1..].trim()
+    } else {
+        trimmed
+    };
+    let value = strip_yaml_comment(value).trim();
+    let mut chars = value.chars();
+    match chars.next() {
+        Some('|') | Some('>') => chars.all(|c| matches!(c, '+' | '-' | '1'..='9')),
+        _ => false,
+    }
+}
+
+fn validate_yaml_flow_structure(content: &str) -> Result<(), String> {
+    let mut stack: Vec<char> = Vec::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut block_scalar_parent_indent: Option<usize> = None;
+    for line in content.lines() {
+        let indent = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        if let Some(parent) = block_scalar_parent_indent {
+            if line.trim().is_empty() || indent > parent {
+                continue;
+            }
+            block_scalar_parent_indent = None;
+        }
+        if stack.is_empty() && !in_single && !in_double && is_block_scalar_header(line) {
+            block_scalar_parent_indent = Some(indent);
+            continue;
+        }
+        scan_yaml_line_flow(
+            line,
+            &mut stack,
+            &mut in_single,
+            &mut in_double,
+            &mut escaped,
+        )?;
+        if stack.is_empty() {
+            in_single = false;
+            in_double = false;
+            escaped = false;
+        }
+    }
+    if !stack.is_empty() || in_single || in_double {
+        return Err("ERR_MINIMAX_CODE_YAML_UNSAFE|unclosed flow collection or quote".into());
+    }
+    Ok(())
+}
+
+fn validate_custom_provider_section(content: &str) -> Result<(), String> {
+    let lines: Vec<&str> = content.lines().collect();
+    let mut headers = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        if line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with("custom_provider:") {
+            headers.push(idx);
+        }
+    }
+    if headers.len() != 1 {
+        return Err("ERR_MINIMAX_CODE_YAML_UNSAFE|custom_provider must appear exactly once".into());
+    }
+    let idx = headers[0];
+    if lines[idx].trim() != "custom_provider:" {
+        return Err("ERR_MINIMAX_CODE_YAML_UNSAFE|custom_provider must be a block mapping".into());
+    }
+    for line in &lines[idx + 1..] {
+        if line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if find_top_level_colon(trimmed).is_none() {
+            return Err(
+                "ERR_MINIMAX_CODE_YAML_UNSAFE|stray top-level line inside custom_provider".into(),
+            );
+        }
+        break;
+    }
+    for line in &lines[idx + 1..] {
+        let indented = line.starts_with(' ') || line.starts_with('\t');
+        let trimmed = line.trim();
+        if !indented {
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            break;
+        }
+        let mut stack = Vec::new();
+        let mut in_single = false;
+        let mut in_double = false;
+        let mut escaped = false;
+        scan_yaml_line_flow(
+            line,
+            &mut stack,
+            &mut in_single,
+            &mut in_double,
+            &mut escaped,
+        )?;
+        if !stack.is_empty() || in_single || in_double {
+            return Err(
+                "ERR_MINIMAX_CODE_YAML_UNSAFE|multi-line flow mapping inside custom_provider"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 pub struct MiniMaxCodePlugin;
 
 impl MiniMaxCodePlugin {
@@ -150,12 +564,14 @@ impl MiniMaxCodePlugin {
         base_url: &str,
         token: &str,
         default_model: Option<&str>,
-    ) -> String {
+    ) -> Result<String, String> {
         let mut lines = Self::strip_managed_qwitch_block(raw);
         let qwitch_block = Self::build_qwitch_block(exposed, base_url, token);
 
-        // 先处理已有顶层 custom_provider：空值直接替换；内联 flow mapping
-        // （`custom_provider: {other: ...}`）展开为块映射后再合并，避免追加第二个同名键。
+        // 先处理已有顶层 custom_provider：空值直接替换；单行内联 flow mapping
+        // （`custom_provider: {other: ...}`）按顶层逗号安全展开为块映射后再合并，
+        // 避免追加第二个同名键。多行 flow mapping、锚点/别名等无法安全合并的形态
+        // 必须拒绝写入，不能丢弃用户原有配置。
         if let Some(idx) = lines.iter().position(|l| {
             if l.starts_with(' ') || l.starts_with('\t') {
                 return false;
@@ -163,44 +579,32 @@ impl MiniMaxCodePlugin {
             l.trim().starts_with("custom_provider:")
         }) {
             let line = lines[idx].clone();
-            let rest = line
-                .trim()
-                .strip_prefix("custom_provider:")
-                .unwrap_or("")
-                .split('#')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_string();
+            let rest =
+                strip_yaml_comment(line.trim().strip_prefix("custom_provider:").unwrap_or(""))
+                    .trim();
             let block_lines: Vec<String> = qwitch_block.lines().map(str::to_string).collect();
             if rest.is_empty() || rest == "{}" || rest == "null" || rest == "~" {
                 lines[idx] = "custom_provider:".to_string();
                 let insert_at = idx + 1;
                 lines.splice(insert_at..insert_at, block_lines);
-            } else if rest.starts_with('{') && rest.ends_with('}') {
-                // 展开内联 flow mapping（仅支持简单 `key: value` 条目）为块映射。
-                let inner = rest[1..rest.len() - 1].trim();
-                let mut expanded: Vec<String> = Vec::new();
-                if !inner.is_empty() {
-                    for part in inner.split(',') {
-                        let entry = part.trim();
-                        if entry.is_empty() {
-                            continue;
-                        }
-                        expanded.push(format!("  {entry}"));
-                    }
+            } else if rest.starts_with('{') {
+                if !rest.ends_with('}') {
+                    return Err(
+                        "ERR_MINIMAX_CODE_YAML_UNSAFE|multi-line or malformed custom_provider flow mapping"
+                            .into(),
+                    );
                 }
+                let inner = &rest[1..rest.len() - 1];
+                let entries = split_flow_mapping_entries(inner)?;
                 let mut replacement = vec!["custom_provider:".to_string()];
-                replacement.extend(expanded);
+                replacement.extend(entries.into_iter().map(|entry| format!("  {entry}")));
                 replacement.extend(block_lines);
                 lines.splice(idx..=idx, replacement);
             } else {
-                // 无法安全展开的复杂内联结构：保留原样，在文件末尾追加新的 custom_provider
-                // 仍然会导致重复键；这里改为保留原行并直接在其后插入 qwitch 块（YAML 合并语义
-                // 要求同键只出现一次，因此把该行规范化为块头并在其后插入原值与 qwitch 块）。
-                lines[idx] = "custom_provider:".to_string();
-                let insert_at = idx + 1;
-                lines.splice(insert_at..insert_at, block_lines);
+                return Err(
+                    "ERR_MINIMAX_CODE_YAML_UNSAFE|custom_provider uses an unsupported YAML form (anchor, alias, tag, or scalar)"
+                        .into(),
+                );
             }
         } else {
             if lines.last().is_some_and(|l| !l.trim().is_empty()) {
@@ -227,7 +631,7 @@ impl MiniMaxCodePlugin {
         if !out.ends_with('\n') {
             out.push('\n');
         }
-        out
+        Ok(out)
     }
 
     pub(crate) fn strip_qwitch_from_minimax_yaml(raw: &str) -> String {
@@ -273,6 +677,11 @@ impl MiniMaxCodePlugin {
             || !content.contains("api: openai-completions")
             || !has_port_ref(&content, expected_port)
             || !content.contains(expected_token)
+        {
+            return Err("ERR_MINIMAX_CODE_SELFCHECK_FAILED".into());
+        }
+        if validate_yaml_flow_structure(&content).is_err()
+            || validate_custom_provider_section(&content).is_err()
         {
             return Err("ERR_MINIMAX_CODE_SELFCHECK_FAILED".into());
         }
@@ -406,7 +815,8 @@ impl IngressPlugin for MiniMaxCodePlugin {
             &base_url,
             &token,
             default_model.as_deref(),
-        );
+        )
+        .unwrap_or_default();
         (before, after)
     }
 
@@ -502,7 +912,7 @@ impl IngressPlugin for MiniMaxCodePlugin {
             &base_url,
             &token,
             default_model.as_deref(),
-        );
+        )?;
 
         db.save_agent_stash(
             master_key,
@@ -800,9 +1210,8 @@ permissionMode: bypassPermissions
         assert!(written.contains("defaultModel: \"qwitch/workbuddy/deepseek-v4-pro\""));
     }
 
-    #[test]
-    fn inline_flow_custom_provider_is_expanded_without_duplicate_key() {
-        let exposed = vec![AgentExposedModel {
+    fn sample_exposed() -> Vec<AgentExposedModel> {
+        vec![AgentExposedModel {
             key: "pool-1::workbuddy/deepseek-v4-pro".into(),
             pool_id: "pool-1".into(),
             pool_name: "主力池".into(),
@@ -818,7 +1227,12 @@ permissionMode: bypassPermissions
             max_output_tokens: None,
             supports_reasoning: false,
             collision: false,
-        }];
+        }]
+    }
+
+    #[test]
+    fn inline_flow_custom_provider_is_expanded_without_duplicate_key() {
+        let exposed = sample_exposed();
         let raw = "custom_provider: {other_gw: {name: Other}}\ndefaultModel: minimax/MiniMax-M4\n";
         let patched = MiniMaxCodePlugin::patch_minimax_config_yaml(
             raw,
@@ -826,7 +1240,8 @@ permissionMode: bypassPermissions
             "http://127.0.0.1:8187/v1",
             "qwitch-bind-minimax-code-test",
             Some("workbuddy/deepseek-v4-pro"),
-        );
+        )
+        .expect("patch");
         assert_eq!(
             patched.matches("custom_provider:").count(),
             1,
@@ -834,6 +1249,163 @@ permissionMode: bypassPermissions
         );
         assert!(patched.contains("other_gw:"));
         assert!(patched.contains("qwitch:"));
+    }
+
+    #[test]
+    fn inline_flow_custom_provider_preserves_nested_commas_and_quotes() {
+        let exposed = sample_exposed();
+        let raw = "custom_provider: {other_gw: {name: Other, baseURL: \"http://x\", note: \"a, b # c\"}}\n";
+        let patched = MiniMaxCodePlugin::patch_minimax_config_yaml(
+            raw,
+            &exposed,
+            "http://127.0.0.1:8187/v1",
+            "qwitch-bind-minimax-code-test",
+            Some("workbuddy/deepseek-v4-pro"),
+        )
+        .expect("patch");
+        assert_eq!(
+            patched.matches("custom_provider:").count(),
+            1,
+            "不得出现重复的 custom_provider 键：\n{patched}"
+        );
+        assert!(
+            patched
+                .contains("  other_gw: {name: Other, baseURL: \"http://x\", note: \"a, b # c\"}"),
+            "嵌套逗号/引号内的逗号必须完整保留：\n{patched}"
+        );
+        assert!(patched.contains("qwitch:"));
+
+        let dir = TempDirGuard::new();
+        let path = dir.path().join("config.yaml");
+        std::fs::write(&path, &patched).expect("write");
+        MiniMaxCodePlugin::verify_written_file(&path, 8187, "qwitch-bind-minimax-code-test")
+            .expect("展开后的 YAML 必须通过自检");
+    }
+
+    #[test]
+    fn multiline_flow_custom_provider_is_rejected_without_touching_file() {
+        let (dir, db, master) = test_db();
+        let mm_dir = dir.path().join("minimax");
+        std::fs::create_dir_all(&mm_dir).expect("mkdir");
+        let cfg = mm_dir.join("config.yaml");
+        let initial = "\
+custom_provider: {
+  other_gw: {name: Other}
+}
+defaultModel: minimax/MiniMax-M4
+";
+        std::fs::write(&cfg, initial).expect("write");
+
+        let err = MiniMaxCodePlugin::patch_minimax_config_yaml(
+            initial,
+            &sample_exposed(),
+            "http://127.0.0.1:8187/v1",
+            "qwitch-bind-minimax-code-test",
+            Some("workbuddy/deepseek-v4-pro"),
+        )
+        .expect_err("多行 flow mapping 必须拒绝");
+        assert!(
+            err.starts_with("ERR_MINIMAX_CODE_YAML_UNSAFE|"),
+            "unexpected err: {err}"
+        );
+
+        let err = MiniMaxCodePlugin
+            .apply_wiring(
+                &db,
+                &master,
+                &["pool-1".into()],
+                None,
+                &AgentBindingOptions::default(),
+                &[test_pool()],
+                "127.0.0.1",
+                8187,
+                false,
+                Some(dir.path()),
+            )
+            .expect_err("apply_wiring 必须拒绝多行 flow mapping");
+        assert!(
+            err.starts_with("ERR_MINIMAX_CODE_YAML_UNSAFE|"),
+            "unexpected err: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&cfg).expect("read"),
+            initial,
+            "拒绝写入时不得改动用户原配置"
+        );
+    }
+
+    #[test]
+    fn anchor_or_alias_custom_provider_is_rejected() {
+        for raw in [
+            "custom_provider: &anchor\ndefaultModel: minimax/MiniMax-M4\n",
+            "custom_provider: *alias\ndefaultModel: minimax/MiniMax-M4\n",
+            "custom_provider: &anchor {other_gw: {name: Other}}\n",
+            "custom_provider: !map {other_gw: {name: Other}}\n",
+            "custom_provider: |\n  other_gw: {name: Other}\n",
+        ] {
+            let err = MiniMaxCodePlugin::patch_minimax_config_yaml(
+                raw,
+                &sample_exposed(),
+                "http://127.0.0.1:8187/v1",
+                "qwitch-bind-minimax-code-test",
+                Some("workbuddy/deepseek-v4-pro"),
+            )
+            .expect_err("锚点/别名/标签/标量形态必须拒绝");
+            assert!(
+                err.starts_with("ERR_MINIMAX_CODE_YAML_UNSAFE|"),
+                "raw={raw:?} err={err}"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_written_file_rejects_invalid_yaml() {
+        let dir = TempDirGuard::new();
+        let path = dir.path().join("config.yaml");
+        let token = "qwitch-bind-minimax-code-test";
+        let base = "\
+custom_provider:
+  # qwitch:managed-start
+  qwitch:
+    api: openai-completions
+    options:
+      baseURL: \"http://127.0.0.1:8187/v1\"
+      apiKey: \"qwitch-bind-minimax-code-test\"
+  # qwitch:managed-end
+";
+        std::fs::write(&path, base).expect("write valid");
+        MiniMaxCodePlugin::verify_written_file(&path, 8187, token).expect("valid yaml");
+
+        let stray_close = format!("{base}}}\n");
+        std::fs::write(&path, stray_close).expect("write stray close");
+        assert_eq!(
+            MiniMaxCodePlugin::verify_written_file(&path, 8187, token).unwrap_err(),
+            "ERR_MINIMAX_CODE_SELFCHECK_FAILED"
+        );
+
+        let unclosed_flow = "\
+custom_provider:
+  other_gw: {name: Other
+  # qwitch:managed-start
+  qwitch:
+    api: openai-completions
+    options:
+      baseURL: \"http://127.0.0.1:8187/v1\"
+      apiKey: \"qwitch-bind-minimax-code-test\"
+  # qwitch:managed-end
+";
+        std::fs::write(&path, unclosed_flow).expect("write unclosed");
+        assert_eq!(
+            MiniMaxCodePlugin::verify_written_file(&path, 8187, token).unwrap_err(),
+            "ERR_MINIMAX_CODE_SELFCHECK_FAILED"
+        );
+
+        let duplicate = format!("{base}custom_provider:\n  other: 1\n");
+        std::fs::write(&path, duplicate).expect("write duplicate");
+        assert_eq!(
+            MiniMaxCodePlugin::verify_written_file(&path, 8187, token).unwrap_err(),
+            "ERR_MINIMAX_CODE_SELFCHECK_FAILED"
+        );
     }
 
     #[test]

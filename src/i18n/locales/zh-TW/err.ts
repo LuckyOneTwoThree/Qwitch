@@ -637,6 +637,7 @@ export const errMessages = {
   "err.minimax_code_config_drift": "偵測到 MiniMax Code 設定被修改或缺少 Qwitch 自訂 provider，請重新同步接入設定",
   "err.minimax_code_non_utf8": "MiniMax Code 設定檔不是有效的 UTF-8 文字，無法安全寫入",
   "err.minimax_code_selfcheck_failed": "MiniMax Code 寫入自我檢查失敗，請檢查設定後重新同步接入設定",
+  "err.minimax_code_yaml_unsafe": "MiniMax Code 設定中的 custom_provider 結構無法安全合併：{detail}；請先手動整理 config.yaml",
   "err.plan_empty_no_models": "當前方案沒有任何已啟用的模型，無需修復漂移；請先在方案裡啟用模型",
   "err.hermes_config_drift": "偵測到 Hermes Agent 設定未同步 Qwitch provider（連接埠/權杖/模型路由不一致），請重新同步接入設定",
   "err.hermes_config_path_missing": "Hermes Agent 主設定路徑缺失",

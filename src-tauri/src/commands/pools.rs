@@ -151,9 +151,10 @@ fn build_workspace_state_inner(
 
 async fn emit_workspace_updated(app: &AppHandle) {
     let _ = app.emit("qwitch://pool-workspace-updated", ());
-    if let Some(state) = app.try_state::<AppState>() {
-        let gateway = Arc::clone(&state.gateway);
-        drop(state);
+    let gateway = app
+        .try_state::<AppState>()
+        .map(|state| Arc::clone(&state.gateway));
+    if let Some(gateway) = gateway {
         gateway.prune_cockpit_runtime_after_config_change().await;
         gateway.notify_cockpit_changed();
     }

@@ -1246,14 +1246,20 @@ impl GatewayRuntime {
     }
 
     /// 配置/绑定变更后清理失效的驾驶舱运行态记忆（不抹除未受影响 Agent 的速度与活跃记录）。
-    pub fn prune_cockpit_runtime_after_config_change(&self) {
-        if let Some(sink) = self.cockpit_sink.get() {
+    pub async fn prune_cockpit_runtime_after_config_change(&self) {
+        if let Some(sink) = self.cockpit_sink.get().cloned() {
             if let (Some(db), Some(master_key)) = (sink.db(), sink.master_key()) {
                 let cooldowns = self.cooldown_snapshot();
-                if let (Ok(pools), Ok(bindings)) = (
-                    db.list_pools(&master_key, &cooldowns),
-                    db.get_stored_agent_bindings(),
-                ) {
+                let pools = db_call(&db, move |db| {
+                    db.list_pools(&master_key, &cooldowns)
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+                let bindings = db_call(&db, |db| {
+                    db.get_stored_agent_bindings().map_err(|e| e.to_string())
+                })
+                .await;
+                if let (Ok(pools), Ok(bindings)) = (pools, bindings) {
                     let enabled_pools: HashMap<&str, &AccountPool> = pools
                         .iter()
                         .filter(|p| p.enabled)

@@ -1555,6 +1555,77 @@ async fn recovery_alert_db_reads_do_not_freeze_the_runtime() {
     );
 }
 
+/// 回归（A2）：配置变更后的驾驶舱运行态清理必须走阻塞池。
+///
+/// `emit_workspace_updated` 在 async 命令上下文里调用该清理；备份/迁移持住
+/// 连接锁时，同步 `list_pools` / `get_stored_agent_bindings` 会占住 worker。
+#[tokio::test(flavor = "current_thread")]
+async fn prune_cockpit_runtime_db_reads_do_not_freeze_the_runtime() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let root = std::env::temp_dir().join(format!("qwitch-prune-lock-{}", Uuid::new_v4()));
+    let db = Arc::new(QwitchDatabase::open(&root.join("qwitch.db")).unwrap());
+    let key = [7u8; 32];
+    let sink = Arc::new(TestCockpitSink {
+        db: Arc::clone(&db),
+        master_key: key,
+        alerts: Mutex::new(Vec::new()),
+        notifications: Mutex::new(Vec::new()),
+    });
+    let runtime = Arc::new(GatewayRuntime::new());
+    runtime.set_cockpit_sink(sink);
+    runtime
+        .inner
+        .lock()
+        .unwrap()
+        .recent_pool_traffic
+        .insert("stale-pool".into(), 1);
+
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let ticks_bg = Arc::clone(&ticks);
+    let heartbeat = tokio::spawn(async move {
+        loop {
+            ticks_bg.fetch_add(1, Ordering::Relaxed);
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    });
+
+    let hold = std::time::Duration::from_millis(600);
+    let holder_db = Arc::clone(&db);
+    let holder = std::thread::spawn(move || holder_db.hold_connection_lock_for_test(hold));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let before = ticks.load(Ordering::Relaxed);
+    let started = std::time::Instant::now();
+    runtime
+        .prune_cockpit_runtime_after_config_change()
+        .await;
+    let waited = started.elapsed();
+    let during = ticks.load(Ordering::Relaxed) - before;
+
+    holder.join().unwrap();
+    heartbeat.abort();
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert!(
+        waited >= std::time::Duration::from_millis(300),
+        "用例必须真的等到了锁释放，否则是空测：{waited:?}"
+    );
+    assert!(
+        during >= 20,
+        "等锁期间运行时被冻住：心跳只走了 {during} 次（同步读库会让它停在 0）"
+    );
+    assert!(
+        !runtime
+            .inner
+            .lock()
+            .unwrap()
+            .recent_pool_traffic
+            .contains_key("stale-pool"),
+        "失效的运行态记忆应被清理"
+    );
+}
+
 #[test]
 fn classifies_auth_expired_responses() {
     // 华为云 APIG.0301 两条真实文案（signature fail / access key not found）

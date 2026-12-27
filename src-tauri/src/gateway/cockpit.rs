@@ -769,12 +769,7 @@ fn score_pool_member<'a>(
     let acc = accounts_by_id.get(m.account_id.as_str()).copied();
     let bucket = pick_account_bottleneck_bucket(acc.and_then(|a| a.latest_quota.as_ref()));
     let fails = effective_failure_count(rt.consecutive_failures, &m.account_id, now_ms);
-    let cool = account_cooldown_until(
-        rt.cooldowns,
-        &m.account_id,
-        model_id,
-        m.cooldown_until_ms,
-    );
+    let cool = account_cooldown_until(rt.cooldowns, &m.account_id, model_id, m.cooldown_until_ms);
     let lvl = account_health_level(&bucket, fails, cool, now_ms, threshold_pct);
     (m, acc, bucket, fails, cool, lvl)
 }

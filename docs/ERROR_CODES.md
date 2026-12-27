@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 1312 个错误码。
+共 1314 个错误码。
 
 ## account
 
@@ -548,6 +548,7 @@
 | `gateway_codex_writeback_failed` | 回写 Codex 客户端响应失败：{detail} | Failed to write the response back to the Codex client: {detail} |
 | `gateway_cooldown_retry` | 号池 {detail} 的账号暂时都在冷却中，请稍候重试；若持续出现请检查号池额度与限流 | All accounts in pool {detail} are cooling down; retry shortly. If this persists, check pool quota and rate limits |
 | `gateway_credential_expired` | 凭据失效：HTTP {detail} | Credential expired: HTTP {detail} |
+| `gateway_credential_read_failed` | 读取账号凭据失败：{detail} | Failed to read account credential: {detail} |
 | `gateway_db_task_failed` | 存储层任务异常退出: {detail} | Storage task exited abnormally: {detail} |
 | `gateway_desktop_active_skip` | 桌面端正在运行且开启了「跳过桌面端活跃账号」护栏，已自动避让以免与官方客户端互踢 | The desktop client is running with the 'skip active desktop account' guard on; Qwitch stepped aside to avoid kicking it out |
 | `gateway_dispatch_account` | 号池调度 | Pool scheduler |
@@ -999,6 +1000,7 @@
 | `plugin_add_failed` | 添加插件失败：{detail} | Failed to add the plugin: {detail} |
 | `plugin_api_provider_managed_elsewhere` | API 供应商由账号配置管理，不能在插件中心启停 | API providers are managed by account settings and cannot be toggled in the plugin center |
 | `plugin_api_provider_page` | API 厂商插件请在「API 厂商」页面管理 | API provider plugins are managed on the API Providers page |
+| `plugin_audit_log_failed` | 外部插件审计日志写入失败：{detail} | Failed to write external plugin audit log: {detail} |
 | `plugin_auth_method_unsupported` | 插件 {detail} 声明了外部插件不支持的登录方式：webview_oauth 仅内置厂商可用，请改用 local_import 或 token_paste | Plugin {detail} declares an auth method unsupported for external plugins: webview_oauth is available to built-in providers only; use local_import or token_paste |
 | `plugin_background_task_failed` | 后台任务执行失败：{detail} | Background task failed: {detail} |
 | `plugin_backup_old_dir_failed` | 备份旧版插件目录失败：{detail} | Failed to back up the old plugin directory: {detail} |

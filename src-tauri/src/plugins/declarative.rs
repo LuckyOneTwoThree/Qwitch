@@ -855,6 +855,7 @@ impl IngressPlugin for DeclarativeIngressPlugin {
         } else {
             for item in &stashes {
                 let p = PathBuf::from(&item.file_path);
+                Self::ensure_not_symlink(&p)?;
                 if item.original_existed {
                     if let Some(bytes) = &item.original_content {
                         write_private_file_atomic(&p, bytes).map_err(|e| e.to_string())?;
@@ -1791,6 +1792,60 @@ mod tests {
             .find(|b| b.agent_id.as_str() == "qoder_ide")
             .expect("external binding persisted");
         assert!(stored.mounted_pool_ids.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn declarative_restore_rejects_symlink_target() {
+        let root =
+            std::env::temp_dir().join(format!("qwitch_decl_symlink_{}", uuid::Uuid::new_v4()));
+        let cfg_dir = root.join(".qoder");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        let config_path = cfg_dir.join("config.jsonc");
+        let original = "{\"theme\": \"dark\"}\n";
+        std::fs::write(&config_path, original).unwrap();
+
+        let plugin =
+            DeclarativeIngressPlugin::from_manifest(&sample_declarative_ingress()).unwrap();
+        let db = QwitchDatabase::open(&root.join("qwitch.db")).expect("open db");
+        let key = [7u8; 32];
+        let pools: Vec<AccountPool> = Vec::new();
+        plugin
+            .apply_wiring(
+                &db,
+                &key,
+                &["pool-1".to_string()],
+                None,
+                &AgentBindingOptions::default(),
+                &pools,
+                "127.0.0.1",
+                8187,
+                false,
+                Some(&root),
+            )
+            .expect("apply declarative wiring");
+
+        let outside = root.join("outside.json");
+        std::fs::write(&outside, "outside\n").unwrap();
+        std::fs::remove_file(&config_path).unwrap();
+        std::os::unix::fs::symlink(&outside, &config_path).unwrap();
+
+        let err = plugin
+            .clear_wiring(
+                &db,
+                &key,
+                "restore",
+                &pools,
+                "127.0.0.1",
+                8187,
+                false,
+                Some(&root),
+            )
+            .expect_err("restore must reject symlink target");
+        assert!(err.contains("ERR_DECLARATIVE_SYMLINK_FORBIDDEN"), "{err}");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "outside\n");
 
         let _ = std::fs::remove_dir_all(&root);
     }

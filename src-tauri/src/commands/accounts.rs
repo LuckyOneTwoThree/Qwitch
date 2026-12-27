@@ -729,12 +729,24 @@ fn unified_error_string(code: UnifiedErrorCode, message: String) -> String {
     AdapterError::Unified { code, message }.to_string()
 }
 
+fn reject_while_switching_in_progress(switching: bool) -> Result<(), String> {
+    if switching {
+        return Err("ERR_SWITCH_IN_PROGRESS".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn delete_account(
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<(), String> {
+    reject_while_switching_in_progress(
+        state
+            .switching_in_progress
+            .load(std::sync::atomic::Ordering::SeqCst),
+    )?;
     let db = Arc::clone(&state.db);
     let gateway = Arc::clone(&state.gateway);
     let aid = account_id.clone();
@@ -1283,6 +1295,15 @@ mod tests {
 
     /// 回归：正常完成时命令层**不能**再补一条通用终态，否则会覆盖调度器刚发出的
     /// 「成功 N / 跳过 M / 异常 K」统计（前端是整体替换，不是合并）。
+    #[test]
+    fn delete_account_rejects_while_switching_in_progress() {
+        assert_eq!(reject_while_switching_in_progress(false), Ok(()));
+        assert_eq!(
+            reject_while_switching_in_progress(true),
+            Err("ERR_SWITCH_IN_PROGRESS".to_string())
+        );
+    }
+
     #[test]
     fn refresh_quota_failure_preserves_unified_error_prefix() {
         let err = unified_error_string(UnifiedErrorCode::AuthExpired, "token expired".to_string());

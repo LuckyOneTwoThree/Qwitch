@@ -1,6 +1,8 @@
 use serde_json::{json, Value};
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::adapter::write_private_file_atomic;
 use crate::domain::{AgentBindingOptions, AgentExposedModel, TargetAgentId, WireProtocolKind};
@@ -14,6 +16,50 @@ use super::paths;
 use super::IngressPlugin;
 
 pub struct OpencodePlugin;
+
+const OPENCODE_VERSION_CACHE_TTL: Duration = Duration::from_secs(300);
+
+#[derive(Default)]
+struct VersionCache {
+    cached: Option<(Instant, String)>,
+}
+
+impl VersionCache {
+    fn get(&mut self, now: Instant, ttl: Duration, probe: impl FnOnce() -> String) -> String {
+        if let Some((at, version)) = &self.cached {
+            if now.duration_since(*at) < ttl {
+                return version.clone();
+            }
+        }
+        let version = probe();
+        self.cached = Some((now, version.clone()));
+        version
+    }
+}
+
+static OPENCODE_VERSION_CACHE: OnceLock<Mutex<VersionCache>> = OnceLock::new();
+
+fn detect_opencode_version() -> String {
+    let mut version_cmd = Command::new("opencode");
+    version_cmd.arg("--version");
+    crate::platform::hide_console_std(&mut version_cmd);
+    crate::platform::run_command_with_timeout(version_cmd, Duration::from_secs(5))
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "2.x".into())
+}
+
+fn cached_opencode_version() -> String {
+    let cache = OPENCODE_VERSION_CACHE.get_or_init(|| Mutex::new(VersionCache::default()));
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    guard.get(
+        Instant::now(),
+        OPENCODE_VERSION_CACHE_TTL,
+        detect_opencode_version,
+    )
+}
 
 /// OpenCode 的 provider 配置形状在 2.x 换代过一次：
 /// - 1.x：`provider.<id>.{npm, options}`（2.x 起标记 deprecated，但仍被兼容读取）
@@ -229,18 +275,7 @@ impl BuiltinAgentLogic for OpencodePlugin {
         base_dir_override: Option<&Path>,
     ) -> AgentPaths {
         let (dir, files) = paths::OPENCODE.resolve_files(base_dir_override);
-        let mut version_cmd = Command::new("opencode");
-        version_cmd.arg("--version");
-        crate::platform::hide_console_std(&mut version_cmd);
-        let version = crate::platform::run_command_with_timeout(
-            version_cmd,
-            std::time::Duration::from_secs(5),
-        )
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "2.x".into());
+        let version = cached_opencode_version();
         let installed = paths::dir_installed(base_dir_override, &dir);
         AgentPaths {
             primary_display: paths::OPENCODE.display.into(),
@@ -566,6 +601,40 @@ mod tests {
         assert_ne!(a, b);
         assert!(a.starts_with("qwitch-vendor-a-"), "unexpected id: {a}");
         assert_eq!(b, "qwitch-vendor-a");
+    }
+
+    #[test]
+    fn version_cache_reuses_probe_within_ttl_and_refreshes_after() {
+        let mut cache = VersionCache::default();
+        let start = Instant::now();
+        let probes = std::cell::Cell::new(0u32);
+        let probe = || {
+            let n = probes.get() + 1;
+            probes.set(n);
+            format!("2.{n}.0")
+        };
+        assert_eq!(
+            cache.get(start, Duration::from_secs(300), &probe),
+            "2.1.0"
+        );
+        assert_eq!(
+            cache.get(
+                start + Duration::from_secs(10),
+                Duration::from_secs(300),
+                &probe
+            ),
+            "2.1.0"
+        );
+        assert_eq!(probes.get(), 1);
+        assert_eq!(
+            cache.get(
+                start + Duration::from_secs(301),
+                Duration::from_secs(300),
+                &probe
+            ),
+            "2.2.0"
+        );
+        assert_eq!(probes.get(), 2);
     }
 
     #[test]

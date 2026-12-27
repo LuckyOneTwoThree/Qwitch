@@ -2443,13 +2443,8 @@ fn extract_api_provider_probe_meta(
 
 fn build_models_url_with_override(base: &str, models_path: Option<&str>) -> String {
     if let Some(mp) = models_path.map(str::trim).filter(|s| !s.is_empty()) {
-        // 仅接受路径形态（以 / 开头）：绝对 URL 会让本机进程绕过 base_url 的
-        // 白名单（https/loopback/局域网开关），向任意地址发起携带 API Key 的探测
-        if !mp.starts_with('/') {
-            let b = base.trim().trim_end_matches('#').trim_end_matches('/');
-            let p = mp.trim_start_matches('/');
-            return format!("{b}/{p}");
-        }
+        // 无论是否以 / 开头都拼接到 base 后：即使传入绝对 URL 也只会成为 base 下的路径，
+        // 不会绕过 base_url 的白名单（https/loopback/局域网开关）。
         let b = base.trim().trim_end_matches('#').trim_end_matches('/');
         let p = mp.trim_start_matches('/');
         return format!("{b}/{p}");
@@ -2941,6 +2936,34 @@ pub async fn test_api_provider_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn models_url_override_always_stays_under_base_host() {
+        assert_eq!(
+            build_models_url_with_override("https://api.example.com/v1", Some("/custom/models")),
+            "https://api.example.com/v1/custom/models"
+        );
+        assert_eq!(
+            build_models_url_with_override("https://api.example.com/v1/", Some("custom/models")),
+            "https://api.example.com/v1/custom/models"
+        );
+        // 绝对 URL 也只会作为 base 下的路径，不会绕过 base_url 白名单
+        assert_eq!(
+            build_models_url_with_override(
+                "https://api.example.com/v1",
+                Some("https://evil.example.net/models")
+            ),
+            "https://api.example.com/v1/https://evil.example.net/models"
+        );
+        assert_eq!(
+            build_models_url_with_override("https://api.example.com/v1", None),
+            "https://api.example.com/v1/models"
+        );
+        assert_eq!(
+            build_models_url_with_override("https://api.example.com/v1", Some("  ")),
+            "https://api.example.com/v1/models"
+        );
+    }
 
     #[test]
     fn doubao_work_models_parsed_from_magpie_cache() {

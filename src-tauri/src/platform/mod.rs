@@ -2758,6 +2758,11 @@ impl NativePlatformHost {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(e);
             }
+            // rename 只保证目录项变更在内存里；再 fsync 父目录才能在掉电/崩溃后保住新文件名。
+            #[cfg(unix)]
+            if let Ok(dir) = std::fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
             Ok(())
         };
         // 兜底镜像：钥匙串托管成功后是否**保留**一份 0600 明文副本，按平台区分。

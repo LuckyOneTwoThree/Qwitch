@@ -14,7 +14,11 @@ pub fn manifest() -> PluginManifest {
         "#10a37f",
         EgressProfile {
             wire_protocols: vec![WireProtocolKind::OpenaiResponses],
-            auth_methods: vec![AuthMethod::LocalImport, AuthMethod::TokenPaste],
+            auth_methods: vec![
+                AuthMethod::LocalImport,
+                AuthMethod::WebviewOauth,
+                AuthMethod::TokenPaste,
+            ],
             account_capabilities: EgressAccountCapabilities {
                 supports_quota_query: true,
                 supports_daily_claim: false,

@@ -290,7 +290,10 @@ mod tests {
         )
         .is_ok());
         let guard = write_events().lock().unwrap();
-        assert!(!guard.contains_key(&key), "expired empty key must be pruned");
+        assert!(
+            !guard.contains_key(&key),
+            "expired empty key must be pruned"
+        );
         assert!(guard.contains_key(&format!("client_switch:{other}")));
     }
 

@@ -691,12 +691,15 @@ impl PluginRegistry {
         for rec in self.records.values() {
             let id = &rec.manifest.id;
             display_names.insert(id.clone(), rec.manifest.name.clone());
-            if !rec.enabled || !rec.added {
+            let is_enabled = rec.enabled && rec.added;
+            if !is_enabled {
                 disabled.insert(id.clone());
             }
             if matches!(rec.manifest.kind, PluginKind::Egress | PluginKind::Hybrid) {
-                if let Some(profile) = &rec.manifest.egress_profile {
-                    egress_profiles.insert(id.clone(), profile.clone());
+                if is_enabled {
+                    if let Some(profile) = &rec.manifest.egress_profile {
+                        egress_profiles.insert(id.clone(), profile.clone());
+                    }
                 }
                 // 句柄存在时以其 transport 为准：None 表示热覆盖后尚未重新注册，
                 // 此时不能回退到旧 transport，否则会把上一版插件的能力泄漏出去。

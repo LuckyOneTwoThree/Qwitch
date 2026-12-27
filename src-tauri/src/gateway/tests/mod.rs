@@ -7136,7 +7136,7 @@ fn auth_expired_summary_requires_majority_of_failures() {
         model: "m".into(),
         tier: None,
         outcome,
-        latency_ms: 0,
+        latency_ms: None,
         detail: String::new(),
     };
     assert!(!auth_expired_dominates_failures(&[]));

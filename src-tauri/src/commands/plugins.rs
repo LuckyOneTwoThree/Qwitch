@@ -770,13 +770,6 @@ pub async fn set_plugin_permissions_cmd(
     Ok(dtos)
 }
 
-/// 外部插件安装中途失败时的补偿回滚。
-///
-/// 目录在注册表登记之前就已提交，因此任一后续步骤失败都必须把注册表、状态行与新
-/// 目录一起还原，避免出现「命令报错但插件已半安装」的僵尸状态。
-///
-/// - `db_state_written`：本次是否已写入外部插件状态行；
-/// - `saved_restore_snapshot`：覆盖内置前是否保存过恢复快照。
 /// 覆盖安装/升级外部插件时继承旧记录的启用状态，避免用户此前停用的插件被静默重新启用。
 fn inherited_external_enabled(existing: Option<&StoredPluginState>) -> bool {
     existing
@@ -785,6 +778,13 @@ fn inherited_external_enabled(existing: Option<&StoredPluginState>) -> bool {
         .unwrap_or(true)
 }
 
+/// 外部插件安装中途失败时的补偿回滚。
+///
+/// 目录在注册表登记之前就已提交，因此任一后续步骤失败都必须把注册表、状态行与新
+/// 目录一起还原，避免出现「命令报错但插件已半安装」的僵尸状态。
+///
+/// - `db_state_written`：本次是否已写入外部插件状态行；
+/// - `saved_restore_snapshot`：覆盖内置前是否保存过恢复快照。
 fn rollback_failed_external_install(
     state: &AppState,
     plugin_id: &str,

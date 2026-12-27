@@ -43,20 +43,27 @@ fn write_events() -> &'static Mutex<HashMap<String, VecDeque<Instant>>> {
     EVENTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// 外部插件写操作限流：每个 `(能力, 插件)` 在滑动窗口内最多 N 次。
-///
-/// 返回 `Err(retry_after_secs)` 表示已超限。
-pub fn check_write_rate(tool_id: &str, capability: PluginCapability) -> Result<(), u64> {
-    let now = Instant::now();
+fn prune_expired_events(guard: &mut HashMap<String, VecDeque<Instant>>, now: Instant) {
+    guard.retain(|_, events| {
+        while events
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= WRITE_WINDOW)
+        {
+            events.pop_front();
+        }
+        !events.is_empty()
+    });
+}
+
+fn check_write_rate_at(
+    tool_id: &str,
+    capability: PluginCapability,
+    now: Instant,
+) -> Result<(), u64> {
     let key = format!("{}:{tool_id}", capability.as_str());
     let mut guard = write_events().lock().unwrap_or_else(|e| e.into_inner());
+    prune_expired_events(&mut guard, now);
     let events = guard.entry(key).or_default();
-    while events
-        .front()
-        .is_some_and(|at| now.duration_since(*at) >= WRITE_WINDOW)
-    {
-        events.pop_front();
-    }
     if events.len() >= MAX_WRITES_PER_WINDOW {
         let retry = events
             .front()
@@ -66,6 +73,45 @@ pub fn check_write_rate(tool_id: &str, capability: PluginCapability) -> Result<(
     }
     events.push_back(now);
     Ok(())
+}
+
+/// 外部插件写操作限流：每个 `(能力, 插件)` 在滑动窗口内最多 N 次。
+///
+/// 返回 `Err(retry_after_secs)` 表示已超限。
+pub fn check_write_rate(tool_id: &str, capability: PluginCapability) -> Result<(), u64> {
+    check_write_rate_at(tool_id, capability, Instant::now())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_plugin_audit_log(
+    db: &QwitchDatabase,
+    account_id: Option<&str>,
+    tool_id: &str,
+    capability: PluginCapability,
+    result_status: &str,
+    error_code: Option<&UnifiedErrorCode>,
+    message: &str,
+    message_key: Option<&str>,
+    message_params: Option<&str>,
+) {
+    if let Err(err) = db.append_action_log_keyed(
+        account_id,
+        tool_id,
+        "plugin_permission",
+        result_status,
+        error_code,
+        message,
+        message_key,
+        message_params,
+    ) {
+        crate::runtime_log::warn(
+            "plugins",
+            &format!(
+                "ERR_PLUGIN_AUDIT_LOG_FAILED|{tool_id} ({}) {result_status}: {err}",
+                capability.as_str()
+            ),
+        );
+    }
 }
 
 /// 外部插件写操作统一闸门：授权校验 + 限流 + 审计日志。
@@ -96,10 +142,11 @@ pub fn authorize_external_write(
             "ERR_PLUGIN_PERMISSION_DENIED|{tool_id} ({})",
             capability.label()
         );
-        let _ = db.append_action_log_keyed(
+        append_plugin_audit_log(
+            db,
             account_id,
             tool_id,
-            "plugin_permission",
+            capability,
             "denied",
             Some(&UnifiedErrorCode::UnsupportedCapability),
             &message,
@@ -117,10 +164,11 @@ pub fn authorize_external_write(
             "ERR_PLUGIN_RATE_LIMITED|{tool_id} ({}) / {retry_after}s",
             capability.label()
         );
-        let _ = db.append_action_log_keyed(
+        append_plugin_audit_log(
+            db,
             account_id,
             tool_id,
-            "plugin_permission",
+            capability,
             "rate_limited",
             Some(&UnifiedErrorCode::RateLimited),
             &message,
@@ -134,10 +182,11 @@ pub fn authorize_external_write(
         return Err((UnifiedErrorCode::RateLimited, message));
     }
 
-    let _ = db.append_action_log_keyed(
+    append_plugin_audit_log(
+        db,
         account_id,
         tool_id,
-        "plugin_permission",
+        capability,
         "allowed",
         None,
         &format!(
@@ -223,5 +272,71 @@ mod tests {
             assert!(check_write_rate(&tool, PluginCapability::ClientSwitch).is_ok());
         }
         assert!(check_write_rate(&tool, PluginCapability::ClientSwitch).is_err());
+    }
+
+    #[test]
+    fn write_rate_limit_prunes_empty_keys_after_window() {
+        let tool = format!("prune_{}", uuid::Uuid::new_v4());
+        let start = Instant::now();
+        assert!(check_write_rate_at(&tool, PluginCapability::ClientSwitch, start).is_ok());
+        let key = format!("client_switch:{tool}");
+        assert!(write_events().lock().unwrap().contains_key(&key));
+
+        let other = format!("prune_other_{}", uuid::Uuid::new_v4());
+        assert!(check_write_rate_at(
+            &other,
+            PluginCapability::ClientSwitch,
+            start + WRITE_WINDOW + Duration::from_secs(1)
+        )
+        .is_ok());
+        let guard = write_events().lock().unwrap();
+        assert!(!guard.contains_key(&key), "expired empty key must be pruned");
+        assert!(guard.contains_key(&format!("client_switch:{other}")));
+    }
+
+    #[test]
+    fn audit_log_failure_is_logged_and_does_not_block_write() {
+        let dir = std::env::temp_dir().join(format!("qwitch_perm_audit_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::runtime_log::init(&dir);
+        let db = QwitchDatabase::open(&dir.join("qwitch.db")).unwrap();
+        db.upsert_plugin_state(&crate::storage::plugins::StoredPluginState {
+            plugin_id: "audit_fail".into(),
+            kind: "egress".into(),
+            source: "external".into(),
+            enabled: true,
+            added: true,
+            pinned_hash: None,
+            overrides_builtin: false,
+            migrated_from_v1: false,
+            permissions: Vec::new(),
+            installed_at: "2026-12-04T00:00:00Z".into(),
+            updated_at: "2026-12-04T00:00:00Z".into(),
+        })
+        .unwrap();
+        db.set_plugin_permissions("audit_fail", &[PluginCapability::DailyClaim])
+            .unwrap();
+        {
+            let conn = rusqlite::Connection::open(dir.join("qwitch.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER fail_action_logs BEFORE INSERT ON action_logs
+                 BEGIN SELECT RAISE(ABORT, 'audit insert blocked'); END;",
+            )
+            .unwrap();
+        }
+        assert!(authorize_external_write(
+            &db,
+            None,
+            "audit_fail",
+            PluginSource::External,
+            PluginCapability::DailyClaim
+        )
+        .is_ok());
+        let log = std::fs::read_to_string(dir.join("logs/qwitch.log")).unwrap_or_default();
+        assert!(
+            log.contains("ERR_PLUGIN_AUDIT_LOG_FAILED"),
+            "expected audit failure in runtime log, got: {log}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

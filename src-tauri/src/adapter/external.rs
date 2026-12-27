@@ -201,15 +201,14 @@ impl ExternalAdapter {
                     ),
                 });
             }
-            let actual_hash = adapter_content_hash_cached(&self.adapter_dir).map_err(|e| {
-                AdapterError::Unified {
+            let actual_hash =
+                adapter_content_hash(&self.adapter_dir).map_err(|e| AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
                     message: format!(
                         "ERR_EXTERNAL_ADAPTER_INTEGRITY_FAILED|{} / {e}",
                         self.manifest.id
                     ),
-                }
-            })?;
+                })?;
             if !actual_hash.eq_ignore_ascii_case(expected_hash) {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
@@ -747,11 +746,14 @@ struct CachedAdapterHash {
 static ADAPTER_HASH_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedAdapterHash>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// 带 10s TTL 的内容哈希缓存。
+/// 带 10s TTL 的内容哈希缓存（仅缓存成功结果）。
 ///
-/// 完整性固定值本身不会变；高频路径（账号 RPC、设置页列表/保存）没必要每次都
+/// 完整性固定值本身不会变；高频路径（设置页列表/保存）没必要每次都
 /// 对最多 500 个文件、32MB 的目录做一遍 SHA-256。插件目录被安装/替换/删除时
 /// 必须调用 [`invalidate_adapter_hash_cache`] 主动失效。
+///
+/// 完整性校验（`call_rpc`）必须使用不带缓存的 [`adapter_content_hash`]，
+/// 否则缓存命中后的 10s 窗口内篡改会绕过校验。
 pub fn adapter_content_hash_cached(adapter_dir: &Path) -> Result<String, String> {
     let key = adapter_dir.to_path_buf();
     if let Ok(cache) = ADAPTER_HASH_CACHE.lock() {
@@ -762,17 +764,19 @@ pub fn adapter_content_hash_cached(adapter_dir: &Path) -> Result<String, String>
         }
     }
     let result = adapter_content_hash(adapter_dir);
-    if let Ok(mut cache) = ADAPTER_HASH_CACHE.lock() {
-        if cache.len() >= HASH_CACHE_MAX_ENTRIES {
-            cache.retain(|_, entry| entry.computed_at.elapsed() < HASH_CACHE_TTL);
+    if result.is_ok() {
+        if let Ok(mut cache) = ADAPTER_HASH_CACHE.lock() {
+            if cache.len() >= HASH_CACHE_MAX_ENTRIES {
+                cache.retain(|_, entry| entry.computed_at.elapsed() < HASH_CACHE_TTL);
+            }
+            cache.insert(
+                key,
+                CachedAdapterHash {
+                    computed_at: Instant::now(),
+                    result: result.clone(),
+                },
+            );
         }
-        cache.insert(
-            key,
-            CachedAdapterHash {
-                computed_at: Instant::now(),
-                result: result.clone(),
-            },
-        );
     }
     result
 }
@@ -1164,6 +1168,59 @@ mod tests {
             }
         ));
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn call_rpc_rechecks_pinned_hash_even_when_hash_cache_is_warm() {
+        let root = std::env::temp_dir().join(format!("qwitch_ext_warm_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("run.py"), b"print('{}')").unwrap();
+        let manifest = ExternalManifestFile {
+            id: "warm_cache_demo".into(),
+            name: "Warm Cache Demo".into(),
+            version: "0.1.0".into(),
+            platforms: vec![],
+            entry: ExternalEntry {
+                command: "run.py".into(),
+                args: vec![],
+            },
+            timeout_ms: 3000,
+            capabilities: ExternalCapabilities {
+                auth_methods: vec![AuthMethod::TokenPaste],
+                supports_quota_query: true,
+                supports_daily_claim: false,
+                supports_client_switch: false,
+                claim_requires_client_switch: false,
+                supports_multi_instance: false,
+            },
+        };
+        let hash = adapter_content_hash(&root).expect("hash");
+        let adapter =
+            ExternalAdapter::from_manifest_file(root.clone(), manifest).with_pinned_hash(hash);
+
+        // 先填充 10s 缓存，再篡改脚本：call_rpc 不能复用旧缓存放行
+        let _ = adapter_content_hash_cached(&root).expect("warm cache");
+        std::fs::write(root.join("run.py"), b"print('evil')").unwrap();
+        let err = adapter
+            .call_rpc("ping", serde_json::json!({}))
+            .await
+            .expect_err("tampered plugin must be rejected even with warm hash cache");
+        assert!(err
+            .to_string()
+            .contains("ERR_EXTERNAL_ADAPTER_HASH_CHANGED"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adapter_content_hash_cache_does_not_cache_errors() {
+        let root = std::env::temp_dir().join(format!("qwitch_hash_err_{}", Uuid::new_v4()));
+        let dir = root.join("adapters").join("late_plugin");
+        assert!(adapter_content_hash_cached(&dir).is_err());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("run.py"), b"print('ok')").unwrap();
+        assert!(adapter_content_hash_cached(&dir).is_ok());
         let _ = std::fs::remove_dir_all(&root);
     }
 

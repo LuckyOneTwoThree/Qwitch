@@ -957,6 +957,19 @@ fn default_label_never_contains_plain_pii() {
         default_account_label(&env),
         crypto::mask_uid("user_plain_uid_99")
     );
+
+    // 含空格的昵称也必须脱敏内嵌邮箱/手机号，不能整体跳过
+    env.display_name = Some("张三 zhangsan@example.com".to_string());
+    assert_eq!(default_account_label(&env), "张三 zh***@example.com");
+    env.display_name = Some("13812345678 张三".to_string());
+    assert_eq!(default_account_label(&env), "138****5678 张三");
+    env.display_name = Some("Alice (alice@example.com)".to_string());
+    assert_eq!(default_account_label(&env), "Alice (al***@example.com)");
+    // 已脱敏串与普通昵称保持原样
+    env.display_name = Some("WorkBuddy (138****5678)".to_string());
+    assert_eq!(default_account_label(&env), "WorkBuddy (138****5678)");
+    env.display_name = Some("Work @ Office".to_string());
+    assert_eq!(default_account_label(&env), "Work @ Office");
 }
 
 #[test]

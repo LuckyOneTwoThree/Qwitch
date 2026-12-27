@@ -154,17 +154,7 @@ pub fn default_account_label(envelope: &CredentialEnvelope) -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if !name.contains(' ')
-            && name
-                .split_once('@')
-                .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'))
-        {
-            return crypto::mask_email(name);
-        }
-        if name.len() == 11 && name.starts_with('1') && name.chars().all(|c| c.is_ascii_digit()) {
-            return crypto::mask_phone(name);
-        }
-        return name.to_string();
+        return crypto::sanitize_log_message(name);
     }
     if let Some(email) = envelope
         .display_email

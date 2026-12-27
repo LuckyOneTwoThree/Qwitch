@@ -109,7 +109,6 @@
 
 **待办**
 
-- `src-tauri/src/storage/backup.rs` 注释中的内置适配器数量与 `ROTATING_RT_TOOLS` 实际项数不符（代码注释，待后续代码波次处理）。
 - `npm run docs:i18n:check` 在无 `node_modules` 的干净 worktree 需先 `npm ci`（环境提示，非文档缺陷）。
 
 新增或改名文档时请同步本索引。

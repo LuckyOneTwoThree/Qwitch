@@ -411,6 +411,38 @@ fn list_accounts_keeps_creation_order_after_updates() {
 }
 
 #[test]
+fn account_summary_quota_subquery_uses_quota_account_index() {
+    let db_path = temp_db_path("quota_plan");
+    let db = QwitchDatabase::open(&db_path).expect("open db");
+    let plan: Vec<String> = {
+        let conn = db.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT a.id, q.fetched_at FROM accounts a
+                 LEFT JOIN quota_snapshots q ON q.id = (
+                     SELECT q2.id FROM quota_snapshots q2
+                     WHERE q2.account_id = a.id
+                     ORDER BY q2.fetched_at DESC, q2.rowid DESC
+                     LIMIT 1
+                 )
+                 WHERE a.id = ?1",
+            )
+            .unwrap();
+        let rows = stmt
+            .query_map(params!["x"], |row| row.get::<_, String>(3))
+            .unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    };
+    let joined = plan.join("\n");
+    assert!(joined.contains("idx_quota_account"), "{joined}");
+    assert!(
+        !joined.contains("USE TEMP B-TREE FOR ORDER BY"),
+        "quota subquery must not sort by expression: {joined}"
+    );
+    let _ = std::fs::remove_file(&db_path);
+}
+
+#[test]
 fn action_logs_archive_retention_restore_and_delete() {
     let db_path = temp_db_path("logs");
     let db = QwitchDatabase::open(&db_path).expect("open db");
@@ -1153,7 +1185,8 @@ fn bind_recovers_paused_and_expired_with_token_clean_db_skips_bak_and_tz_snapsho
         Some("Newer")
     );
 
-    // 直接插入未归一化 +08:00 旧历史行，验证 julianday() 排序不被字符串字典序误导
+    // 模拟 v5 之前的旧库：直接插入未归一化 +08:00 历史行，并把 user_version 退回 4；
+    // 重新打开时 v5 迁移会把 fetched_at 归一化为 UTC Z，之后按字典序排序仍等价时间序。
     {
         let conn = db.conn.lock().unwrap();
         conn.execute(
@@ -1168,7 +1201,10 @@ fn bind_recovers_paused_and_expired_with_token_clean_db_skips_bak_and_tz_snapsho
                 params![acc.id],
             )
             .unwrap();
+        conn.execute_batch("PRAGMA user_version = 4").unwrap();
     }
+    drop(db);
+    let db = QwitchDatabase::open(&db_path).expect("reopen db for v5 migration");
     let latest_mixed = db.get_account_summary(&acc.id).unwrap();
     assert_eq!(
         latest_mixed

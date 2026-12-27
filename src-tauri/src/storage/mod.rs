@@ -568,7 +568,7 @@ impl QwitchDatabase {
         )?;
         if prior_version < 5 {
             // 归一化存量 quota_snapshots.fetched_at 为标准 UTC RFC3339（...Z），
-            // 确保去掉 julianday(...) 后字典序仍严格等价于时间序，从而直接命中 idx_quota_account。
+            // 确保查询按 fetched_at 字典序排序时等价于时间序，从而命中 idx_quota_account。
             let non_utc: Vec<(String, String)> = {
                 let mut stmt = conn.prepare(
                     "SELECT id, fetched_at FROM quota_snapshots WHERE fetched_at NOT LIKE '%Z'",
@@ -1267,7 +1267,7 @@ impl QwitchDatabase {
              LEFT JOIN quota_snapshots q ON q.id = (
                  SELECT q2.id FROM quota_snapshots q2
                  WHERE q2.account_id = a.id
-                 ORDER BY julianday(q2.fetched_at) DESC, q2.fetched_at DESC, q2.rowid DESC
+                 ORDER BY q2.fetched_at DESC, q2.rowid DESC
                  LIMIT 1
              )
              WHERE a.id = ?1",
@@ -1299,11 +1299,11 @@ impl QwitchDatabase {
                  LEFT JOIN quota_snapshots q ON q.id = (
                      SELECT q2.id FROM quota_snapshots q2
                      WHERE q2.account_id = a.id
-                     ORDER BY julianday(q2.fetched_at) DESC, q2.fetched_at DESC, q2.rowid DESC
+                     ORDER BY q2.fetched_at DESC, q2.rowid DESC
                      LIMIT 1
                  )
                  WHERE a.tool_id = ?1
-                 ORDER BY a.is_active_on_client DESC, julianday(a.created_at) ASC, a.rowid ASC",
+                 ORDER BY a.is_active_on_client DESC, a.created_at ASC, a.rowid ASC",
             )?;
                 let rows = stmt.query_map(params![tid], map_account_row)?;
                 for row in rows {
@@ -1320,10 +1320,10 @@ impl QwitchDatabase {
                  LEFT JOIN quota_snapshots q ON q.id = (
                      SELECT q2.id FROM quota_snapshots q2
                      WHERE q2.account_id = a.id
-                     ORDER BY julianday(q2.fetched_at) DESC, q2.fetched_at DESC, q2.rowid DESC
+                     ORDER BY q2.fetched_at DESC, q2.rowid DESC
                      LIMIT 1
                  )
-                 ORDER BY a.tool_id ASC, a.is_active_on_client DESC, julianday(a.created_at) ASC, a.rowid ASC",
+                 ORDER BY a.tool_id ASC, a.is_active_on_client DESC, a.created_at ASC, a.rowid ASC",
             )?;
                 let rows = stmt.query_map([], map_account_row)?;
                 for row in rows {

@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 /**
- * UI 性能审计（Windows WebView2 定向）
+ * UI 审计（Windows WebView2 性能红线 + 暗色 hover 覆盖）
  * ---------------------------------------------------------------------------
- * Qwitch 在 macOS（WKWebView）上跑得动、在 Windows（WebView2）上卡，
- * 根因不是业务逻辑，而是若干「视觉上几乎看不见、GPU 上却很贵」的写法。
- * 这份脚本把已经定位过的四类反模式固化成可执行的检查，
- * 让「不引入新的卡顿」成为 CI/提交前可验证的事实，而不是靠记忆。
+ * 1. 性能：Qwitch 在 macOS（WKWebView）上跑得动、在 Windows（WebView2）上卡，
+ *    根因不是业务逻辑，而是若干「视觉上几乎看不见、GPU 上却很贵」的写法。
+ *    这份脚本把已经定位过的四类反模式固化成可执行的检查，
+ *    让「不引入新的卡顿」成为 CI/提交前可验证的事实，而不是靠记忆。
+ * 2. 暗色 hover（R7）：暗色变体是零特异性的 :where(.dark, .dark *)，浅色 hover:*
+ *    会压过 dark:*。浅色 hover 必须配对同属性的 dark:hover:*。
  *
  * 用法：
  *   node scripts/ui-perf-audit.mjs            # 扫描 src/
@@ -110,6 +112,64 @@ const violations = [];
 const scanned = [];
 
 /**
+ * R7 单独实现：必须按「同一个类名串」判断是否已有暗色 hover 覆盖，
+ * 不能逐行匹配——多行模板字符串里暗色类常与浅色类写在不同行上。
+ *
+ * 根因：暗色变体定义为 `@custom-variant dark (&:where(.dark, .dark *))`，特异性为 0；
+ * 浅色 `hover:bg-white`（0,2,0）会压过 `dark:bg-*`（0,1,0），暗色下 hover 直接变白底 / 深字。
+ * 凡浅色 hover 背景 / 文字 / 描边，必须在同一个类名串里显式写同属性的 `dark:hover:*`。
+ * 半透明叠层（如 hover:bg-white/15、hover:bg-rose-500/10）在暗色下仍然成立，不在此列。
+ */
+const DARK_HOVER_RULE = {
+  id: "R7",
+  title: "浅色 hover 缺少暗色覆盖",
+  hint: "暗色变体是零特异性的 :where(.dark, .dark *)，浅色 hover:* 会压过 dark:* 把背景 / 文字 / 描边打回浅色。请为同一个类名串补上同属性的 dark:hover:*。",
+};
+
+const LIGHT_HOVER_PATTERNS = [
+  [
+    "bg",
+    /(?<!dark:)(?<!group-)(?<!dark:group-)hover:bg-(?:white|(?:zinc|gray|slate|neutral|stone|brand|amber|emerald|rose|sky|blue|red|teal|cyan|indigo|purple|violet|orange|lime|green|yellow)-(?:50|100|200))(?![-\w/])/g,
+  ],
+  [
+    "text",
+    /(?<!dark:)(?<!group-)(?<!dark:group-)hover:text-(?:black|(?:zinc|gray|slate|neutral|stone)-(?:600|700|800|900|950)|brand-(?:600|700|800|900|950))(?![-\w/])/g,
+  ],
+  [
+    "border",
+    /(?<!dark:)(?<!group-)(?<!dark:group-)hover:border-(?:white|(?:zinc|gray|slate|neutral|stone)-(?:200|300)|brand-(?:200|300))(?![-\w/])/g,
+  ],
+];
+
+const STRING_LITERAL_RE = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
+
+/** 返回同一个类名串里缺少 dark:hover 对应项的浅色 hover 工具类。 */
+function findUncoveredLightHover(code) {
+  const hits = [];
+  for (const match of code.matchAll(STRING_LITERAL_RE)) {
+    const literal = match[0];
+    const missing = [];
+    for (const [prop, pattern] of LIGHT_HOVER_PATTERNS) {
+      const tokens = literal.match(pattern);
+      if (!tokens) continue;
+      if (
+        literal.includes(`dark:hover:${prop}-`) ||
+        literal.includes(`dark:group-hover:${prop}-`)
+      ) {
+        continue;
+      }
+      missing.push(...tokens);
+    }
+    if (missing.length === 0) continue;
+    hits.push({
+      line: code.slice(0, match.index).split("\n").length,
+      tokens: [...new Set(missing)],
+    });
+  }
+  return hits;
+}
+
+/**
  * 去掉注释再匹配——注释里出现「filter: blur()」是设计说明，不是代码。
  * 用空格替换而非删除，保证行号不变，报告仍然可点击定位。
  */
@@ -202,6 +262,15 @@ for (const file of scanned) {
       violations.push({ rule, rel, line: i + 1, text: line.trim() });
     });
   }
+  for (const hit of findUncoveredLightHover(code)) {
+    const lineText = code.split("\n")[hit.line - 1]?.trim() ?? "";
+    violations.push({
+      rule: DARK_HOVER_RULE,
+      rel,
+      line: hit.line,
+      text: `${hit.tokens.join(" ")}  ← ${lineText}`,
+    });
+  }
 }
 
 // 过期登记：本次扫描一次都没用上的例外，说明对应代码已经不存在或换了写法。
@@ -225,7 +294,7 @@ if (allowProblems.length > 0) {
 }
 
 if (violations.length === 0) {
-  console.log("✅ 未发现性能反模式。\n");
+  console.log("✅ 未发现 UI 反模式（性能红线 / 暗色 hover 覆盖）。\n");
   process.exit(0);
 }
 

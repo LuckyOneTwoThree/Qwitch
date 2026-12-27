@@ -319,6 +319,18 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_egress_profiles_skip_disabled_plugins() {
+        let mut registry = PluginRegistry::new_with_builtins();
+        registry
+            .set_enabled("trae_cn", false)
+            .expect("disable trae");
+        let snapshot = registry.build_snapshot(1);
+        assert!(snapshot.disabled.contains("trae_cn"));
+        assert!(!snapshot.egress_profiles.contains_key("trae_cn"));
+        assert!(snapshot.egress_profiles.contains_key("workbuddy"));
+    }
+
+    #[test]
     fn publish_replaces_snapshot_and_tracks_disabled_plugins() {
         // 全局快照是进程级共享状态：只停用本用例新建的测试专用插件并走守卫发布，
         // 结束后还原，避免并行网关/引导测试读到「trae_cn 被停用」的临时状态。

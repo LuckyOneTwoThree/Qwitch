@@ -1525,7 +1525,7 @@ pub(super) async fn handle_http_connection(
                         model: plan.effective_model.clone(),
                         tier: Some(cand.tier),
                         outcome: RoutingAttemptOutcome::HttpError,
-                        latency_ms: 0,
+                        latency_ms: None,
                         detail: format!("ERR_GATEWAY_CREDENTIAL_READ_FAILED|{err}"),
                     });
                     continue;

@@ -123,9 +123,11 @@ jobs:
       - name: Rust 依赖漏洞扫描
         uses: taiki-e/install-action@cargo-audit
       - name: Rust dependency audit
-        # 与 ci.yml 的 audit job 保持同一口径：RUSTSEC-2024-0429 (glib 0.18.5) 为 tauri 2.x
-        # Linux gtk 传递依赖，不涉及 macOS/Windows 且未调用 VariantStrIter
-        run: cargo audit --file src-tauri/Cargo.lock --ignore RUSTSEC-2024-0429
+        # 与 ci.yml 的 audit job 保持同一口径：
+        # - RUSTSEC-2024-0429 (glib 0.18.5) 为 tauri 2.x Linux gtk 传递依赖，不涉及 macOS/Windows 且未调用 VariantStrIter
+        # - RUSTSEC-2026-0724 (zbus 5.19.0) 为 Linux D-Bus 单实例 / 文件对话框传递依赖，补丁仅提供
+        #   semver 不兼容的 >=6.9.0，上游升级前暂豁免；macOS/Windows 构建不编译
+        run: cargo audit --file src-tauri/Cargo.lock --ignore RUSTSEC-2024-0429 --ignore RUSTSEC-2026-0724
 
   # macOS 的 arm64 与 x64 必须落在同一个 job 里串行构建：
   # 该账号的 macOS 并发额度只有 1，拆成两个 job 会互相抢机器，

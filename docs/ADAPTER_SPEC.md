@@ -340,6 +340,6 @@ Cookies、分区属性、sdk_storage）。要新增账号，必须在该账号�
 外部插件（子进程 NDJSON JSON-RPC）的协议细节、manifest 字段与兼容判定**不在本文重复**，唯一权威源是 [插件化与入口/出口自动适配架构设计](PLUGIN_ARCHITECTURE_DESIGN.md)。
 
 - manifest 的 schema 版本以 `src-tauri/src/plugins/mod.rs` 的 `MANIFEST_SCHEMA_VERSION` 为准；
-- v2 子进程插件的 RPC 方法集、帧格式与超时以 `src-tauri/src/plugins/subprocess.rs` 为准（账号域方法为 `account.*`）；旧 v1 外部适配器桥 `src-tauri/src/adapter/external.rs` 仍沿用 `import_local` / `parse_manual_token` / `inspect_quota` / `claim_daily` / `apply_session` / `refresh_credential` 等方法；
+- v2 子进程插件的 RPC 方法集、帧格式与超时以 `src-tauri/src/plugins/subprocess.rs` 为准（账号域方法为 `account.*`）；旧 v1 外部适配器桥 `src-tauri/src/adapter/external.rs` 仅调用 `import_local` / `parse_manual_token` / `inspect_quota` / `claim_daily` / `apply_session`，未实现 `refresh_credential` / `backup_session` / `restore_session` / `detect_local_active_uid`（沿用 trait 默认实现）；v2 子进程插件的 `detect_local_active_uid` / `detect_local_logged_out` 目前也恒返回 `None`（同步上下文无法 RPC），外部插件账号不会显示「本机使用中」；
 - 内置厂商的 `EgressProfile` 实例见 `src-tauri/src/providers/<tool_id>/manifest.rs`。
 

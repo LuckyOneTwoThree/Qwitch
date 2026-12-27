@@ -206,7 +206,7 @@ export function AccountsToolbar({
   {/* 紧凑单行指标条：4 项指标收敛为一体式分层条带，去掉独立卡片阴影，保留底部指示线 */}
   <section
     aria-label={t("dashboard.scopeMetricsAria")}
-    className="grid grid-cols-2 divide-y divide-zinc-900/[0.06] overflow-hidden rounded-xl border border-zinc-900/[0.06] bg-white/80 @3xl:grid-cols-4 @3xl:divide-x @3xl:divide-y-0 dark:divide-white/[0.06] dark:border-white/[0.06] dark:bg-white/[0.025]"
+    className="grid w-full max-w-[1180px] grid-cols-2 divide-y divide-zinc-900/[0.06] overflow-hidden rounded-xl border border-zinc-900/[0.06] bg-white/80 @3xl:grid-cols-4 @3xl:divide-x @3xl:divide-y-0 dark:divide-white/[0.06] dark:border-white/[0.06] dark:bg-white/[0.025]"
   >
     <button
       type="button"

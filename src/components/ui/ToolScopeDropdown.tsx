@@ -73,7 +73,7 @@ export const ToolScopeDropdown = React.memo(function ToolScopeDropdown({
         className={`inline-flex h-[30px] items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-medium shadow-2xs transition ${
           activeToolId
             ? "border-brand-500/35 bg-white text-zinc-900 dark:border-brand-400/35 dark:bg-zinc-800/90 dark:text-zinc-50"
-            : "border-zinc-200/80 bg-white text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900 dark:border-white/[0.09] dark:bg-white/[0.05] dark:text-zinc-200 dark:hover:border-white/[0.15] dark:hover:bg-white/[0.08]"
+            : "border-zinc-200/80 bg-white text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900 dark:border-white/[0.09] dark:bg-white/[0.05] dark:text-zinc-200 dark:hover:border-white/[0.15] dark:hover:bg-white/[0.08] dark:hover:text-zinc-50"
         }`}
       >
         {activeToolId && activeToolName ? (

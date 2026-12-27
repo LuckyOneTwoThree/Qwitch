@@ -596,9 +596,12 @@ export function SettingsView({
           抵消：未滚动与已吸顶两个状态下标签栏的 y 坐标完全一致。
           这里的 12px 与 main 的 `py-3` 强耦合，改动 main 内边距需同步这里。 */}
       <div className="sticky top-[-12px] z-20 -mx-4 -mt-3 bg-[var(--surface-canvas)] px-4 pt-3 pb-2">
+        {/* 外层容器 = 主区可用宽度：标签栏与内容列共用同一套宽度策略，
+            容器 ≥1360px 时从 1040 放宽到 1600（见下方内容列注释）。 */}
+        <div className="@container">
         <nav
           aria-label={t("settings.navAria")}
-          className="@container surface-card mx-auto flex w-full max-w-[880px] flex-wrap items-center justify-between gap-x-4 gap-y-2 p-1.5"
+          className="@container surface-card mx-auto flex w-full max-w-[1040px] flex-wrap items-center justify-between gap-x-4 gap-y-2 p-1.5 @min-[1360px]:max-w-[1600px]"
         >
         <div
           ref={tabListRef}
@@ -671,13 +674,14 @@ export function SettingsView({
           </span>
         </div>
         </nav>
+        </div>
       </div>
 
-      {/* 限宽居中：宽屏下标签与右侧控件原本相距 1100px+，视线要横跨整个窗口才能配对。
-          880px 是「标签 + 说明 + 控件」三者在一次注视内可读的上限。
-          面板列与上面的标签栏共用同一个 max-w，居中对齐。 */}
-      <div className="mx-auto w-full max-w-[880px]">
-        <div className="mt-4">
+      {/* 宽度自适应：窄屏限宽 1040px，保证「标签 + 说明 + 控件」一次注视可读；
+          主区容器 ≥1360px 时放宽到 1600px，标签页的分组卡片改双列（见 .settings-sections），
+          避免大屏下内容缩成居中的一条窄带。面板列与上方标签栏共用同一套宽度。 */}
+      <div className="@container">
+        <div className="mx-auto mt-4 w-full max-w-[1040px] @min-[1360px]:max-w-[1600px]">
         {displayTab === "general" && (
           <div
             role="tabpanel"
@@ -685,7 +689,7 @@ export function SettingsView({
             aria-labelledby="settings-tab-general"
             data-scene-root
             aria-hidden={activeTab === displayTab ? undefined : true}
-            className="space-y-5"
+            className="settings-sections"
           >
             <section className="space-y-2">
               <GroupHeading icon={<Palette className="h-3.5 w-3.5" aria-hidden="true" />}>
@@ -875,7 +879,7 @@ export function SettingsView({
             aria-labelledby="settings-tab-automation"
             data-scene-root
             aria-hidden={activeTab === displayTab ? undefined : true}
-            className="space-y-5"
+            className="settings-sections"
           >
             <section className="space-y-2">
               <GroupHeading icon={<Timer className="h-3.5 w-3.5" aria-hidden="true" />}>

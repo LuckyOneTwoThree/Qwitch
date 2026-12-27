@@ -313,7 +313,7 @@ export function PoolSimulationModal({
                       className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-left font-mono text-label-xs transition ${
                         active
                           ? "border-brand-500 tone-brand font-semibold dark:border-brand-400/60"
-                          : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300"
+                          : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
                       }`}
                     >
                       <span>{item.modelId}</span>

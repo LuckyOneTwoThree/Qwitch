@@ -393,7 +393,7 @@ function PlanSourceIconBar({
       aria-label="Upstream sources"
       className="shrink-0 border-b border-zinc-200/70 bg-white/80 px-3.5 py-2 dark:border-white/[0.06] dark:bg-[var(--surface-card)]/75"
     >
-      <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2">
+      <div className="flex w-full flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {subItems.map(renderSourceButton)}
           {hasBothGroups && (
@@ -994,7 +994,7 @@ export function RoutingPlansWorkspace({
                 className={`inline-flex h-7 shrink-0 items-center gap-2 rounded-lg border px-2 text-xs font-medium whitespace-nowrap transition ${
                   linkedAgentsExpanded
                     ? "border-brand-500/70 bg-brand-600 text-white shadow-xs dark:border-brand-400/60 dark:bg-brand-600"
-                    : "border-zinc-200/90 bg-white text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 dark:border-zinc-700/80 dark:bg-zinc-900/70 dark:text-zinc-200 dark:hover:border-zinc-600"
+                    : "border-zinc-200/90 bg-white text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 dark:border-zinc-700/80 dark:bg-zinc-900/70 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-zinc-800/70"
                 }`}
               >
                 {boundAgents.length > 0 && (
@@ -1142,7 +1142,7 @@ export function RoutingPlansWorkspace({
                         type="button"
                         data-testid="empty-assets-goto-accounts"
                         onClick={() => onNavigate("all")}
-                        className="group flex flex-col justify-between gap-3 rounded-xl border border-brand-300/75 bg-brand-50/55 p-3.5 transition-colors hover:border-brand-400 hover:bg-brand-50/90 dark:border-brand-500/35 dark:bg-brand-950/30 dark:hover:border-brand-400/55"
+                        className="group flex flex-col justify-between gap-3 rounded-xl border border-brand-300/75 bg-brand-50/55 p-3.5 transition-colors hover:border-brand-400 hover:bg-brand-50/90 dark:border-brand-500/35 dark:bg-brand-950/30 dark:hover:border-brand-400/55 dark:hover:bg-brand-950/50"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-500/15 text-brand-700 dark:bg-brand-500/20 dark:text-brand-300">
@@ -1167,7 +1167,7 @@ export function RoutingPlansWorkspace({
                         type="button"
                         data-testid="empty-assets-goto-api"
                         onClick={() => onNavigate("api_assets")}
-                        className="group flex flex-col justify-between gap-3 rounded-xl border border-zinc-200/85 bg-white p-3.5 transition-colors hover:border-zinc-300 hover:bg-zinc-50/80 dark:border-white/[0.08] dark:bg-zinc-900/50 dark:hover:border-white/[0.15]"
+                        className="group flex flex-col justify-between gap-3 rounded-xl border border-zinc-200/85 bg-white p-3.5 transition-colors hover:border-zinc-300 hover:bg-zinc-50/80 dark:border-white/[0.08] dark:bg-zinc-900/50 dark:hover:border-white/[0.15] dark:hover:bg-zinc-900/80"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
@@ -1209,7 +1209,9 @@ export function RoutingPlansWorkspace({
                 ref={editorScrollRef}
                 className="@container min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
               >
-                <div className="mx-auto max-w-5xl space-y-2.5 px-3.5 py-2.5 pb-6">
+                {/* 内容列跟随编辑区全宽：大屏下模型/账号网格自动增加列数，
+                    不再用居中限宽列把内容缩成一条窄带。 */}
+                <div className="w-full space-y-2.5 px-3.5 py-2.5 pb-6">
                   {activeTab === "models" ? (
                     /* Tab 1: Model Catalog */
                     <div className="space-y-2.5" data-testid="plan-models-panel">
@@ -1283,7 +1285,7 @@ export function RoutingPlansWorkspace({
                                   type="button"
                                   onClick={() => setModelSearch("")}
                                   aria-label={t("common.clear")}
-                                  className="absolute right-1.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600"
+                                  className="absolute right-1.5 top-1/2 -translate-y-1/2 text-zinc-400 transition-colors hover:text-zinc-600 dark:hover:text-zinc-300"
                                 >
                                   <X className="h-3 w-3" />
                                 </button>
@@ -1388,7 +1390,7 @@ export function RoutingPlansWorkspace({
                             )}
                           </div>
                         ) : (
-                          <div className="grid grid-cols-1 gap-1.5 @lg:grid-cols-2 @4xl:grid-cols-3">
+                          <div className="grid gap-1.5 [grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))]">
                             {filteredModels.map((opt) => {
                               const checked = activeToolEnabledSet.has(opt.id);
                               const specText = formatModelSpec(opt);
@@ -1403,7 +1405,7 @@ export function RoutingPlansWorkspace({
                                   className={`group flex items-start gap-2 rounded-lg border px-2.5 py-2 text-left transition ${
                                     checked
                                       ? "border-brand-400/75 bg-brand-50/55 shadow-2xs dark:border-brand-500/50 dark:bg-brand-950/35"
-                                      : "border-zinc-200/80 bg-zinc-50/50 hover:border-zinc-300 hover:bg-white dark:border-zinc-800 dark:bg-zinc-900/40 dark:hover:border-zinc-700"
+                                      : "border-zinc-200/80 bg-zinc-50/50 hover:border-zinc-300 hover:bg-white dark:border-zinc-800 dark:bg-zinc-900/40 dark:hover:border-zinc-700 dark:hover:bg-zinc-800/60"
                                   }`}
                                 >
                                   <span
@@ -1588,7 +1590,7 @@ export function RoutingPlansWorkspace({
                         )}
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 gap-2 @2xl:grid-cols-2">
+                      <div className="grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(min(380px,100%),1fr))]">
                         {activeToolAccounts.map((acc, idx) => {
                           const isPrimary = idx === 0;
                           const quotaStr = localizedQuotaText(acc, t);

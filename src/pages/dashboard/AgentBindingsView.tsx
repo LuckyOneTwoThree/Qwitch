@@ -574,7 +574,7 @@ Custom Model ID: ${effectiveCustomWire}`;
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
               gateway.running
                 ? "border-emerald-500/30 tone-success tone-interactive"
-                : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400"
+                : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
             }`}
           >
             <span
@@ -589,7 +589,7 @@ Custom Model ID: ${effectiveCustomWire}`;
           <button
             type="button"
             onClick={() => setPortModalOpen(true)}
-            className="rounded-lg border border-zinc-200/80 bg-zinc-50 px-2 py-1 font-mono text-label-xs text-zinc-700 transition hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
+            className="rounded-lg border border-zinc-200/80 bg-zinc-50 px-2 py-1 font-mono text-label-xs text-zinc-700 transition hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-700"
           >
             :{gateway.port}
           </button>
@@ -736,7 +736,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                         type="button"
                         onClick={() => setAgentSearch("")}
                         aria-label={t("common.clear")}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 transition-colors hover:text-zinc-600 dark:hover:text-zinc-300"
                       >
                         <X className="h-3 w-3" />
                       </button>
@@ -902,7 +902,9 @@ Custom Model ID: ${effectiveCustomWire}`;
               className="@container min-h-0 min-w-0 flex-1 overflow-x-hidden bg-[var(--surface-canvas)] @3xl:overflow-y-auto"
               data-testid="agent-detail-panel"
             >
-              <div className="mx-auto max-w-5xl space-y-3 p-3.5 pb-6">
+              {/* 内容列跟随详情区全宽：大屏下方案 / 模型网格自动增加列数，
+                  不再用居中限宽列把内容缩成一条窄带。 */}
+              <div className="w-full space-y-3 p-3.5 pb-6">
               {/* 1. Agent Header Bar */}
               <div className="surface-card space-y-2.5 p-3.5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1185,7 +1187,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                 </div>
 
                 <div
-                  className="grid grid-cols-1 gap-2.5 @lg:grid-cols-2 @4xl:grid-cols-3"
+                  className="grid gap-2.5 [grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))]"
                   role="radiogroup"
                   aria-label={t("agents.plan.selectAria", {
                     agent: getAgentDisplayName(activeBinding.agentId, activeBinding.name),
@@ -1360,7 +1362,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                     </button>
                   </div>
                 ) : modelVendorGroups.length === 0 ? (
-                  <div className="grid grid-cols-1 gap-2 @lg:grid-cols-2 @4xl:grid-cols-3">
+                  <div className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))]">
                     {activeExposedModels.map(renderEffectiveModelCard)}
                   </div>
                 ) : (
@@ -1400,7 +1402,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                             </span>
                           </button>
                           {!collapsed && (
-                            <div className="grid grid-cols-1 gap-2 pl-4 @lg:grid-cols-2 @4xl:grid-cols-3">
+                            <div className="grid gap-2 pl-4 [grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))]">
                               {group.items.map(renderEffectiveModelCard)}
                             </div>
                           )}

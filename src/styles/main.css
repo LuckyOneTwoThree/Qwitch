@@ -556,6 +556,25 @@
   .settings-row:last-child {
     padding-bottom: 0.25rem;
   }
+  /* 设置分组列：窄容器单列，保持「标签 + 说明 + 控件」的可读行宽；
+     主区容器足够宽时改双列，把横向空间用起来。用 CSS multi-column 而不是 grid：
+     各分组卡片高度差异大，grid 按行对齐会在短卡下方留出整块空白。 */
+  .settings-sections {
+    columns: 1;
+    column-gap: 1.25rem;
+  }
+  .settings-sections > section {
+    break-inside: avoid;
+    margin-bottom: 1.25rem;
+  }
+  .settings-sections > section:last-child {
+    margin-bottom: 0;
+  }
+  @container (min-width: 1360px) {
+    .settings-sections {
+      columns: 2;
+    }
+  }
   /* 危险操作行：左侧一条玫红标记，把破坏性操作与普通设置在视觉上隔开 */
   .settings-row-danger {
     border-left: 2px solid var(--color-rose-500);

@@ -1292,7 +1292,7 @@ export function TrayPopover({
               <button
                 type="button"
                 onClick={() => onOpenMain?.()}
-                className="flex w-full items-center justify-between gap-2 rounded-xl border border-dashed border-zinc-900/[0.1] bg-white/80 px-3 py-2 text-left text-label-xs text-zinc-600 transition hover:border-zinc-900/[0.18] hover:bg-white hover:text-zinc-900 dark:border-white/[0.1] dark:bg-white/[0.03] dark:text-zinc-400 dark:hover:border-white/[0.18] dark:hover:text-zinc-200"
+                className="flex w-full items-center justify-between gap-2 rounded-xl border border-dashed border-zinc-900/[0.1] bg-white/80 px-3 py-2 text-left text-label-xs text-zinc-600 transition hover:border-zinc-900/[0.18] hover:bg-white hover:text-zinc-900 dark:border-white/[0.1] dark:bg-white/[0.03] dark:text-zinc-400 dark:hover:border-white/[0.18] dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
               >
                 <span className="truncate">
                   {t("tray.unimportedTools", { names: emptyToolNames.join(" · ") })}

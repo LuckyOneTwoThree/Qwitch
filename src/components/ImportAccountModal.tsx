@@ -476,7 +476,7 @@ export function ImportAccountModal({
                         ? "cursor-not-allowed border-zinc-100 bg-zinc-50 text-zinc-400 dark:border-zinc-800/60 dark:bg-zinc-900/40 dark:text-zinc-500"
                         : active
                           ? "border-brand-700 bg-brand-50 text-brand-900 ring-1 ring-brand-700/10 dark:border-brand-300 dark:bg-brand-500/10 dark:text-brand-100 dark:ring-brand-300/10"
-                          : "border-zinc-200 text-zinc-700 hover:border-zinc-300 dark:border-zinc-700 dark:text-zinc-200"
+                          : "border-zinc-200 text-zinc-700 hover:border-zinc-300 dark:border-zinc-700 dark:text-zinc-200 dark:hover:border-zinc-600"
                     }`}
                   >
                     <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold">
@@ -505,7 +505,7 @@ export function ImportAccountModal({
                   className={`rounded-lg border px-2.5 py-2 text-left text-xs transition ${
                     profileMode === "default"
                       ? "border-brand-700 bg-brand-50 text-brand-900 ring-1 ring-brand-700/10 dark:border-brand-300 dark:bg-brand-500/10 dark:text-brand-100 dark:ring-brand-300/10"
-                      : "border-zinc-200 text-zinc-600 hover:border-zinc-300 dark:border-zinc-700 dark:text-zinc-300"
+                      : "border-zinc-200 text-zinc-600 hover:border-zinc-300 dark:border-zinc-700 dark:text-zinc-300 dark:hover:border-zinc-600"
                   }`}
                 >
                   {t("import.profileDefault")}
@@ -530,7 +530,7 @@ export function ImportAccountModal({
                   className={`rounded-lg border px-2.5 py-2 text-left text-xs transition ${
                     profileMode === "device"
                       ? "border-brand-700 bg-brand-50 text-brand-900 ring-1 ring-brand-700/10 dark:border-brand-300 dark:bg-brand-500/10 dark:text-brand-100 dark:ring-brand-300/10"
-                      : "border-zinc-200 text-zinc-600 hover:border-zinc-300 dark:border-zinc-700 dark:text-zinc-300"
+                      : "border-zinc-200 text-zinc-600 hover:border-zinc-300 dark:border-zinc-700 dark:text-zinc-300 dark:hover:border-zinc-600"
                   }`}
                 >
                   {t("import.profileDevice")}

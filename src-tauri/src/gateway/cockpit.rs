@@ -3805,7 +3805,7 @@ mod tests {
             fallback_agent_speeds: None,
         };
         let snap = compute_cockpit_snapshot(
-            &[pool.clone()],
+            std::slice::from_ref(&pool),
             &bindings,
             &accounts,
             &AppSettingsDto::default(),

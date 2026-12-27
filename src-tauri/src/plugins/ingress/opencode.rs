@@ -613,12 +613,12 @@ mod tests {
             probes.set(n);
             format!("2.{n}.0")
         };
-        assert_eq!(cache.get(start, Duration::from_secs(300), &probe), "2.1.0");
+        assert_eq!(cache.get(start, Duration::from_secs(300), probe), "2.1.0");
         assert_eq!(
             cache.get(
                 start + Duration::from_secs(10),
                 Duration::from_secs(300),
-                &probe
+                probe
             ),
             "2.1.0"
         );
@@ -627,7 +627,7 @@ mod tests {
             cache.get(
                 start + Duration::from_secs(301),
                 Duration::from_secs(300),
-                &probe
+                probe
             ),
             "2.2.0"
         );

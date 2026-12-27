@@ -16,7 +16,11 @@ pub fn manifest() -> PluginManifest {
             // Compliance boundary: explicitly non-routable in cross-tool gateway pools
             // to respect Anthropic Consumer Terms of Service.
             wire_protocols: Vec::new(),
-            auth_methods: vec![AuthMethod::LocalImport, AuthMethod::TokenPaste],
+            auth_methods: vec![
+                AuthMethod::LocalImport,
+                AuthMethod::WebviewOauth,
+                AuthMethod::TokenPaste,
+            ],
             account_capabilities: EgressAccountCapabilities {
                 supports_quota_query: true,
                 supports_daily_claim: false,

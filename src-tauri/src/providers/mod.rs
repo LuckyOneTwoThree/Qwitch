@@ -214,4 +214,48 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn provider_manifest_and_adapter_capabilities_stay_in_sync() {
+        for provider in all() {
+            let manifest = (provider.manifest)();
+            let profile = manifest
+                .egress_profile
+                .expect("builtin egress manifest must declare egress_profile");
+            let adapter = (provider.adapter)(Arc::new(crate::platform::NativePlatformHost));
+            let adapter_caps = adapter.manifest().capabilities.clone();
+            let egress_caps = profile.account_capabilities;
+
+            assert_eq!(
+                profile.auth_methods, adapter_caps.auth_methods,
+                "{} auth_methods",
+                provider.id
+            );
+            assert_eq!(
+                egress_caps.supports_quota_query, adapter_caps.supports_quota_query,
+                "{} supports_quota_query",
+                provider.id
+            );
+            assert_eq!(
+                egress_caps.supports_daily_claim, adapter_caps.supports_daily_claim,
+                "{} supports_daily_claim",
+                provider.id
+            );
+            assert_eq!(
+                egress_caps.supports_client_switch, adapter_caps.supports_client_switch,
+                "{} supports_client_switch",
+                provider.id
+            );
+            assert_eq!(
+                egress_caps.claim_requires_client_switch, adapter_caps.claim_requires_client_switch,
+                "{} claim_requires_client_switch",
+                provider.id
+            );
+            assert_eq!(
+                egress_caps.supports_multi_instance, adapter_caps.supports_multi_instance,
+                "{} supports_multi_instance",
+                provider.id
+            );
+        }
+    }
 }

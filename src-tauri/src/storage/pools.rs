@@ -868,7 +868,7 @@ impl QwitchDatabase {
                 is_active_on_client: cand.is_active_on_client,
                 account_status: Some(cand.account_status.clone()),
                 code_arts_mode: cand.code_arts_mode,
-                last_latency_ms: Some(520 + (built_members.len() as u64) * 65),
+                last_latency_ms: None,
             });
         }
 
@@ -1100,7 +1100,7 @@ impl QwitchDatabase {
             };
             tx.execute(
                 "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled, last_latency_ms)
-                 VALUES (?1, ?2, ?3, '[]', ?4, ?5, 1, 520)",
+                 VALUES (?1, ?2, ?3, '[]', ?4, ?5, 1, NULL)",
                 params![mid, DEFAULT_PLAN_ID, cand.account_id, tier.as_str(), (idx + 1) as i64],
             )?;
         }
@@ -1216,7 +1216,7 @@ impl QwitchDatabase {
                 is_active_on_client: cand.is_active_on_client,
                 account_status: Some(cand.account_status.clone()),
                 code_arts_mode: cand.code_arts_mode,
-                last_latency_ms: Some(520),
+                last_latency_ms: None,
             });
         }
 
@@ -2180,7 +2180,7 @@ impl QwitchDatabase {
                 is_active_on_client: cand.is_active_on_client,
                 account_status: Some(cand.account_status.clone()),
                 code_arts_mode: cand.code_arts_mode,
-                last_latency_ms: Some(520),
+                last_latency_ms: None,
             });
         }
 
@@ -3708,6 +3708,68 @@ mod tests {
     }
 
     #[test]
+    fn newly_created_pool_members_do_not_fabricate_latency() {
+        let (db, key, dir) = temp_db("no_fake_latency");
+        let wb = seed_account(&db, &key, "workbuddy", "wb_latency", "WB");
+
+        let default_id = db.ensure_default_plan(&key).expect("default plan");
+        let pools = db.list_pools(&key, &HashMap::new()).expect("list");
+        let default_pool = pools
+            .iter()
+            .find(|p| p.id == default_id)
+            .expect("default pool");
+        assert!(default_pool
+            .members
+            .iter()
+            .all(|m| m.last_latency_ms.is_none()));
+
+        let pool = db
+            .create_pool(
+                &key,
+                &CreatePoolInput {
+                    id: None,
+                    name: "Latency Pool".into(),
+                    description: String::new(),
+                    scene_tag: "Coding".into(),
+                    strategy: PoolStrategy::Order,
+                    affinity_mode: AffinityMode::AutoCache,
+                    skip_active_client_account: false,
+                    cooldown_seconds: 60,
+                    auto_refresh_on_401: false,
+                    fallback_api_key_enabled: false,
+                    members: vec![CreatePoolMemberInput {
+                        account_id: wb.clone(),
+                        supported_models: vec!["deepseek-v4-pro".into()],
+                        tier: MemberTier::T1Primary,
+                    }],
+                    enabled_model_ids: None,
+                },
+            )
+            .expect("create pool");
+        assert!(pool.members.iter().all(|m| m.last_latency_ms.is_none()));
+
+        let plan = db
+            .create_routing_plan(&key, "Latency Plan", "", None)
+            .expect("create plan");
+        assert!(plan.members.iter().all(|m| m.last_latency_ms.is_none()));
+
+        let (dedicated_id, _) = db
+            .ensure_agent_dedicated_pool(&key, TargetAgentId::CodexDesktop)
+            .expect("dedicated pool");
+        let pools = db.list_pools(&key, &HashMap::new()).expect("list");
+        let dedicated = pools
+            .iter()
+            .find(|p| p.id == dedicated_id)
+            .expect("dedicated pool");
+        assert!(dedicated
+            .members
+            .iter()
+            .all(|m| m.last_latency_ms.is_none()));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn increment_pool_stats_resets_on_new_day() {
         let (db, key, dir) = temp_db("statsday");
         let wb = seed_account(&db, &key, "workbuddy", "wb_stats", "WB");
@@ -3984,7 +4046,7 @@ mod tests {
                 model: "m".into(),
                 tier: None,
                 outcome: RoutingAttemptOutcome::Ok,
-                latency_ms: 12,
+                latency_ms: Some(12),
                 detail: "网关实时流式透传成功".into(),
             }],
         };
@@ -4278,7 +4340,7 @@ mod redaction_tests {
             model: "doubao-pro".into(),
             tier: None,
             outcome: RoutingAttemptOutcome::HttpError,
-            latency_ms: 12,
+            latency_ms: Some(12),
             detail: detail.to_string(),
         }
     }

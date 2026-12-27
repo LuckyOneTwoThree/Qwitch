@@ -7311,3 +7311,72 @@ async fn send_minimax_stream_converts_http_200_1008_json_to_429() {
     let body = resp.text().await.expect("body");
     assert!(body.contains("1008"), "{body}");
 }
+
+#[test]
+fn run_simulation_reports_unknown_member_latency_as_none() {
+    let root = std::env::temp_dir().join(format!("qwitch-sim-latency-{}", Uuid::new_v4()));
+    let db = QwitchDatabase::open(&root.join("qwitch.db")).unwrap();
+    let key = [19u8; 32];
+    let acc = db
+        .upsert_account(
+            &key,
+            Some("WB"),
+            &CredentialEnvelope {
+                tool_id: "workbuddy".into(),
+                uid: "u-sim-latency".into(),
+                display_name: Some("WB".into()),
+                display_email: None,
+                payload: CredentialPayload::Token {
+                    access_token: "tok".into(),
+                    refresh_token: None,
+                    expires_at: None,
+                    extra: HashMap::new(),
+                },
+            },
+        )
+        .unwrap();
+    let pool = db
+        .create_pool(
+            &key,
+            &CreatePoolInput {
+                id: None,
+                name: "Sim Latency Pool".into(),
+                description: String::new(),
+                scene_tag: "Coding".into(),
+                strategy: PoolStrategy::Order,
+                affinity_mode: AffinityMode::Off,
+                skip_active_client_account: false,
+                cooldown_seconds: 60,
+                auto_refresh_on_401: false,
+                fallback_api_key_enabled: false,
+                members: vec![CreatePoolMemberInput {
+                    account_id: acc.id,
+                    supported_models: vec!["deepseek-v4-pro".into()],
+                    tier: MemberTier::T1Primary,
+                }],
+                enabled_model_ids: None,
+            },
+        )
+        .unwrap();
+    assert!(pool.members[0].last_latency_ms.is_none());
+
+    let rt = GatewayRuntime::new();
+    let input = crate::domain::RunPoolSimulationInput {
+        agent_id: crate::domain::TargetAgentId::Opencode.into(),
+        pool_id: pool.id.clone(),
+        model_id: "deepseek-v4-pro".into(),
+        prompt: "hi".into(),
+        failure_mode: crate::domain::SimulationFailureMode::None,
+        session_key: None,
+    };
+    let res = rt.run_simulation(&db, &key, &input).expect("simulation");
+    let ok = res
+        .trace
+        .attempts
+        .iter()
+        .find(|a| a.outcome == crate::domain::RoutingAttemptOutcome::Ok)
+        .expect("ok attempt");
+    assert_eq!(ok.latency_ms, None);
+
+    let _ = std::fs::remove_dir_all(&root);
+}

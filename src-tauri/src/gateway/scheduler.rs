@@ -199,7 +199,7 @@ fn collect_for_model(
                 model: target_model.to_string(),
                 tier: Some(m.tier),
                 outcome: RoutingAttemptOutcome::SkippedActive,
-                latency_ms: 1,
+                latency_ms: Some(1),
                 detail: "ERR_GATEWAY_DESKTOP_ACTIVE_SKIP".into(),
             });
             continue;
@@ -214,7 +214,7 @@ fn collect_for_model(
                             model: target_model.to_string(),
                             tier: Some(m.tier),
                             outcome: RoutingAttemptOutcome::SkippedIncompatible,
-                            latency_ms: 0,
+                            latency_ms: Some(0),
                             detail: format!("ERR_GATEWAY_TOOLS_UNSUPPORTED|{}", m.tool_id),
                         });
                         continue;
@@ -228,7 +228,7 @@ fn collect_for_model(
                     model: target_model.to_string(),
                     tier: Some(m.tier),
                     outcome: RoutingAttemptOutcome::SkippedIncompatible,
-                    latency_ms: 0,
+                    latency_ms: Some(0),
                     detail: format!("ERR_GATEWAY_VISION_UNSUPPORTED|{}", m.tool_id),
                 });
                 continue;

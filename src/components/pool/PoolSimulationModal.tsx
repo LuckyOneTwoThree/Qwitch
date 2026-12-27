@@ -489,7 +489,7 @@ export function PoolSimulationModal({
                         )}
                         <span className="font-mono text-label-xs text-zinc-500">{att.model}</span>
                         <span className="font-mono text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400">
-                          {att.latencyMs}ms
+                          {att.latencyMs == null ? "—" : `${att.latencyMs}ms`}
                         </span>
                         {att.outcome === "ok" ? (
                           <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />

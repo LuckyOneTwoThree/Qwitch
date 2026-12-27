@@ -2167,7 +2167,7 @@ impl GatewayRuntime {
                 model: requested_model.clone(),
                 tier: None,
                 outcome: RoutingAttemptOutcome::Cooldown429,
-                latency_ms: 12,
+                latency_ms: Some(12),
                 detail: plan
                     .diagnostic_reason
                     .unwrap_or_else(|| "ERR_GATEWAY_NO_MEMBER".into()),
@@ -2191,7 +2191,7 @@ impl GatewayRuntime {
                             model: effective_model.clone(),
                             tier: Some(first.tier),
                             outcome: RoutingAttemptOutcome::Cooldown429,
-                            latency_ms: 185,
+                            latency_ms: Some(185),
                             detail: format!(
                                 "ERR_GATEWAY_FAILOVER_429|{} / {}s",
                                 first.tier.as_str(),
@@ -2204,7 +2204,7 @@ impl GatewayRuntime {
                             model: effective_model.clone(),
                             tier: Some(second.tier),
                             outcome: RoutingAttemptOutcome::Ok,
-                            latency_ms: second.last_latency_ms.unwrap_or(560),
+                            latency_ms: second.last_latency_ms,
                             detail: format!(
                                 "ERR_GATEWAY_TAKEOVER_OK|{} / {}",
                                 second.tier.as_str(),
@@ -2243,7 +2243,7 @@ impl GatewayRuntime {
                                         model: requested_model.clone(),
                                         tier: Some(only.tier),
                                         outcome: RoutingAttemptOutcome::Cooldown429,
-                                        latency_ms: 180,
+                                        latency_ms: Some(180),
                                         detail: format!(
                                             "ERR_GATEWAY_EXPLICIT_FALLBACK_429|{requested_model} -> {effective_model}"
                                         ),
@@ -2254,7 +2254,7 @@ impl GatewayRuntime {
                                         model: effective_model.clone(),
                                         tier: Some(fb_m.tier),
                                         outcome: RoutingAttemptOutcome::Ok,
-                                        latency_ms: fb_m.last_latency_ms.unwrap_or(520),
+                                        latency_ms: fb_m.last_latency_ms,
                                         detail: format!(
                                             "ERR_GATEWAY_EXPLICIT_FALLBACK_OK|{effective_model}"
                                         ),
@@ -2270,7 +2270,7 @@ impl GatewayRuntime {
                                 model: requested_model.clone(),
                                 tier: Some(only.tier),
                                 outcome: RoutingAttemptOutcome::Cooldown429,
-                                latency_ms: 180,
+                                latency_ms: Some(180),
                                 detail: format!("ERR_GATEWAY_STRICT_MODEL_429|{requested_model}"),
                             });
                         }
@@ -2286,7 +2286,7 @@ impl GatewayRuntime {
                         model: effective_model.clone(),
                         tier: Some(first.tier),
                         outcome: RoutingAttemptOutcome::Refreshed401,
-                        latency_ms: 190,
+                        latency_ms: Some(190),
                         detail: "ERR_GATEWAY_REFRESH_401".into(),
                     });
                     attempts.push(RoutingAttempt {
@@ -2295,7 +2295,7 @@ impl GatewayRuntime {
                         model: effective_model.clone(),
                         tier: Some(first.tier),
                         outcome: RoutingAttemptOutcome::Ok,
-                        latency_ms: first.last_latency_ms.unwrap_or(520),
+                        latency_ms: first.last_latency_ms,
                         detail: format!("ERR_GATEWAY_RETRY_NEW_TOKEN|{effective_model}"),
                     });
                 }
@@ -2313,7 +2313,7 @@ impl GatewayRuntime {
                         model: effective_model.clone(),
                         tier: Some(first.tier),
                         outcome: RoutingAttemptOutcome::Ok,
-                        latency_ms: first.last_latency_ms.unwrap_or(540),
+                        latency_ms: first.last_latency_ms,
                         detail: if plan.used_explicit_fallback {
                             format!("ERR_GATEWAY_PRIMARY_FALLBACK|{effective_model}")
                         } else if plan.cache_affinity_hit {
@@ -2359,7 +2359,7 @@ impl GatewayRuntime {
                 )
             })
             .unwrap_or(WireProtocolKind::OpenaiChat);
-        let ttft_ms: u64 = attempts.iter().map(|a| a.latency_ms).sum();
+        let ttft_ms: u64 = attempts.iter().filter_map(|a| a.latency_ms).sum();
         let total_tokens = ((input.prompt.trim().len() as u64) * 38 + 2400).max(1200);
         let cache_affinity_hit = final_member.is_some()
             && plan.cache_affinity_hit

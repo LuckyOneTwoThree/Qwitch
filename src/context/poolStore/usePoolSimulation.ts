@@ -202,7 +202,7 @@ export function usePoolSimulation({
             model: effectiveModel,
             tier: second.tier,
             outcome: "ok",
-            latencyMs: second.lastLatencyMs ?? 560,
+            latencyMs: second.lastLatencyMs ?? null,
             detail: t("pool.sim.secondTookOver", {
               tier: resolveMemberTierShortLabel(second.tier, t),
               model: effectiveModel,
@@ -243,7 +243,7 @@ export function usePoolSimulation({
                 model: effectiveModel,
                 tier: fbTarget.tier,
                 outcome: "ok",
-                latencyMs: fbTarget.lastLatencyMs ?? 520,
+                latencyMs: fbTarget.lastLatencyMs ?? null,
                 detail: t("pool.sim.fallbackSuccess", { model: effectiveModel }),
               });
             } else {
@@ -290,7 +290,7 @@ export function usePoolSimulation({
           model: effectiveModel,
           tier: first.tier,
           outcome: "ok",
-          latencyMs: first.lastLatencyMs ?? 520,
+          latencyMs: first.lastLatencyMs ?? null,
           detail: t("pool.sim.retrySuccess", { model: effectiveModel }),
         });
       } else {
@@ -303,7 +303,7 @@ export function usePoolSimulation({
           model: effectiveModel,
           tier: first.tier,
           outcome: "ok",
-          latencyMs: first.lastLatencyMs ?? 540,
+          latencyMs: first.lastLatencyMs ?? null,
           detail: usedExplicitFallback
             ? t("pool.sim.fallbackTookOver", { model: effectiveModel })
             : affinityMatched
@@ -333,7 +333,7 @@ export function usePoolSimulation({
         ? getUpstreamModelProtocol(finalMember.toolId, effectiveModel)
         : "openai_chat";
 
-      const totalLatency = attempts.reduce((sum, a) => sum + a.latencyMs, 0);
+      const totalLatency = attempts.reduce((sum, a) => sum + (a.latencyMs ?? 0), 0);
       const tokenEstimate = Math.max(1200, input.prompt.trim().length * 38 + 2400);
 
       const newTrace: RoutingTraceItem = {

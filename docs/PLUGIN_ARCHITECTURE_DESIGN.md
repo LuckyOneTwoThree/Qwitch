@@ -238,7 +238,7 @@ manifest 的 schema 版本只有一个真相源：`src-tauri/src/plugins/mod.rs`
 子进程 RPC 的方法集与参数由 `src-tauri/src/plugins/subprocess.rs` 唯一决定，下表仅列当前存在的方法与参数语义。
 
 **账号生命周期方法**（下面这组 `account.*` 名称属于 v2 子进程插件协议，由 `plugins/subprocess.rs` 调用）：
-（旧 v1 外部适配器桥 `src-tauri/src/adapter/external.rs` —— 即旧 `adapters/` 目录的外部适配器 —— 仍沿用 v1 方法名 `import_local` / `parse_manual_token` / `inspect_quota` / `claim_daily` / `apply_session` / `refresh_credential`；两套协议并存，新插件请按 v2 的 `account.*` 实现。）
+（旧 v1 外部适配器桥 `src-tauri/src/adapter/external.rs` —— 即旧 `adapters/` 目录的外部适配器 —— 仍沿用 v1 方法名 `import_local` / `parse_manual_token` / `inspect_quota` / `claim_daily` / `apply_session`；该桥未实现 `refresh_credential` / `backup_session` / `restore_session` / `detect_local_active_uid`，这些能力沿用 trait 默认实现。两套协议并存，新插件请按 v2 的 `account.*` 实现。）
 
 | 方法 | 传入 | 说明 |
 | --- | --- | --- |
@@ -251,6 +251,8 @@ manifest 的 schema 版本只有一个真相源：`src-tauri/src/plugins/mod.rs`
 | `account.backupSession` | `{ host }` | 备份客户端会话 |
 | `account.restoreSession` | `{ host, backup }` | 恢复客户端会话 |
 | `account.refresh` | `{ credential, force }` | 刷新凭据，返回新 `CredentialEnvelope` 或 `null` |
+
+> 现状说明：v2 子进程插件的 `detect_local_active_uid` / `detect_local_logged_out` 目前恒返回 `None`（同步上下文无法发起子进程 RPC，见 `src-tauri/src/plugins/subprocess.rs`），因此外部插件账号不会显示「本机使用中」；v1 桥同样未实现该钩子。
 
 **网关推理、模型发现与中止**：
 

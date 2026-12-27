@@ -135,6 +135,24 @@ pub fn refresh_tray_locale(app: &tauri::AppHandle, locale_pref: &str) {
     });
 }
 
+fn open_panic_log(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let path = dir.join("panic.log");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(&path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(file)
+}
+
 /// 安装全局 panic 钩子：写入数据目录下的 `panic.log` 并保留默认 stderr 输出。
 ///
 /// 后台任务（spawn / 线程）panic 时此前只在开发者控制台可见，打包版用户
@@ -167,11 +185,7 @@ fn install_panic_hook() {
             .qwitch_data_dir()
             .unwrap_or_else(|_| std::env::temp_dir());
         let _ = std::fs::create_dir_all(&dir);
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join("panic.log"))
-        {
+        if let Ok(mut file) = open_panic_log(&dir) {
             use std::io::Write;
             let _ = file.write_all(line.as_bytes());
         }
@@ -1699,6 +1713,22 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::settings_missing_gateway_port;
+
+    #[cfg(unix)]
+    #[test]
+    fn panic_log_is_created_and_tightened_to_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("qwitch-panic-log-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("panic.log");
+        std::fs::write(&path, b"old\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        drop(super::open_panic_log(&dir).expect("open panic log"));
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn legacy_port_migration_detects_camel_case_gateway_port() {

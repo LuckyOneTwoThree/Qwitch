@@ -517,7 +517,7 @@ pub struct RoutingAttempt {
     pub model: String,
     pub tier: Option<MemberTier>,
     pub outcome: RoutingAttemptOutcome,
-    pub latency_ms: u64,
+    pub latency_ms: Option<u64>,
     pub detail: String,
 }
 

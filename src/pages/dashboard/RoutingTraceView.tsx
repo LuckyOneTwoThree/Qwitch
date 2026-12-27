@@ -352,7 +352,7 @@ function TraceInspectorContent({
                                         : t("routing.outcome.activeSkip")}
                         </span>
                         <span className="font-mono text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400">
-                          {att.latencyMs}ms
+                          {att.latencyMs == null ? "—" : `${att.latencyMs}ms`}
                         </span>
                       </div>
                     </div>
@@ -481,7 +481,7 @@ export function RoutingTraceView({
       `Attempts (${trace.attempts.length}):`,
       ...trace.attempts.map(
         (a, i) =>
-          `  ${i + 1}. ${localizeRoutingText(a.accountLabel)} (${a.model}) -> ${a.outcome} (${a.latencyMs}ms): ${localizeRoutingText(a.detail)}`
+          `  ${i + 1}. ${localizeRoutingText(a.accountLabel)} (${a.model}) -> ${a.outcome} (${a.latencyMs == null ? "—" : `${a.latencyMs}ms`}): ${localizeRoutingText(a.detail)}`
       ),
     ];
     const markCopied = () => {

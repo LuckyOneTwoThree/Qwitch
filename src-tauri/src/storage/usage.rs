@@ -1888,7 +1888,7 @@ mod tests {
                 model: "claude-sonnet".into(),
                 tier: None,
                 outcome: RoutingAttemptOutcome::Ok,
-                latency_ms: 400,
+                latency_ms: Some(400),
                 detail: "ok".into(),
             }],
         };

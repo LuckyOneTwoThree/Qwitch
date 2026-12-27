@@ -727,7 +727,7 @@ pub(super) async fn handle_http_connection(
                 model: String::new(),
                 tier: None,
                 outcome: RoutingAttemptOutcome::HttpError,
-                latency_ms: 0,
+                latency_ms: Some(0),
                 detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
             }],
         };
@@ -1129,7 +1129,7 @@ pub(super) async fn handle_http_connection(
                                         } else {
                                             RoutingAttemptOutcome::HttpError
                                         },
-                                        latency_ms,
+                                        latency_ms: Some(latency_ms),
                                         detail: format!("HTTP {code} -> {}", own_auth.upstream_url),
                                     }],
                                 };
@@ -1363,7 +1363,7 @@ pub(super) async fn handle_http_connection(
                 model: requested_model.clone(),
                 tier: None,
                 outcome: RoutingAttemptOutcome::HttpError,
-                latency_ms: 0,
+                latency_ms: Some(0),
                 detail: msg.clone(),
             }]
         } else {
@@ -1499,7 +1499,7 @@ pub(super) async fn handle_http_connection(
                     model: plan.effective_model.clone(),
                     tier: Some(cand.tier),
                     outcome: RoutingAttemptOutcome::HttpError,
-                    latency_ms: 0,
+                    latency_ms: Some(0),
                     detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
                 });
                 break 'attempt_rounds;
@@ -1614,7 +1614,7 @@ pub(super) async fn handle_http_connection(
                             model: plan.effective_model.clone(),
                             tier: Some(cand.tier),
                             outcome: RoutingAttemptOutcome::HttpError,
-                            latency_ms: t_hop.elapsed().as_millis() as u64,
+                            latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                             detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
                         });
                         break 'attempt_rounds;
@@ -1689,7 +1689,7 @@ pub(super) async fn handle_http_connection(
                                 model: plan.effective_model.clone(),
                                 tier: Some(cand.tier),
                                 outcome: RoutingAttemptOutcome::Ok,
-                                latency_ms: t_hop.elapsed().as_millis() as u64,
+                                latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                 detail: detail.into(),
                             });
                             if let Some(note) = reasoning::trace_note(
@@ -2014,7 +2014,7 @@ pub(super) async fn handle_http_connection(
                                     model: plan.effective_model.clone(),
                                     tier: Some(cand.tier),
                                     outcome: RoutingAttemptOutcome::Cooldown429,
-                                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                                    latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                     detail: format_rate_limit_trace_detail(
                                         is_session_cap,
                                         cool_sec,
@@ -2039,7 +2039,7 @@ pub(super) async fn handle_http_connection(
                                     model: plan.effective_model.clone(),
                                     tier: Some(cand.tier),
                                     outcome: RoutingAttemptOutcome::Cooldown429,
-                                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                                    latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                     detail: format!(
                                         "ERR_GATEWAY_UPSTREAM_RISK_CHALLENGE|{code} / {cool_sec}s"
                                     ),
@@ -2053,7 +2053,7 @@ pub(super) async fn handle_http_connection(
                                     model: plan.effective_model.clone(),
                                     tier: Some(cand.tier),
                                     outcome: RoutingAttemptOutcome::Cooldown429,
-                                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                                    latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                     detail: format!("ERR_GATEWAY_ACCOUNT_UNUSABLE|{code}"),
                                 });
                                 break;
@@ -2077,7 +2077,7 @@ pub(super) async fn handle_http_connection(
                                             model: plan.effective_model.clone(),
                                             tier: Some(cand.tier),
                                             outcome: RoutingAttemptOutcome::HttpError,
-                                            latency_ms: t_hop.elapsed().as_millis() as u64,
+                                            latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                             detail: format!(
                                                 "ERR_MIGRATION_FROZEN|HTTP {code} auth refresh skipped"
                                             ),
@@ -2116,7 +2116,7 @@ pub(super) async fn handle_http_connection(
                                                 model: plan.effective_model.clone(),
                                                 tier: Some(cand.tier),
                                                 outcome: RoutingAttemptOutcome::HttpError,
-                                                latency_ms: t_hop.elapsed().as_millis() as u64,
+                                                latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                                 detail: format!(
                                                     "ERR_MIGRATION_FROZEN|HTTP {code} auth refresh skipped"
                                                 ),
@@ -2147,7 +2147,7 @@ pub(super) async fn handle_http_connection(
                                                 model: plan.effective_model.clone(),
                                                 tier: Some(cand.tier),
                                                 outcome: RoutingAttemptOutcome::Refreshed401,
-                                                latency_ms: t_hop.elapsed().as_millis() as u64,
+                                                latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                                 detail: format!(
                                                     "ERR_GATEWAY_REFRESH_REUSE_RETRY|{code}"
                                                 ),
@@ -2161,7 +2161,7 @@ pub(super) async fn handle_http_connection(
                                                         model: plan.effective_model.clone(),
                                                         tier: Some(cand.tier),
                                                         outcome: RoutingAttemptOutcome::HttpError,
-                                                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                                                        latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                                         detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
                                                     });
                                                     break 'attempt_rounds;
@@ -2231,7 +2231,7 @@ pub(super) async fn handle_http_connection(
                                                 model: plan.effective_model.clone(),
                                                 tier: Some(cand.tier),
                                                 outcome: RoutingAttemptOutcome::Refreshed401,
-                                                latency_ms: t_hop.elapsed().as_millis() as u64,
+                                                latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                                 detail: if bind_err.is_some() {
                                                     format!(
                                                         "ERR_GATEWAY_REFRESH_WRITEBACK_FAILED|{code}"
@@ -2251,7 +2251,7 @@ pub(super) async fn handle_http_connection(
                                                             model: plan.effective_model.clone(),
                                                             tier: Some(cand.tier),
                                                             outcome: RoutingAttemptOutcome::HttpError,
-                                                            latency_ms: t_hop.elapsed().as_millis() as u64,
+                                                            latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                                             detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
                                                         });
                                                         break 'attempt_rounds;
@@ -2281,7 +2281,7 @@ pub(super) async fn handle_http_connection(
                                                     model: plan.effective_model.clone(),
                                                     tier: Some(cand.tier),
                                                     outcome: RoutingAttemptOutcome::HttpError,
-                                                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                                                    latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                                     detail: format!(
                                                         "ERR_GATEWAY_UPSTREAM_UNREACHABLE|HTTP {code} / {err}"
                                                     ),
@@ -2309,7 +2309,7 @@ pub(super) async fn handle_http_connection(
                                     model: plan.effective_model.clone(),
                                     tier: Some(cand.tier),
                                     outcome: RoutingAttemptOutcome::AuthExpired,
-                                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                                    latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                     detail: format!(
                                         "ERR_GATEWAY_CREDENTIAL_EXPIRED|{code} / {reason}"
                                     ),
@@ -2331,7 +2331,7 @@ pub(super) async fn handle_http_connection(
                                             model: plan.effective_model.clone(),
                                             tier: Some(cand.tier),
                                             outcome: RoutingAttemptOutcome::HttpError,
-                                            latency_ms: t_hop.elapsed().as_millis() as u64,
+                                            latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                             detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
                                         });
                                         break 'attempt_rounds;
@@ -2347,7 +2347,7 @@ pub(super) async fn handle_http_connection(
                                             model: plan.effective_model.clone(),
                                             tier: Some(cand.tier),
                                             outcome: RoutingAttemptOutcome::HttpError,
-                                            latency_ms: t_hop.elapsed().as_millis() as u64,
+                                            latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                             detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
                                         });
                                         break 'attempt_rounds;
@@ -2369,7 +2369,7 @@ pub(super) async fn handle_http_connection(
                                     model: plan.effective_model.clone(),
                                     tier: Some(cand.tier),
                                     outcome: RoutingAttemptOutcome::HttpError,
-                                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                                    latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                     detail: format!(
                                         "ERR_GATEWAY_HTTP_ERROR|{code} / {}",
                                         redact_upstream_body(&body_txt, 120)
@@ -2396,7 +2396,7 @@ pub(super) async fn handle_http_connection(
                                         model: plan.effective_model.clone(),
                                         tier: Some(cand.tier),
                                         outcome: RoutingAttemptOutcome::HttpError,
-                                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                                        latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                         detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
                                     });
                                     break 'attempt_rounds;
@@ -2412,7 +2412,7 @@ pub(super) async fn handle_http_connection(
                                         model: plan.effective_model.clone(),
                                         tier: Some(cand.tier),
                                         outcome: RoutingAttemptOutcome::HttpError,
-                                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                                        latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                         detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
                                     });
                                     break 'attempt_rounds;
@@ -2436,7 +2436,7 @@ pub(super) async fn handle_http_connection(
                                 model: plan.effective_model.clone(),
                                 tier: Some(cand.tier),
                                 outcome: RoutingAttemptOutcome::HttpError,
-                                latency_ms: t_hop.elapsed().as_millis() as u64,
+                                latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                 detail: format!("ERR_GATEWAY_UPSTREAM_UNREACHABLE|{e}"),
                             });
                             break;
@@ -2452,7 +2452,7 @@ pub(super) async fn handle_http_connection(
                     model: plan.effective_model.clone(),
                     tier: Some(cand.tier),
                     outcome: RoutingAttemptOutcome::SkippedIncompatible,
-                    latency_ms: 0,
+                    latency_ms: Some(0),
                     detail: format!(
                         "Skipped /v1/responses/compact (upstream protocol: {upstream_proto:?})"
                     ),
@@ -2489,7 +2489,7 @@ pub(super) async fn handle_http_connection(
                             model: plan.effective_model.clone(),
                             tier: Some(cand.tier),
                             outcome: RoutingAttemptOutcome::HttpError,
-                            latency_ms: t_hop.elapsed().as_millis() as u64,
+                            latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                             detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
                         });
                         break 'attempt_rounds;
@@ -2567,7 +2567,7 @@ pub(super) async fn handle_http_connection(
                                     model: plan.effective_model.clone(),
                                     tier: Some(cand.tier),
                                     outcome: RoutingAttemptOutcome::Refreshed401,
-                                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                                    latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                     detail: "ERR_GATEWAY_AUTH_REUSE".into(),
                                 });
                                 continue;
@@ -2621,7 +2621,7 @@ pub(super) async fn handle_http_connection(
                                         model: plan.effective_model.clone(),
                                         tier: Some(cand.tier),
                                         outcome: RoutingAttemptOutcome::Refreshed401,
-                                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                                        latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                                         detail: if bind_err.is_some() {
                                             "ERR_GATEWAY_FORCE_REFRESH_WRITEBACK_FAILED".into()
                                         } else {
@@ -2675,7 +2675,7 @@ pub(super) async fn handle_http_connection(
                         model: plan.effective_model.clone(),
                         tier: Some(cand.tier),
                         outcome: RoutingAttemptOutcome::Ok,
-                        latency_ms: hop_ms,
+                        latency_ms: Some(hop_ms),
                         detail: format!("ERR_GATEWAY_ROUTE_OK|{code}"),
                     });
                     append_follow_up_attempts(
@@ -2723,7 +2723,7 @@ pub(super) async fn handle_http_connection(
                         model: plan.effective_model.clone(),
                         tier: Some(cand.tier),
                         outcome: RoutingAttemptOutcome::Cooldown429,
-                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                         detail: format_rate_limit_trace_detail(is_session_cap, cool_sec, &err_body),
                     });
                 }
@@ -2739,7 +2739,7 @@ pub(super) async fn handle_http_connection(
                         model: plan.effective_model.clone(),
                         tier: Some(cand.tier),
                         outcome: RoutingAttemptOutcome::Cooldown429,
-                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                         detail: format!("ERR_GATEWAY_UPSTREAM_RISK_CHALLENGE|{code} / {cool_sec}s"),
                     });
                 }
@@ -2751,7 +2751,7 @@ pub(super) async fn handle_http_connection(
                         model: plan.effective_model.clone(),
                         tier: Some(cand.tier),
                         outcome: RoutingAttemptOutcome::Cooldown429,
-                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                         detail: format!("ERR_GATEWAY_ACCOUNT_UNUSABLE|{code}"),
                     });
                 }
@@ -2767,7 +2767,7 @@ pub(super) async fn handle_http_connection(
                         model: plan.effective_model.clone(),
                         tier: Some(cand.tier),
                         outcome: RoutingAttemptOutcome::HttpError,
-                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                         detail: format!("ERR_GATEWAY_UPSTREAM_UNREACHABLE|HTTP {code} / {err_msg}"),
                     });
                 }
@@ -2778,7 +2778,7 @@ pub(super) async fn handle_http_connection(
                         model: plan.effective_model.clone(),
                         tier: Some(cand.tier),
                         outcome: RoutingAttemptOutcome::HttpError,
-                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                         detail: format!("ERR_MIGRATION_FROZEN|HTTP {code} auth refresh skipped"),
                     });
                 }
@@ -2804,7 +2804,7 @@ pub(super) async fn handle_http_connection(
                         model: plan.effective_model.clone(),
                         tier: Some(cand.tier),
                         outcome: RoutingAttemptOutcome::AuthExpired,
-                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                         detail: format!("ERR_GATEWAY_CREDENTIAL_EXPIRED|{code} / {reason}"),
                     });
                     continue;
@@ -2817,7 +2817,7 @@ pub(super) async fn handle_http_connection(
                         model: plan.effective_model.clone(),
                         tier: Some(cand.tier),
                         outcome: RoutingAttemptOutcome::HttpError,
-                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                         detail: format!("HTTP {code}: {}", redact_upstream_body(&err_body, 80)),
                     });
                 }
@@ -2829,7 +2829,7 @@ pub(super) async fn handle_http_connection(
                         model: plan.effective_model.clone(),
                         tier: Some(cand.tier),
                         outcome: RoutingAttemptOutcome::HttpError,
-                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        latency_ms: Some(t_hop.elapsed().as_millis() as u64),
                         detail: e,
                     });
                 }
@@ -3353,7 +3353,7 @@ fn append_follow_up_attempts(
             model: model.to_string(),
             tier: Some(cand.tier),
             outcome: RoutingAttemptOutcome::FollowUp,
-            latency_ms: rec.latency_ms,
+            latency_ms: Some(rec.latency_ms),
             detail: rec.detail,
         });
     }

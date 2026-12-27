@@ -49,17 +49,6 @@ pub const PBKDF2_ITERATIONS_MIN: u32 = 100_000;
 pub const PBKDF2_ITERATIONS_MAX: u32 = 5_000_000;
 pub const MIN_PASSPHRASE_LEN: usize = 8;
 
-/// 存在轮换 Refresh Token 机制的内置适配器（以本清单为准）。
-pub const ROTATING_RT_TOOLS: &[&str] = &[
-    "trae_cn",
-    "qoder_cn",
-    "minimax_code_cn",
-    "lobsterai",
-    "workbuddy",
-    "workbuddy_ai",
-    "codearts",
-];
-
 #[derive(Debug, Error)]
 pub enum BackupError {
     #[error("ERR_BACKUP_PASSPHRASE_TOO_SHORT")]
@@ -1312,7 +1301,7 @@ fn backup_account_uid_hash(
 }
 
 impl QwitchDatabase {
-    /// 从当前数据库读取 11 类数据并按备份模式构建 `BackupPayload`。
+    /// 从当前数据库读取各类数据并按备份模式构建 `BackupPayload`。
     pub fn build_backup_payload(
         &self,
         master_key: &[u8; 32],

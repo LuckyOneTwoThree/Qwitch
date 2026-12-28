@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "id": "codex_sub",
+  "id": "codex_sub_demo",
   "name": "Codex 订阅",
   "version": "1.0.0",
   "kind": "egress",

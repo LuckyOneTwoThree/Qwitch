@@ -3,7 +3,8 @@
   "identifier": "default",
   "description": "Qwitch main window capabilities. Application commands are explicitly allow-listed so that a compromised renderer cannot reach IPC surface it does not need.",
   "windows": [
-    "main"
+    "main",
+    "tray"
   ],
   "permissions": [
     "core:default",

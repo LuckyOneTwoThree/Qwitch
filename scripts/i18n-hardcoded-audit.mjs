@@ -48,6 +48,16 @@ const ALLOW = [
     why: "旧池成员 quotaText 的解析关键字，命中后按词典键渲染",
   },
   {
+    file: "src/pages/Dashboard.tsx",
+    match: /^(claim|refresh|import|gateway|theme|sidebar|accounts|api key|agent pool|routing trace|logs|settings) /,
+    why: "命令面板的多语言搜索别名，只参与匹配、不直接展示",
+  },
+  {
+    file: "src/pages/TrayPopover.tsx",
+    match: /^\[Qwitch\] 修复 Agent 漂移失败:$/,
+    why: "内部 console.warn 日志，不进入界面文案",
+  },
+  {
     file: "src/domain/poolDomain.ts",
     match:
       /当前未挂载号池|未挂载号池|未写入 Qwitch provider|关联 Catalog 暴露的模型清单|解绑时仅还原顶层 model_provider|检测缺失 QWITCH_GATEWAY_KEY|桌面端强依赖|暴露清单（共 |非 Anthropic 名自动正则伪装|^Qwitch 号池网关$| 原始配置$| Qwitch 网关注入 \(/,
@@ -153,15 +163,15 @@ for (const file of componentFiles) {
       );
     }
     if (
-      !isTsx &&
       (ts.isStringLiteral(node) ||
         ts.isNoSubstitutionTemplateLiteral(node) ||
         ts.isTemplateHead(node) ||
         ts.isTemplateMiddle(node) ||
         ts.isTemplateTail(node)) &&
-      CJK.test(node.text)
+      CJK.test(node.text) &&
+      !(ts.isStringLiteral(node) && ts.isJsxAttribute(node.parent))
     ) {
-      report(node, node.text, `TS string: ${node.text}`);
+      report(node, node.text, `${isTsx ? "TSX" : "TS"} string: ${node.text}`);
     }
     ts.forEachChild(node, visit);
   };

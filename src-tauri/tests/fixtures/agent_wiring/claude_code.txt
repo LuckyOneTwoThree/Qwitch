@@ -1,0 +1,13 @@
+=== BEFORE ===
+// ~/.claude/settings.json
+{
+  "env": {}
+}
+=== AFTER ===
+{
+  "env": {
+    "ANTHROPIC_AUTH_TOKEN": "qwitch-bind-phase0-FIXED",
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:18425",
+    "ANTHROPIC_MODEL": "pool-phase0/deepseek-v4-pro"
+  }
+}

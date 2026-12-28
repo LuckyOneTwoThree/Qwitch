@@ -10,6 +10,7 @@
  * 脱敏后若仍命中敏感模式会直接失败，避免把真实凭据带进仓库。
  */
 import { readFileSync, writeFileSync } from "node:fs";
+import { findSensitiveViolations } from "./lib/fixture-sanitize.mjs";
 
 const [, , input, output] = process.argv;
 if (!input || !output) {
@@ -226,55 +227,7 @@ text = text.replace(
 );
 text = text.replace(/\b[0-9a-fA-F]{32,}\b/g, (match) => pseudonymForHex(match));
 
-const violations = [];
-const lower = text.toLowerCase();
-for (const needle of [
-  "eyj",
-  "ghp_",
-  "github_pat_",
-  "xoxb-",
-  "xoxp-",
-  "sessionid=",
-  "sid_tt=",
-  "ttwid=",
-  "uid_tt=",
-  "set-cookie",
-]) {
-  if (lower.includes(needle)) violations.push(`仍含敏感模式 ${needle}`);
-}
-for (const match of text.matchAll(/\b(?:sk|ghp|gho|ghu|ghs|ghr)[_-][A-Za-z0-9_-]{8,}\b/g)) {
-  violations.push(`仍含令牌前缀 ${match[0].slice(0, 8)}…`);
-}
-for (const match of text.matchAll(/Bearer\s+(\S+)/g)) {
-  const token = match[1].replace(/["',}]/g, "");
-  if (token !== "REDACTED" && !token.startsWith("test-")) {
-    violations.push(`仍含 Bearer 令牌 ${token.slice(0, 8)}…`);
-  }
-}
-for (const key of SENSITIVE_KEYS) {
-  const escaped = escapeRe(key);
-  for (const match of text.matchAll(new RegExp(`"${escaped}"\\s*:\\s*"([^"]*)"`, "g"))) {
-    const value = match[1];
-    if (
-      value &&
-      value !== "null" &&
-      value !== "REDACTED" &&
-      !value.startsWith("test-") &&
-      !value.startsWith("***")
-    ) {
-      violations.push(`仍含明文凭据字段 ${key}`);
-    }
-  }
-}
-for (const match of text.matchAll(/[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g)) {
-  const domain = match[1];
-  if (!domain.endsWith("example.invalid") && !domain.endsWith("example.com")) {
-    violations.push(`仍含邮箱 ${match[0]}`);
-  }
-}
-for (const match of text.matchAll(/(?<!\d)1[3-9]\d{9}(?!\d)/g)) {
-  violations.push(`仍含手机号 ${match[0]}`);
-}
+const violations = findSensitiveViolations(text);
 if (violations.length > 0) {
   console.error(`[sanitize-fixture] 脱敏后仍有风险：\n- ${violations.join("\n- ")}`);
   process.exit(1);

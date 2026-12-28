@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
+import { loadLocaleDictionary } from "./lib/i18n-dict.mjs";
 
 const ROOT = process.cwd();
 const SRC = path.join(ROOT, "src");
@@ -33,37 +34,6 @@ function parse(file) {
   );
 }
 
-function loadDictionary() {
-  const dir = path.join(ROOT, "src/i18n/locales", LOCALE);
-  const entries = new Map();
-  for (const name of fs.readdirSync(dir).filter((n) => n.endsWith(".ts")).sort()) {
-    const file = path.join(dir, name);
-    const source = parse(file);
-    let object;
-    const visit = (node) => {
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-        const init = ts.isAsExpression(node.initializer)
-          ? node.initializer.expression
-          : node.initializer;
-        if (ts.isObjectLiteralExpression(init)) object = init;
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
-    if (!object) continue;
-    for (const prop of object.properties) {
-      if (!ts.isPropertyAssignment(prop) || !ts.isStringLiteral(prop.name)) continue;
-      const key = prop.name.text;
-      const text =
-        ts.isStringLiteral(prop.initializer) || ts.isNoSubstitutionTemplateLiteral(prop.initializer)
-          ? prop.initializer.text
-          : prop.initializer.getText(source);
-      entries.set(key, text);
-    }
-  }
-  return entries;
-}
-
 function placeholders(text) {
   return [...new Set([...text.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]))].sort();
 }
@@ -90,7 +60,7 @@ function objectKeys(node, source) {
   return keys;
 }
 
-const dictionary = loadDictionary();
+const dictionary = loadLocaleDictionary(ROOT, LOCALE);
 const files = collect(
   SRC,
   new Set(["i18n", "node_modules"]),
@@ -113,17 +83,23 @@ for (const file of files) {
             : null;
         if (key) {
           const isPlural = name === "tn";
-          const expected = isPlural
-            ? [
-                ...new Set(
-                  [`${key}.one`, `${key}.other`, key].flatMap((candidate) =>
-                    dictionary.has(candidate) ? placeholders(dictionary.get(candidate)) : []
-                  )
-                ),
-              ].sort()
-            : placeholders(dictionary.get(key) ?? "");
+          const candidates = isPlural ? [`${key}.one`, `${key}.other`, key] : [key];
+          const known = candidates.some((candidate) => dictionary.has(candidate));
+          if (!known) {
+            violations.push(
+              `${rel}:${lineOf(source, node)} ${name}("${key}") 未知词典键`
+            );
+          } else {
+            const expected = isPlural
+              ? [
+                  ...new Set(
+                    candidates.flatMap((candidate) =>
+                      dictionary.has(candidate) ? placeholders(dictionary.get(candidate)) : []
+                    )
+                  ),
+                ].sort()
+              : placeholders(dictionary.get(key) ?? "");
 
-          if (expected.length > 0) {
             const varsArg = isPlural ? node.arguments[2] : node.arguments[1];
             let provided = null;
             if (
@@ -138,9 +114,7 @@ for (const file of files) {
             if (provided) {
               if (isPlural) provided.add("count");
               const missing = expected.filter((p) => !provided.has(p));
-              const extra = isPlural
-                ? []
-                : [...provided].filter((p) => !expected.includes(p));
+              const extra = [...provided].filter((p) => !expected.includes(p));
               if (missing.length > 0 || extra.length > 0) {
                 const parts = [];
                 if (missing.length > 0) parts.push(`缺少 {${missing.join("}, {")}}`);

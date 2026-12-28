@@ -172,7 +172,7 @@
 | Key | zh-CN | en |
 |---|---|---|
 | `claude_3p_drift` | 检测到 Claude Desktop 3p 网关配置被修改、缺少 Claude-3p 镜像或端口未同步 | Claude Desktop 3p gateway config changed, the Claude-3p mirror is missing, or the port is out of sync |
-| `claude_auth_scheme_invalid` | inferenceGatewayAuthScheme 只能是 bearer / x-api-key，实际 \"{detail}\" | inferenceGatewayAuthScheme must be bearer or x-api-key, got \"{detail}\" |
+| `claude_auth_scheme_invalid` | inferenceGatewayAuthScheme 只能是 bearer / x-api-key，实际 "{detail}" | inferenceGatewayAuthScheme must be bearer or x-api-key, got "{detail}" |
 | `claude_cli_required_for_oauth` | Claude 订阅授权登录需通过本机 Claude Code CLI（claude auth login）完成，请先安装 Claude Code 后重试，或使用手动粘贴凭据 | Claude subscription sign-in delegates to the local Claude Code CLI (claude auth login). Install Claude Code first and retry, or paste credentials manually. |
 | `claude_code_config_drift` | 检测到 Claude Code 配置被修改或缺少 Qwitch 网关注入，请重新同步接入设置 | Claude Code config changed or is missing the Qwitch gateway injection. Re-sync the agent wiring. |
 | `claude_code_env_not_object` | Claude Code 配置中的 env 不是对象，无法安全写入 Qwitch 环境变量 | env in the Claude Code config is not an object; Qwitch cannot write environment variables safely. |
@@ -183,9 +183,9 @@
 | `claude_code_selfcheck_missing_env` | Claude Code 写入自检失败：缺少必需的环境变量，请重新同步接入设置 | Claude Code write self-check failed: a required environment variable is missing. Re-sync the agent wiring. |
 | `claude_code_selfcheck_parse` | Claude Code 写入自检解析失败：{detail} | Claude Code write self-check parse failed: {detail} |
 | `claude_code_selfcheck_token` | Claude Code 写入自检失败：Token 缺失或格式错误，请重新同步接入设置 | Claude Code write self-check failed: the token is missing or malformed. Re-sync the agent wiring. |
-| `claude_deployment_mode_invalid` | deploymentMode 只能是 \"1p\" / \"3p\"，实际写入 \"{detail}\"；Claude 会拒载整份 claude_desktop_config.json | deploymentMode must be \"1p\" or \"3p\", got \"{detail}\"; Claude will refuse to load claude_desktop_config.json |
+| `claude_deployment_mode_invalid` | deploymentMode 只能是 "1p" / "3p"，实际写入 "{detail}"；Claude 会拒载整份 claude_desktop_config.json | deploymentMode must be "1p" or "3p", got "{detail}"; Claude will refuse to load claude_desktop_config.json |
 | `claude_gateway_base_url_missing` | configLibrary.inferenceGatewayBaseUrl 缺失 | configLibrary.inferenceGatewayBaseUrl is missing |
-| `claude_inference_provider_invalid` | configLibrary.inferenceProvider 必须为 \"gateway\" | configLibrary.inferenceProvider must be \"gateway\" |
+| `claude_inference_provider_invalid` | configLibrary.inferenceProvider 必须为 "gateway" | configLibrary.inferenceProvider must be "gateway" |
 | `claude_json_unparseable` | 拒绝覆盖无法解析的 JSON 配置：{detail}。Qwitch 不会清空你的原有配置，请先修复该文件语法 | Refused to overwrite an unparseable JSON config: {detail}. Qwitch will not clear your existing config — fix the file syntax first |
 | `claude_main_config_missing` | Claude Desktop 主配置路径缺失 | Claude Desktop main config path is missing |
 | `claude_restart_required` | Claude 桌面版仅在启动时读取 3p 配置，请重启以拉取最新多号池 /v1/models | Claude Desktop reads 3p config only at launch; restart it to pick up the latest pools at /v1/models |
@@ -209,7 +209,7 @@
 | `client_path_invalid` | 工具 {detail} 的自定义客户端路径不存在或不是绝对路径 | The custom client path for {detail} does not exist or is not absolute |
 | `client_path_must_be_app` | 客户端路径必须是 .app bundle：{detail} | The client path must be a .app bundle: {detail} |
 | `client_path_must_be_exe` | 客户端路径必须是 .exe：{detail} | The client path must be an .exe: {detail} |
-| `client_path_outside_trusted` | 客户端路径不在受信任的安装目录内：{detail}。请将客户端安装在用户主目录、%LOCALAPPDATA%\\\\Programs，或任一固定磁盘的 Program Files / Program Files (x86) 目录下后重试 | The client path is outside the trusted install directories: {detail}. Install the client under your user home directory, %LOCALAPPDATA%\\\\Programs, or a Program Files / Program Files (x86) directory on any fixed drive, then try again |
+| `client_path_outside_trusted` | 客户端路径不在受信任的安装目录内：{detail}。请将客户端安装在用户主目录、%LOCALAPPDATA%\\Programs，或任一固定磁盘的 Program Files / Program Files (x86) 目录下后重试 | The client path is outside the trusted install directories: {detail}. Install the client under your user home directory, %LOCALAPPDATA%\\Programs, or a Program Files / Program Files (x86) directory on any fixed drive, then try again |
 | `client_path_override_unsupported` | 当前操作系统暂不支持客户端路径覆盖 | Overriding the client path is not supported on this OS yet |
 | `client_path_trust_changed` | 自定义客户端路径 {detail} 在确认后发生变化，请重新确认 | Custom client path {detail} changed after confirmation; please confirm again |
 | `client_path_trust_required` | 自定义客户端路径 {detail} 不在默认安装位置内，需要先在系统弹窗中确认信任 | Custom client path {detail} is outside the default install locations; confirm trust in the system dialog first |
@@ -273,7 +273,7 @@
 | `codearts_missing_secret_key` | CodeArts 凭据缺少 secret_key | CodeArts credentials are missing secret_key. |
 | `codearts_missing_security_token` | CodeArts 凭据缺少 security_token | CodeArts credentials are missing security_token. |
 | `codearts_missing_session_field` | CodeArts 凭据缺少 session 字段 | CodeArts credentials are missing the session field. |
-| `codearts_no_local_snapshot` | 该账号没有本机会话快照（独立 OAuth 授权导入），无法写回客户端。请先在码道客户端登录该账号，再用「本机导入」补一次快照 | This account has no local session snapshot (imported via standalone OAuth), so it cannot be written back to the client. Sign in to this account in the CodeArts client, then use \"Local import\" to capture a snapshot. |
+| `codearts_no_local_snapshot` | 该账号没有本机会话快照（独立 OAuth 授权导入），无法写回客户端。请先在码道客户端登录该账号，再用「本机导入」补一次快照 | This account has no local session snapshot (imported via standalone OAuth), so it cannot be written back to the client. Sign in to this account in the CodeArts client, then use "Local import" to capture a snapshot. |
 | `codearts_oauth_isolation_required` | 仅「码道 CodeArts」账号需要签发独立 OAuth 隔离授权 | Only CodeArts accounts require an isolated OAuth authorization |
 | `codearts_oauth_refresh_token_expired` | CodeArts 独立 OAuth 刷新令牌已失效，请重新授权 | CodeArts standalone OAuth refresh token has expired; authorize again |
 | `codearts_parse_context_failed` | 解析 CodeArts 响应失败：{detail} | Failed to parse the CodeArts response: {detail} |
@@ -316,7 +316,7 @@
 | `codex_sub_ctx_oauth_exchange` | Codex OAuth 换取令牌 | Codex OAuth token exchange |
 | `codex_sub_ctx_quota` | Codex 额度查询 | Codex quota lookup |
 | `codex_sub_ctx_refresh` | Codex 令牌刷新 | Codex token refresh |
-| `codex_wire_api_invalid` | Codex model_providers.qwitch.wire_api 只能为 \"responses\" 或 \"chat\" | Codex model_providers.qwitch.wire_api must be \"responses\" or \"chat\" |
+| `codex_wire_api_invalid` | Codex model_providers.qwitch.wire_api 只能为 "responses" 或 "chat" | Codex model_providers.qwitch.wire_api must be "responses" or "chat" |
 
 ## config
 
@@ -417,7 +417,7 @@
 | `doubaowork_cleanup_old_cache_failed` | 清理旧会话缓存文件失败: {detail} | Failed to clean old session cache files: {detail} |
 | `doubaowork_cleanup_old_sidecar_failed` | 清理旧会话附属文件失败: {detail} | Failed to clean old session sidecar files: {detail} |
 | `doubaowork_cleanup_sdk_wal_failed` | 清理 sdk_storage WAL 失败: {detail} | Failed to clean sdk_storage WAL: {detail} |
-| `doubaowork_client_login_data_not_found` | 未检测到豆包工作客户端登录数据（profile「{detail}」下没有 Preferences），请先启动并登录客户端 | Doubao Work client login data not found (no Preferences under profile \"{detail}\"). Start and sign in to the client first. |
+| `doubaowork_client_login_data_not_found` | 未检测到豆包工作客户端登录数据（profile「{detail}」下没有 Preferences），请先启动并登录客户端 | Doubao Work client login data not found (no Preferences under profile "{detail}"). Start and sign in to the client first. |
 | `doubaowork_client_no_valid_login` | 豆包工作客户端当前没有有效登录态（Preferences 无登录记录，Cookie 校验也失败）：{detail} | Doubao Work client has no valid sign-in state (no login record in Preferences and cookie verification failed): {detail} |
 | `doubaowork_concurrency_gate_failed` | 豆包工作并发闸门异常: {detail} | Doubao Work concurrency gate failed: {detail} |
 | `doubaowork_concurrency_queue_timeout` | 豆包工作账号并发排队超时，请稍后重试或切换账号 | Doubao Work account concurrency queue timed out; try again later or switch accounts |
@@ -454,10 +454,10 @@
 | `doubaowork_local_state_read_failed` | 读取 Local State 失败: {detail} | Failed to read Local State: {detail} |
 | `doubaowork_local_state_serialize_failed` | 序列化 Local State 失败: {detail} | Failed to serialize Local State: {detail} |
 | `doubaowork_missing_business_code` | 响应缺少业务状态码 code：{detail} | Response is missing business status code: {detail} |
-| `doubaowork_missing_desktop_snapshot` | 该账号仅包含在线 Cookie 凭据，缺少桌面端切换快照；请先在豆包工作桌面端登录该账号并点「本机导入」补全快照 | This account only has online cookie credentials and lacks a desktop switch snapshot. Sign in to this account in the Doubao Work desktop client and use \"Local import\" to capture a snapshot. |
+| `doubaowork_missing_desktop_snapshot` | 该账号仅包含在线 Cookie 凭据，缺少桌面端切换快照；请先在豆包工作桌面端登录该账号并点「本机导入」补全快照 | This account only has online cookie credentials and lacks a desktop switch snapshot. Sign in to this account in the Doubao Work desktop client and use "Local import" to capture a snapshot. |
 | `doubaowork_moderation_blocked` | 该内容涉嫌违反豆包使用规范：豆包内容安全审核拦截了本次请求（已自动重试仍未通过）。这不是账号或网关故障，请精简或改写提示词后重试，或更换模型。 | This content appears to violate Doubao's usage policy: Doubao's content safety review blocked this request (automatic retries did not pass). This is not an account or gateway failure; shorten or rewrite your prompt and try again, or switch models. |
 | `doubaowork_no_events` | 无 | None |
-| `doubaowork_not_authorized_online` | 该豆包工作账号尚未完成在线授权（仅含本地切号快照），请点击「在线授权」补充 Cookie 后查询额度与签到 | This Doubao Work account has not completed online authorization (only a local switch snapshot exists). Click \"Online authorization\" to add a cookie before querying quota and check-in. |
+| `doubaowork_not_authorized_online` | 该豆包工作账号尚未完成在线授权（仅含本地切号快照），请点击「在线授权」补充 Cookie 后查询额度与签到 | This Doubao Work account has not completed online authorization (only a local switch snapshot exists). Click "Online authorization" to add a cookie before querying quota and check-in. |
 | `doubaowork_parse_context_failed` | 解析响应失败：{detail} | Failed to parse response: {detail} |
 | `doubaowork_rate_limited_code` | 请求受限，请稍后再试（业务码 {detail}） | Request limited; try again later (business code {detail}) |
 | `doubaowork_risk_triggered_code` | 触发安全风控（业务码 {detail}） | Risk control triggered (business code {detail}) |
@@ -897,7 +897,7 @@
 | `model_catalog_source_rejected` | 拒绝写入非权威来源的模型目录（source 必须为 live / client） | Refused to store a model catalog from a non-authoritative source (source must be live or client) |
 | `model_catalog_unsupported` | 工具 {detail} 暂不支持实时模型目录探测 | Tool {detail} does not support live model catalog discovery yet |
 | `model_discovery_api_key_required` | 请先输入或添加一把 API Key 再测试连接 | Enter or add an API Key before testing the connection |
-| `model_discovery_base_url_invalid` | Base URL 仅支持 https:// 或本机 http://（局域网地址需开启「允许局域网 HTTP」） | Base URL only supports https:// or local http:// (enable \"Allow LAN HTTP\" for LAN addresses) |
+| `model_discovery_base_url_invalid` | Base URL 仅支持 https:// 或本机 http://（局域网地址需开启「允许局域网 HTTP」） | Base URL only supports https:// or local http:// (enable "Allow LAN HTTP" for LAN addresses) |
 | `model_infer_http_client_failed` | 构造推理探测 HTTP 客户端失败：{detail} | Failed to build the inference probe HTTP client: {detail} |
 | `model_probe_http_client_failed` | 构造模型探测 HTTP 客户端失败：{detail} | Failed to build the model probe HTTP client: {detail} |
 
@@ -1254,7 +1254,7 @@
 | `qoder_local_account_unknown` | 无法识别本机 Qoder 当前登录账号，请确认客户端已登录后再试 | Cannot identify the currently signed-in Qoder account on this machine; make sure the client is signed in and try again |
 | `qoder_local_auth_not_found` | 未找到 Qoder CN 本机登录态: {detail} | Qoder CN local sign-in state not found: {detail} |
 | `qoder_missing_target_uid` | 缺少目标账号 UID，无法校验本机登录态 | Missing target account UID; cannot verify local sign-in state |
-| `qoder_not_authorized_online` | 该账号尚未完成在线授权，请点击卡片上的「在线授权」完成一次登录以启用查额与签到 | This account has not completed online authorization. Click \"Online authorization\" on the card to sign in once and enable quota queries and check-in. |
+| `qoder_not_authorized_online` | 该账号尚未完成在线授权，请点击卡片上的「在线授权」完成一次登录以启用查额与签到 | This account has not completed online authorization. Click "Online authorization" on the card to sign in once and enable quota queries and check-in. |
 | `qoder_poll_failed` | 轮询 Qoder 登录态失败: {detail} | Failed to poll Qoder sign-in state: {detail} |
 | `qoder_poll_http` | Qoder 授权轮询返回 HTTP {detail} | Qoder authorization polling returned HTTP {detail} |
 | `qoder_poll_url_build_failed` | 构造 Qoder 轮询 URL 失败: {detail} | Failed to build Qoder polling URL: {detail} |
@@ -1286,10 +1286,10 @@
 |---|---|---|
 | `safe_storage_credential_empty` | {detail} 凭据文件为空 | {detail} credential file is empty |
 | `safe_storage_decrypt_failed` | {detail} 凭据解密失败（钥匙串密码不匹配） | {detail} credential decryption failed (keychain password mismatch) |
-| `safe_storage_keychain_denied` | 未能从钥匙串读取「{detail}」，请在系统「钥匙串访问」中允许 Qwitch 访问该条目 | Could not read \"{detail}\" from the keychain. Allow Qwitch to access this item in Keychain Access. |
-| `safe_storage_keychain_empty` | 钥匙串条目「{detail}」为空 | Keychain item \"{detail}\" is empty |
+| `safe_storage_keychain_denied` | 未能从钥匙串读取「{detail}」，请在系统「钥匙串访问」中允许 Qwitch 访问该条目 | Could not read "{detail}" from the keychain. Allow Qwitch to access this item in Keychain Access. |
+| `safe_storage_keychain_empty` | 钥匙串条目「{detail}」为空 | Keychain item "{detail}" is empty |
 | `safe_storage_keychain_read_failed` | 调用 security 读取钥匙串失败: {detail} | Failed to read the keychain via security: {detail} |
-| `safe_storage_keychain_timeout` | 读取钥匙串条目「{detail}」超时（系统授权弹窗未被确认），请在「钥匙串访问」中允许 Qwitch 访问该条目后重试 | Timed out reading keychain item \"{detail}\" (the system authorization prompt was not confirmed). Allow Qwitch to access this item in Keychain Access and try again. |
+| `safe_storage_keychain_timeout` | 读取钥匙串条目「{detail}」超时（系统授权弹窗未被确认），请在「钥匙串访问」中允许 Qwitch 访问该条目后重试 | Timed out reading keychain item "{detail}" (the system authorization prompt was not confirmed). Allow Qwitch to access this item in Keychain Access and try again. |
 | `safe_storage_plaintext_empty` | {detail} 待加密内容为空 | {detail} content to encrypt is empty |
 | `safe_storage_unsupported` | 当前平台不支持读取客户端 safeStorage 凭据（仅 macOS 可复现） | This platform does not support reading client safeStorage credentials (reproducible on macOS only). |
 
@@ -1317,7 +1317,7 @@
 | `scheduler_skip_inactive` | {detail} 状态非激活，已跳过签到 | {detail} is inactive; check-in skipped |
 | `scheduler_skip_no_activity` | {detail} 当前无可用签到活动，已自动跳过 | {detail} has no available check-in campaign; skipped automatically |
 | `scheduler_skip_no_adapter` | {detail} 适配器尚未注册 | {detail}: adapter is not registered |
-| `scheduler_skip_no_snapshot` | {detail} 缺少本机快照，无法冷切领取，请先在账号卡片「补快照」或重新导入本机 | {detail} has no local snapshot, so cold-switch claim is unavailable; use \"Capture snapshot\" on the account card or re-import the local client first |
+| `scheduler_skip_no_snapshot` | {detail} 缺少本机快照，无法冷切领取，请先在账号卡片「补快照」或重新导入本机 | {detail} has no local snapshot, so cold-switch claim is unavailable; use "Capture snapshot" on the account card or re-import the local client first |
 | `scheduler_skip_not_authorized` | {detail} 尚未完成在线授权，已自动跳过签到 | {detail} has not completed online authorization; check-in skipped automatically |
 | `scheduler_skip_risk_breaker` | {detail} 所属工具已触发风控熔断，本批次自动跳过 | {detail}: this tool's risk-control breaker is open; skipped for this batch |
 | `scheduler_skip_risk_breaker_cold_switch` | 同工具本批次已触发熔断，已自动跳过冷切领取 | This tool's breaker is open for this batch; cold-switch claim skipped automatically |
@@ -1471,9 +1471,9 @@
 | `trae_intl_claim_unsupported` | Trae 国际版不支持每日签到领取 | Trae International does not support daily check-in claims |
 | `trae_json_invalid` | JSON 格式无效: {detail} | Invalid JSON: {detail} |
 | `trae_json_missing_token` | JSON 中缺少 token 字段 | The JSON is missing the token field |
-| `trae_local_session_no_online_token` | 本地加密会话未能提取在线 Token，请点击「在线授权」以开启查额与签到 | Could not extract an online token from the local encrypted session; click \"Online authorization\" to enable quota checks and check-in |
+| `trae_local_session_no_online_token` | 本地加密会话未能提取在线 Token，请点击「在线授权」以开启查额与签到 | Could not extract an online token from the local encrypted session; click "Online authorization" to enable quota checks and check-in |
 | `trae_missing_claim_token` | 缺少可用于签到的 Trae Token | No Trae token is available for check-in |
-| `trae_missing_online_token` | 缺少可用于查额的在线 Token，请点击「在线授权」以开启查额与签到 | No online token is available for quota checks; click \"Online authorization\" to enable quota checks and check-in |
+| `trae_missing_online_token` | 缺少可用于查额的在线 Token，请点击「在线授权」以开启查额与签到 | No online token is available for quota checks; click "Online authorization" to enable quota checks and check-in |
 | `trae_quota_business_code` | Trae 额度接口返回异常业务码 {detail} | The Trae quota endpoint returned an unexpected business code {detail} |
 | `trae_quota_no_usage_data` | Trae 额度响应中未包含有效用量数据 | The Trae quota response contains no valid usage data |
 | `trae_quota_parse_failed` | 解析 Trae 额度响应失败: {detail} | Failed to parse the Trae quota response: {detail} |

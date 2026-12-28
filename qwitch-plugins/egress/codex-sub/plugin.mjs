@@ -82,7 +82,7 @@ rl.on("line", async (line) => {
   } catch {
     return;
   }
-  const toolId = "codex_sub";
+  const toolId = "codex_sub_demo";
 
   if (req.method === "discover_models") {
     reply(req.id, [

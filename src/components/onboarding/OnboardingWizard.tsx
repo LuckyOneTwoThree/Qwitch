@@ -1200,8 +1200,8 @@ export function OnboardingWizard({
             {(
               [
                 ["en", "EN"],
-                ["zh-CN", "简"],
-                ["zh-TW", "繁"],
+                ["zh-CN", t("onboarding.langZhCNShort")],
+                ["zh-TW", t("onboarding.langZhTWShort")],
               ] as const
             ).map(([loc, label]) => (
               <button

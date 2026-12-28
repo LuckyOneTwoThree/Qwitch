@@ -14,7 +14,7 @@
       "path": "ingress/zed"
     },
     {
-      "id": "codex_sub",
+      "id": "codex_sub_demo",
       "kind": "egress",
       "version": "1.0.0",
       "path": "egress/codex-sub"

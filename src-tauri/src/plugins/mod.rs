@@ -133,7 +133,7 @@ mod e2e_tests {
             .unwrap();
 
         let ingress_prof = reg.ingress_profile("qoder_ingress").unwrap();
-        let egress_prof = reg.egress_profile("codex_sub").unwrap();
+        let egress_prof = reg.egress_profile("codex_sub_demo").unwrap();
         let report = CompatibilityEngine::evaluate(
             ingress_prof,
             egress_prof,
@@ -198,7 +198,7 @@ mod e2e_tests {
             .map(|(_, manifest, _)| manifest.id.clone())
             .collect();
         assert!(ids.contains("qoder_ingress"), "应发现 qoder_ingress");
-        assert!(ids.contains("codex_sub"), "应发现 codex_sub");
+        assert!(ids.contains("codex_sub_demo"), "应发现 codex_sub");
         assert!(ids.contains("zed_ingress"), "应发现 zed_ingress");
 
         // 注册到全新注册表：不重新编译即可出现在启用列表并提供 profile。
@@ -207,7 +207,7 @@ mod e2e_tests {
             reg.register_external(manifest, hash, dir, true).unwrap();
         }
         assert!(reg.ingress_profile("qoder_ingress").is_some());
-        assert!(reg.egress_profile("codex_sub").is_some());
+        assert!(reg.egress_profile("codex_sub_demo").is_some());
         assert!(reg.ingress_profile("zed_ingress").is_some());
         assert!(reg
             .list_enabled_ingress()
@@ -216,7 +216,7 @@ mod e2e_tests {
         assert!(reg
             .list_enabled_egress()
             .iter()
-            .any(|r| r.manifest.id == "codex_sub"));
+            .any(|r| r.manifest.id == "codex_sub_demo"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

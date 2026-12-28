@@ -2,13 +2,15 @@
 // 未使用键只告警，不阻断（存在 messageKey 等运行期动态键）。
 import fs from "node:fs";
 import path from "node:path";
-import ts from "typescript";
+import { readDictionaryEntries } from "./lib/i18n-dict.mjs";
 
 const ROOT = process.cwd();
 const LOCALES = ["zh-CN", "zh-TW", "en"];
 const EN_CJK_ALLOW = new Set([
   "settings.general.languageZhCN",
   "settings.general.languageZhTW",
+  "onboarding.langZhCNShort",
+  "onboarding.langZhTWShort",
 ]);
 const TW_FORBIDDEN = [
   "账号",
@@ -37,34 +39,9 @@ const TW_FORBIDDEN = [
 const wiringIssues = [];
 
 function collectFrom(file, entries, duplicates) {
-  const source = ts.createSourceFile(
-    file,
-    fs.readFileSync(file, "utf8"),
-    ts.ScriptTarget.Latest,
-    true
-  );
-  let object;
-  const visit = (node) => {
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer
-    ) {
-      const init = ts.isAsExpression(node.initializer)
-        ? node.initializer.expression
-        : node.initializer;
-      if (ts.isObjectLiteralExpression(init)) object = init;
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  if (!object) throw new Error(`${path.basename(file)}: dictionary object not found`);
-
-  for (const prop of object.properties) {
-    if (!ts.isPropertyAssignment(prop) || !ts.isStringLiteral(prop.name)) continue;
-    const key = prop.name.text;
+  for (const { key, value } of readDictionaryEntries(file)) {
     if (entries.has(key)) duplicates.push(key);
-    entries.set(key, prop.initializer.getText(source));
+    entries.set(key, value);
   }
 }
 

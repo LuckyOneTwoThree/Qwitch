@@ -1521,6 +1521,49 @@ fn phase0_agent_wiring_snippets_match_golden() {
 }
 
 #[test]
+fn open_ingress_agent_wiring_snippets_match_golden() {
+    let pools = vec![phase0_baseline_pool()];
+    let mounted = vec!["pool-phase0".to_string()];
+    let plugins = crate::plugins::ingress::create_builtin_ingress_plugins();
+    for id in ["claude_code", "minimax_code"] {
+        let plugin = plugins.get(id).unwrap_or_else(|| panic!("missing {id}"));
+        let options = plugin.default_options();
+        let (before, after) = plugin.build_snippets(
+            &mounted,
+            Some("pool-phase0/deepseek-v4-pro"),
+            &pools,
+            "127.0.0.1",
+            18425,
+            &options,
+            false,
+        );
+        let rendered = format!("=== BEFORE ===\n{before}\n=== AFTER ===\n{after}\n")
+            .replace(
+                &crate::agent_wiring::agent_token_for_id(id),
+                "qwitch-bind-phase0-FIXED",
+            )
+            .replace("\r\n", "\n");
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/agent_wiring")
+            .join(format!("{id}.txt"));
+        if std::env::var_os("PHASE0_UPDATE_GOLDEN").is_some() {
+            std::fs::create_dir_all(path.parent().expect("fixture dir"))
+                .expect("create fixture dir");
+            std::fs::write(&path, &rendered).expect("write fixture");
+            continue;
+        }
+        let expected = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("读取基线 {} 失败: {e}", path.display()))
+            .replace("\r\n", "\n");
+        assert_eq!(
+            rendered, expected,
+            "Agent {id} 的挂载片段与 Phase 0 基线不一致"
+        );
+    }
+}
+
+#[test]
 fn upsert_toml_key_line_handles_extra_spaces_and_multiline_arrays() {
     let raw = "arr = [\n  \"[not_a_section]\",\n]\nmodel  = \"old-model\"\n\n[mcp_servers.x]\nurl = \"http://127.0.0.1:1234\"\n";
     let updated = upsert_toml_key_line(raw, "model", "model = \"new-model\"");

@@ -64,8 +64,9 @@ ERR_<CODE>|<detail>     // | 后是技术细节
 3. 原生层词典 `src-tauri/src/i18n.rs`（托盘菜单 / 信任对话框）；
 4. 与上游原文做比较或替换的解析关键字（`.contains(` / `.starts_with(` / `==` 等）。
 
-其余字面量必须在基线 `scripts/rust-i18n-baseline.json` 里。基线是棘轮：存量登记在册，
-新增即失败；迁移掉一条后运行 `node scripts/rust-i18n-audit.mjs --update` 收紧。
+其余字面量必须登记在基线里。基线是棘轮：存量登记在册，新增即失败；迁移掉一条后运行
+`node scripts/rust-i18n-audit.mjs --update` 收紧。当前存量已清零，因此不再保留空的基线文件；
+若未来确需登记存量，`--update` 会重新生成。
 
 ## 4. 术语表
 

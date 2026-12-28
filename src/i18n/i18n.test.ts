@@ -114,6 +114,8 @@ describe("i18n dictionaries & engine", () => {
     const allowedSelfNames = new Set([
       "settings.general.languageZhCN",
       "settings.general.languageZhTW",
+      "onboarding.langZhCNShort",
+      "onboarding.langZhTWShort",
     ]);
     for (const [key, value] of Object.entries(en)) {
       if (allowedSelfNames.has(key)) continue;
@@ -258,6 +260,8 @@ describe("i18n dictionaries & engine", () => {
     const allow = new Set([
       "settings.general.languageZhCN",
       "settings.general.languageZhTW",
+      "onboarding.langZhCNShort",
+      "onboarding.langZhTWShort",
     ]);
     const offenders = Object.entries(en)
       .filter(([key, value]) => !allow.has(key) && /[\u4e00-\u9fff]/.test(value))

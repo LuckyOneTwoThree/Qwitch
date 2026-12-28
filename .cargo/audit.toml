@@ -1,0 +1,7 @@
+[advisories]
+# 忽略项均为 Linux 专属传递依赖，macOS/Windows 构建不编译对应 crate：
+# - RUSTSEC-2024-0429：glib 0.18.5 为 tauri 2.x Linux gtk 传递依赖，未调用 VariantStrIter
+# - RUSTSEC-2026-0724：zbus 5.19.0 由 tauri-plugin-single-instance 与 rfd→ashpd 引入
+#   （D-Bus 会话总线单实例 / 文件对话框），上游要求 ^5.9、补丁仅提供 semver 不兼容的
+#   >=6.9.0，待上游升级前暂豁免；仅 Linux 构建会编译
+ignore = ["RUSTSEC-2024-0429", "RUSTSEC-2026-0724"]

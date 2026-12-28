@@ -1,49 +1,12 @@
 // 从 zh-CN / en 词典生成错误码文档，避免手工维护漂移。
 import fs from "node:fs";
 import path from "node:path";
-import ts from "typescript";
+import { loadLocaleDictionary } from "./lib/i18n-dict.mjs";
 
 const ROOT = process.cwd();
 
-// 词典按域拆分成目录后，这里把该 locale 下所有域文件合并后再取 err.* 键，
-// 等价于读原来的单文件大对象。
-function load(locale) {
-  const dir = path.join(ROOT, "src/i18n/locales", locale);
-  const merged = {};
-  for (const name of fs.readdirSync(dir).filter((n) => n.endsWith(".ts")).sort()) {
-    const file = path.join(dir, name);
-    const source = ts.createSourceFile(
-      file,
-      fs.readFileSync(file, "utf8"),
-      ts.ScriptTarget.Latest,
-      true
-    );
-    let object;
-    const visit = (node) => {
-      if (
-        ts.isVariableDeclaration(node) &&
-        ts.isIdentifier(node.name) &&
-        node.initializer
-      ) {
-        const init = ts.isAsExpression(node.initializer)
-          ? node.initializer.expression
-          : node.initializer;
-        if (ts.isObjectLiteralExpression(init)) object = init;
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
-    if (!object) throw new Error(`${locale}/${name}: dictionary object not found`);
-    for (const p of object.properties) {
-      if (!ts.isPropertyAssignment(p) || !ts.isStringLiteral(p.name)) continue;
-      merged[p.name.text] = p.initializer.getText(source).slice(1, -1);
-    }
-  }
-  return merged;
-}
-
-const zh = load("zh-CN");
-const en = load("en");
+const zh = Object.fromEntries(loadLocaleDictionary(ROOT, "zh-CN"));
+const en = Object.fromEntries(loadLocaleDictionary(ROOT, "en"));
 const codes = Object.keys(zh)
   .filter((key) => key.startsWith("err."))
   .sort();

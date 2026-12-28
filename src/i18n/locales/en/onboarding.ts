@@ -3,6 +3,8 @@ export const onboardingMessages = {
   "onboarding.dialogAria": "Qwitch First-Launch Setup Wizard",
   "onboarding.stepperAria": "Setup steps",
   "onboarding.languageAria": "Switch setup language",
+  "onboarding.langZhCNShort": "简",
+  "onboarding.langZhTWShort": "繁",
   "onboarding.step.welcome": "Quick Preset",
   "onboarding.step.subscriptions": "Subscriptions",
   "onboarding.step.agents": "Agents",

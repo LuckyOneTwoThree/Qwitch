@@ -53,6 +53,53 @@ if (RUST_SCHEMA.version === null && !RUST_SCHEMA.error) {
   console.warn(`[warn] 未找到主仓 Rust 源码，schemaVersion 校验回退为 ${EXPECTED_SCHEMA_VERSION}`);
 }
 
+/**
+ * 从主仓 Rust 源码读取内置 ID 与历史别名，避免在插件仓库里复制一份会漂移的清单。
+ * 找不到主仓源码时返回空集合（独立分发场景由 Rust 侧安装校验兜底）。
+ */
+function readRustReservedIds() {
+  const repoRoot = resolve(ROOT, "..");
+  const ingressIds = new Set();
+  const aliases = new Set();
+  const ingressDir = resolve(repoRoot, "src-tauri/src/plugins/ingress");
+  if (existsSync(ingressDir)) {
+    for (const name of readdirSync(ingressDir)) {
+      if (!name.endsWith(".rs")) continue;
+      const source = readFileSync(join(ingressDir, name), "utf8");
+      for (const match of source.matchAll(/const AGENT_ID:\s*&str\s*=\s*"([^"]+)"/g)) {
+        ingressIds.add(match[1]);
+      }
+    }
+    const agentIdPath = resolve(repoRoot, "src-tauri/src/domain/agent_id.rs");
+    if (existsSync(agentIdPath)) {
+      const source = readFileSync(agentIdPath, "utf8");
+      const enumMatch = source.match(/pub enum TargetAgentId \{([\s\S]*?)\}/);
+      if (enumMatch) {
+        for (const match of enumMatch[1].matchAll(/^\s*([A-Z][A-Za-z0-9]*),/gm)) {
+          ingressIds.add(
+            match[1].replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()
+          );
+        }
+      }
+    }
+  }
+  const providersDir = resolve(repoRoot, "src-tauri/src/providers");
+  if (existsSync(providersDir)) {
+    for (const name of readdirSync(providersDir)) {
+      const modPath = join(providersDir, name, "mod.rs");
+      if (!existsSync(modPath)) continue;
+      const source = readFileSync(modPath, "utf8");
+      const aliasMatch = source.match(/aliases:\s*&\[([^\]]*)\]/);
+      if (aliasMatch) {
+        for (const match of aliasMatch[1].matchAll(/"([^"]+)"/g)) aliases.add(match[1]);
+      }
+    }
+  }
+  return { ingressIds, aliases };
+}
+
+const RUST_RESERVED = readRustReservedIds();
+
 function toPosix(path) {
   return path.split(sep).join("/");
 }
@@ -261,6 +308,20 @@ function validateManifest(pluginDir, relDir, errors) {
   }
   if (!isNonEmptyString(manifest.id) || !PLUGIN_ID.test(manifest.id)) {
     fail(`非法插件 ID: ${manifest.id}`);
+  } else {
+    if (manifest.id.startsWith("api_") || manifest.id === "custom_api_key") {
+      fail(`插件 ID 与 API 资产保留前缀冲突: ${manifest.id}`);
+    }
+    if (RUST_RESERVED.aliases.has(manifest.id)) {
+      fail(`插件 ID 与内置厂商历史别名冲突: ${manifest.id}`);
+    }
+    const normalized = manifest.id.replace(/_/g, "-");
+    if (
+      !RUST_RESERVED.ingressIds.has(manifest.id) &&
+      [...RUST_RESERVED.ingressIds].some((id) => id.replace(/_/g, "-") === normalized)
+    ) {
+      fail(`插件 ID 归一化后与内置 Agent 令牌冲突: ${manifest.id}`);
+    }
   }
   if (!isNonEmptyString(manifest.name)) fail("name 必须是非空字符串");
   if (!isNonEmptyString(manifest.version) || !SEMVER.test(manifest.version)) {

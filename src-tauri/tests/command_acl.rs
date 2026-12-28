@@ -97,12 +97,13 @@ fn every_ipc_command_is_registered_manifested_and_allowed() {
 fn tray_capabilities_are_a_subset_of_registered_commands() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let registered = registered_commands(&read(root, "src/lib.rs"));
-    // 托盘只允许应用级命令的子集；窗口级权限（core:*）已在解析时排除
-    let tray = allowed_commands(&read(root, "capabilities/tray.json"));
+    // default.json 同时覆盖 main 与 tray 窗口；tray.json 只保留托盘额外窗口权限。
+    let mut tray = allowed_commands(&read(root, "capabilities/default.json"));
+    tray.extend(allowed_commands(&read(root, "capabilities/tray.json")));
     let unknown: Vec<_> = tray.difference(&registered).cloned().collect();
     assert!(
         unknown.is_empty(),
-        "tray.json 授权了未注册的命令：{unknown:?}"
+        "tray 窗口授权了未注册的命令：{unknown:?}"
     );
 }
 
@@ -115,6 +116,12 @@ fn capsule_capabilities_are_a_subset_of_registered_commands() {
     assert!(
         unknown.is_empty(),
         "capsule.json 授权了未注册的命令：{unknown:?}"
+    );
+    let default_allowed = allowed_commands(&read(root, "capabilities/default.json"));
+    let outside_default: Vec<_> = capsule.difference(&default_allowed).cloned().collect();
+    assert!(
+        outside_default.is_empty(),
+        "capsule.json 授权了 default.json 之外的应用命令：{outside_default:?}"
     );
     // 隔离窗口最小权限校验：严禁暴露备份/插件安装/删除账号等高危命令
     for forbidden in [
@@ -153,36 +160,117 @@ fn collect_frontend_sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// 跳过 `invoke<...>` 的泛型参数，支持嵌套泛型（如 `Record<string, T>`）。
+fn skip_generics(source: &str, mut cursor: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    if bytes.get(cursor) != Some(&b'<') {
+        return Some(cursor);
+    }
+    let mut depth = 0usize;
+    while cursor < bytes.len() {
+        match bytes[cursor] {
+            b'<' => depth += 1,
+            b'>' => {
+                if cursor > 0 && bytes[cursor - 1] == b'=' {
+                    cursor += 1;
+                    continue;
+                }
+                depth -= 1;
+                if depth == 0 {
+                    return Some(cursor + 1);
+                }
+            }
+            b'"' | b'\'' | b'`' => {
+                let quote = bytes[cursor];
+                cursor += 1;
+                while cursor < bytes.len() {
+                    if bytes[cursor] == b'\\' {
+                        cursor += 2;
+                        continue;
+                    }
+                    if bytes[cursor] == quote {
+                        break;
+                    }
+                    cursor += 1;
+                }
+            }
+            _ => {}
+        }
+        cursor += 1;
+    }
+    None
+}
+
+fn skip_ws(bytes: &[u8], mut cursor: usize) -> usize {
+    while bytes.get(cursor).is_some_and(|b| b.is_ascii_whitespace()) {
+        cursor += 1;
+    }
+    cursor
+}
+
+fn command_name_at(source: &str, cursor: usize) -> Option<String> {
+    let bytes = source.as_bytes();
+    let quote = *bytes.get(cursor)?;
+    if quote != b'"' && quote != b'\'' {
+        return None;
+    }
+    let rest = &source[cursor + 1..];
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
 /// 从 `invoke("cmd")` / `invoke<T>("cmd")` 里提取命令名。
 fn invoked_commands(source: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let bytes = source.as_bytes();
     let mut idx = 0usize;
     while let Some(pos) = source[idx..].find("invoke") {
-        let mut cursor = idx + pos + "invoke".len();
-        idx = cursor;
-        // 跳过泛型参数 `invoke<T>(`
+        let abs = idx + pos;
+        idx = abs + "invoke".len();
+        if abs > 0 && (bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_') {
+            continue;
+        }
+        let mut cursor = skip_ws(bytes, idx);
         if bytes.get(cursor) == Some(&b'<') {
-            let Some(end) = source[cursor..].find('>') else {
+            let Some(next) = skip_generics(source, cursor) else {
                 continue;
             };
-            cursor += end + 1;
+            cursor = skip_ws(bytes, next);
         }
-        let rest = &source[cursor..];
-        let rest_trimmed = rest.trim_start();
-        if !rest_trimmed.starts_with('(') {
+        if bytes.get(cursor) != Some(&b'(') {
             continue;
         }
-        let after_paren = rest_trimmed[1..].trim_start();
-        let Some(quote) = after_paren.strip_prefix('"') else {
-            continue;
-        };
-        let name: String = quote
-            .chars()
-            .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
-            .collect();
-        if !name.is_empty() {
+        cursor = skip_ws(bytes, cursor + 1);
+        if let Some(name) = command_name_at(source, cursor) {
             out.insert(name);
+        }
+    }
+    out
+}
+
+/// 解析封装了 `invoke(command, ...)` 的调用点（当前只有 `syncWorkspaceCommand`）。
+fn wrapped_invoked_commands(source: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let bytes = source.as_bytes();
+    for wrapper in ["syncWorkspaceCommand"] {
+        let mut idx = 0usize;
+        while let Some(pos) = source[idx..].find(wrapper) {
+            let abs = idx + pos;
+            idx = abs + wrapper.len();
+            if abs > 0 && (bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_') {
+                continue;
+            }
+            let mut cursor = skip_ws(bytes, idx);
+            if bytes.get(cursor) != Some(&b'(') {
+                continue;
+            }
+            cursor = skip_ws(bytes, cursor + 1);
+            if let Some(name) = command_name_at(source, cursor) {
+                out.insert(name);
+            }
         }
     }
     out
@@ -205,15 +293,21 @@ fn frontend_invoked_commands_are_allowed_in_every_window() {
     for file in files {
         let source = fs::read_to_string(&file).unwrap_or_default();
         invoked.extend(invoked_commands(&source));
+        invoked.extend(wrapped_invoked_commands(&source));
     }
     assert!(!invoked.is_empty(), "未能解析出任何 invoke 调用");
 
-    for cap in ["capabilities/default.json", "capabilities/tray.json"] {
-        let allowed = allowed_commands(&read(root, cap));
+    let default_allowed = allowed_commands(&read(root, "capabilities/default.json"));
+    let mut tray_allowed = default_allowed.clone();
+    tray_allowed.extend(allowed_commands(&read(root, "capabilities/tray.json")));
+    for (label, allowed) in [
+        ("capabilities/default.json", default_allowed),
+        ("capabilities/default.json + tray.json", tray_allowed),
+    ] {
         let missing: Vec<_> = invoked.difference(&allowed).cloned().collect();
         assert!(
             missing.is_empty(),
-            "{cap} 缺少前端实际调用的命令授权（运行时会报 `not allowed by ACL`）：{missing:?}"
+            "{label} 缺少前端实际调用的命令授权（运行时会报 `not allowed by ACL`）：{missing:?}"
         );
     }
 }

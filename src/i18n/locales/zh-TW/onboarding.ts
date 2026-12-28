@@ -3,6 +3,8 @@ export const onboardingMessages = {
   "onboarding.dialogAria": "Qwitch 首次引導設定精靈",
   "onboarding.stepperAria": "引導步驟",
   "onboarding.languageAria": "切換引導語言",
+  "onboarding.langZhCNShort": "簡",
+  "onboarding.langZhTWShort": "繁",
   "onboarding.step.welcome": "快速預設",
   "onboarding.step.subscriptions": "訂閱工具",
   "onboarding.step.agents": "接入 Agent",

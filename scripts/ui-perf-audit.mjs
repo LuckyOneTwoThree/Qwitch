@@ -62,6 +62,12 @@ const ALLOW = [
     match: /transition-\[padding\]/,
     why: "批量操作栏让开侧栏宽度，只影响这一个 fixed 元素",
   },
+  {
+    rule: "R4",
+    file: "src/styles/base.css",
+    match: /width 0\.22s/,
+    why: "滑块指示器是绝对定位的单个小组件，宽度过渡只影响自身盒子，不牵动布局树",
+  },
 ];
 
 const RULES = [
@@ -69,41 +75,42 @@ const RULES = [
     id: "R1",
     title: "大面积 backdrop-filter",
     hint: "半透明底色上挂毛玻璃：视觉收益趋零，但 Chromium 每帧都要回读背景并做高斯模糊。改为不透明底色 + 1px 分隔线。",
-    test: (code) => /backdrop-blur-(md|lg|xl|2xl|3xl)\b|backdrop-blur-\[/.test(code),
+    patterns: [/backdrop-blur-(md|lg|xl|2xl|3xl)\b|backdrop-blur-\[/],
   },
   {
     id: "R2",
     title: "大面积高斯模糊图层",
     hint: "blur-2xl / blur-3xl 需要对大面积做高斯模糊，且一旦被 scale 动画会逐帧重新栅格化。大面积辉光改用 radial-gradient。",
-    test: (code) => /(?<![\w-])blur-(2xl|3xl)\b/.test(code),
+    patterns: [/(?<![\w-])blur-(2xl|3xl)\b/],
   },
   {
     id: "R3",
     title: "transition-all",
     hint: "transition-all 会把没打算动画的属性也纳入过渡 unpredictably；应显式列出属性。",
-    test: (code) => /transition-all\b/.test(code),
+    patterns: [/transition-all\b/],
   },
   {
     id: "R4",
     title: "动画了 layout 属性",
     hint: "width/height/top/left/padding/margin 的过渡会逐帧触发布局重排。只动 transform 与 opacity。",
-    test: (code) =>
-      /transition-\[[^\]]*(width|height|padding|margin|(^|[\s,])(top|left|right|bottom|inset))/.test(
-        code
-      ) ||
-      /transition\s*:[^;}]*(width|height|padding|margin)([^;}]*)/.test(code),
+    patterns: [
+      /transition-\[[^\]]*(width|height|padding|margin|(^|[\s,])(top|left|right|bottom|inset))/,
+      /transition\s*:[^;}]*(width|height|padding|margin)([^;}]*)/,
+    ],
   },
   {
     id: "R5",
     title: "CSS 动画里使用 filter: blur()",
     hint: "祖先元素带 filter 会强制整棵子树进入独立渲染面并逐帧重新栅格化。",
-    test: (code) => /filter:\s*blur\(/.test(code),
+    fileFilter: (file) => file.endsWith(".css"),
+    patterns: [/filter:\s*blur\(/],
   },
   {
     id: "R6",
     title: "内联 filter: blur()",
     hint: "同上，且内联样式无法被主题统一治理。",
-    test: (code) => /filter:\s*["']?blur\(/.test(code) && !/\.css["']?$/.test(code),
+    fileFilter: (file) => !file.endsWith(".css"),
+    patterns: [/filter:\s*["']?blur\(/],
   },
 ];
 
@@ -248,19 +255,27 @@ for (const file of scanned) {
   const code = stripComments(raw, file);
   const rel = relative(ROOT, file).replace(/\\/g, "/");
   for (const rule of RULES) {
-    if (!rule.test(code)) continue;
-    const lines = code.split("\n");
-    lines.forEach((line, i) => {
-      if (!rule.test(line)) return;
-      const allowIndex = findAllow(line, rel, rule.id);
-      if (allowIndex !== -1) {
-        if (VERBOSE) {
-          console.log(`  ✓ ${rel}:${i + 1}  [${rule.id} 例外] ${ALLOW[allowIndex].why}`);
+    if (rule.fileFilter && !rule.fileFilter(rel)) continue;
+    const seenLines = new Set();
+    for (const pattern of rule.patterns) {
+      const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
+      const matcher = new RegExp(pattern.source, flags);
+      for (const match of code.matchAll(matcher)) {
+        const line = code.slice(0, match.index).split("\n").length;
+        if (seenLines.has(line)) continue;
+        seenLines.add(line);
+        const lineText = code.split("\n")[line - 1]?.trim() ?? "";
+        let allowIndex = findAllow(match[0], rel, rule.id);
+        if (allowIndex === -1) allowIndex = findAllow(lineText, rel, rule.id);
+        if (allowIndex !== -1) {
+          if (VERBOSE) {
+            console.log(`  ✓ ${rel}:${line}  [${rule.id} 例外] ${ALLOW[allowIndex].why}`);
+          }
+          continue;
         }
-        return;
+        violations.push({ rule, rel, line, text: lineText });
       }
-      violations.push({ rule, rel, line: i + 1, text: line.trim() });
-    });
+    }
   }
   for (const hit of findUncoveredLightHover(code)) {
     const lineText = code.split("\n")[hit.line - 1]?.trim() ?? "";

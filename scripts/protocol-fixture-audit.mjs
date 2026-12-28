@@ -8,6 +8,7 @@
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import { findSensitiveViolations } from "./lib/fixture-sanitize.mjs";
 
 const ROOT = process.cwd();
 const SSE_DIR = join(ROOT, "src-tauri/tests/fixtures/sse");
@@ -32,76 +33,9 @@ function checkSanitized(path, text) {
     violations.push(`${rel}: 样本为空`);
     return;
   }
-  const lower = text.toLowerCase();
-  for (const needle of [
-    "eyj",
-    "ghp_",
-    "github_pat_",
-    "xoxb-",
-    "xoxp-",
-    "sessionid=",
-    "sid_tt=",
-    "ttwid=",
-    "uid_tt=",
-    "set-cookie",
-  ]) {
-    if (lower.includes(needle)) {
-      violations.push(`${rel}: 疑似含敏感信息（${needle}）`);
-    }
+  for (const violation of findSensitiveViolations(text)) {
+    violations.push(`${rel}: ${violation}`);
   }
-  for (const match of text.matchAll(/\b(?:sk|ghp|gho|ghu|ghs|ghr)[_-][A-Za-z0-9_-]{8,}\b/g)) {
-    violations.push(`${rel}: 疑似含令牌前缀 ${match[0].slice(0, 8)}…`);
-  }
-  text.split("\n").forEach((line, idx) => {
-    const lineNo = idx + 1;
-    for (const match of line.matchAll(/Bearer\s+(\S+)/g)) {
-      const token = match[1].replace(/["',}]/g, "");
-      if (token !== "REDACTED" && !token.startsWith("test-")) {
-        violations.push(`${rel}:${lineNo}: 疑似含 Bearer 令牌`);
-      }
-    }
-    for (const key of [
-      "access_token",
-      "refresh_token",
-      "id_token",
-      "oauth_token",
-      "accessToken",
-      "refreshToken",
-      "sessionid",
-      "cookie",
-      "api_key",
-      "apiKey",
-      "api-key",
-      "x-api-key",
-      "x-goog-api-key",
-      "OPENAI_API_KEY",
-      "openaiApiKey",
-      "openai_api_key",
-    ]) {
-      const re = new RegExp(`"${key}"\\s*:\\s*"([^"]*)"`, "g");
-      for (const match of line.matchAll(re)) {
-        const value = match[1];
-        if (
-          value &&
-          value !== "null" &&
-          value !== "REDACTED" &&
-          !value.startsWith("test-") &&
-          !value.startsWith("***")
-        ) {
-          violations.push(`${rel}:${lineNo}: 疑似含明文凭据（${key}）`);
-        }
-      }
-    }
-    for (const match of line.matchAll(/[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g)) {
-      const domain = match[1];
-      if (!domain.endsWith("example.invalid") && !domain.endsWith("example.com")) {
-        violations.push(`${rel}:${lineNo}: 疑似含真实邮箱`);
-      }
-    }
-    for (const match of line.matchAll(/(?<!\d)1[3-9]\d{9}(?!\d)/g)) {
-      violations.push(`${rel}:${lineNo}: 疑似含手机号`);
-    }
-  });
 }
 
 function requireGolden(samplePath, goldenPath, label) {

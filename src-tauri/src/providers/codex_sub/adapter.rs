@@ -143,7 +143,7 @@ impl CodexSubAdapter {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(map_http_status(status, &body));
+            return Err(map_http_status(status, "ERR_CODEX_SUB_CTX_OAUTH_EXCHANGE"));
         }
         let val: Value = serde_json::from_str(&body).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
@@ -302,13 +302,13 @@ pub fn parse_codex_auth_json(raw: &str) -> Result<CredentialEnvelope, AdapterErr
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(AdapterError::Unified {
-            code: UnifiedErrorCode::AuthExpired,
+            code: UnifiedErrorCode::InvalidCredential,
             message: "ERR_CODEX_EMPTY_INPUT".into(),
         });
     }
 
     let doc: Value = serde_json::from_str(trimmed).map_err(|_| AdapterError::Unified {
-        code: UnifiedErrorCode::AuthExpired,
+        code: UnifiedErrorCode::InvalidCredential,
         message: "ERR_CODEX_INVALID_AUTH_JSON".into(),
     })?;
 
@@ -317,7 +317,7 @@ pub fn parse_codex_auth_json(raw: &str) -> Result<CredentialEnvelope, AdapterErr
         .or_else(|| non_empty_str(doc.get("OPENAI_API_KEY")))
         .or_else(|| non_empty_str(doc.get("openaiApiKey")))
         .ok_or_else(|| AdapterError::Unified {
-            code: UnifiedErrorCode::AuthExpired,
+            code: UnifiedErrorCode::InvalidCredential,
             message: "ERR_CODEX_MISSING_ACCESS_TOKEN".into(),
         })?;
     let refresh_token = non_empty_str(tokens.get("refresh_token"));
@@ -439,7 +439,7 @@ fn token_parts(cred: &CredentialEnvelope) -> Result<CodexTokenParts<'_>, Adapter
             account_id: extra.get("chatgpt_account_id").map(String::as_str),
         }),
         _ => Err(AdapterError::Unified {
-            code: UnifiedErrorCode::AuthExpired,
+            code: UnifiedErrorCode::InvalidCredential,
             message: "ERR_CODEX_INVALID_CREDENTIAL_PAYLOAD".into(),
         }),
     }
@@ -482,10 +482,16 @@ fn build_auth_json_bytes(cred: &CredentialEnvelope) -> Result<Vec<u8>, AdapterEr
         })
     } else {
         Err(AdapterError::Unified {
-            code: UnifiedErrorCode::AuthExpired,
+            code: UnifiedErrorCode::InvalidCredential,
             message: "ERR_CODEX_INVALID_CREDENTIAL_PAYLOAD".into(),
         })
     }
+}
+
+fn codex_auth_path_for(host: &dyn PlatformHost) -> PathBuf {
+    host.client_config_dir(TOOL_ID)
+        .unwrap_or_else(|_| crate::providers::codex_sub::paths::codex_home_dir())
+        .join("auth.json")
 }
 
 #[async_trait]
@@ -494,16 +500,16 @@ impl ToolAdapter for CodexSubAdapter {
         &self.manifest
     }
 
-    fn detect_local_active_uid(&self, _host: &dyn PlatformHost) -> Option<String> {
-        let raw = std::fs::read_to_string(codex_auth_path()).ok()?;
+    fn detect_local_active_uid(&self, host: &dyn PlatformHost) -> Option<String> {
+        let raw = std::fs::read_to_string(codex_auth_path_for(host)).ok()?;
         parse_codex_auth_json(&raw).ok().map(|c| c.uid)
     }
 
     async fn import_from_local(
         &self,
-        _host: &dyn PlatformHost,
+        host: &dyn PlatformHost,
     ) -> Result<CredentialEnvelope, AdapterError> {
-        let path = codex_auth_path();
+        let path = codex_auth_path_for(host);
         let raw = std::fs::read_to_string(&path).map_err(|_| AdapterError::Unified {
             code: UnifiedErrorCode::ClientNotFound,
             message: format!("ERR_CODEX_AUTH_NOT_FOUND|{}", path.display()),
@@ -518,7 +524,7 @@ impl ToolAdapter for CodexSubAdapter {
         let trimmed = raw_input.trim();
         if trimmed.is_empty() {
             return Err(AdapterError::Unified {
-                code: UnifiedErrorCode::AuthExpired,
+                code: UnifiedErrorCode::InvalidCredential,
                 message: "ERR_CODEX_EMPTY_INPUT".into(),
             });
         }
@@ -577,7 +583,7 @@ impl ToolAdapter for CodexSubAdapter {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(map_http_status(status, &body));
+            return Err(map_http_status(status, "ERR_CODEX_SUB_CTX_QUOTA"));
         }
         let val: Value = serde_json::from_str(&body).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
@@ -615,8 +621,6 @@ impl ToolAdapter for CodexSubAdapter {
             if exp - now > REFRESH_SKEW_MS {
                 return Ok(None);
             }
-        } else {
-            return Ok(None);
         }
         self.force_refresh_credential(cred).await
     }
@@ -689,7 +693,7 @@ impl ToolAdapter for CodexSubAdapter {
                     });
                 }
             }
-            return Err(map_http_status(status, &body));
+            return Err(map_http_status(status, "ERR_CODEX_SUB_CTX_REFRESH"));
         }
         let val: Value = serde_json::from_str(&body).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
@@ -730,21 +734,18 @@ impl ToolAdapter for CodexSubAdapter {
         Ok(Some(next))
     }
 
-    async fn backup_session(
-        &self,
-        _host: &dyn PlatformHost,
-    ) -> Result<SessionBackup, AdapterError> {
-        let paths: Vec<PathBuf> = vec![codex_auth_path()];
+    async fn backup_session(&self, host: &dyn PlatformHost) -> Result<SessionBackup, AdapterError> {
+        let paths: Vec<PathBuf> = vec![codex_auth_path_for(host)];
         backup_files(&paths)
     }
 
     async fn apply_session(
         &self,
-        _host: &dyn PlatformHost,
+        host: &dyn PlatformHost,
         cred: &CredentialEnvelope,
     ) -> Result<(), AdapterError> {
         let bytes = build_auth_json_bytes(cred)?;
-        write_private_file_atomic(&codex_auth_path(), &bytes)
+        write_private_file_atomic(&codex_auth_path_for(host), &bytes)
     }
 }
 

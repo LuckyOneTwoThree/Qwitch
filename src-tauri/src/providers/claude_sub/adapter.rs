@@ -76,13 +76,13 @@ pub fn parse_claude_credentials_json(raw: &str) -> Result<CredentialEnvelope, Ad
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(AdapterError::Unified {
-            code: UnifiedErrorCode::AuthExpired,
+            code: UnifiedErrorCode::InvalidCredential,
             message: "ERR_CLAUDE_SUB_EMPTY_INPUT".into(),
         });
     }
 
     let doc: Value = serde_json::from_str(trimmed).map_err(|_| AdapterError::Unified {
-        code: UnifiedErrorCode::AuthExpired,
+        code: UnifiedErrorCode::InvalidCredential,
         message: "ERR_CLAUDE_SUB_INVALID_JSON".into(),
     })?;
 
@@ -90,7 +90,7 @@ pub fn parse_claude_credentials_json(raw: &str) -> Result<CredentialEnvelope, Ad
     let access_token = non_empty_str(oauth.get("accessToken"))
         .or_else(|| non_empty_str(oauth.get("access_token")))
         .ok_or_else(|| AdapterError::Unified {
-            code: UnifiedErrorCode::AuthExpired,
+            code: UnifiedErrorCode::InvalidCredential,
             message: "ERR_CLAUDE_SUB_MISSING_ACCESS_TOKEN".into(),
         })?;
     let refresh_token = non_empty_str(oauth.get("refreshToken"))
@@ -642,6 +642,10 @@ fn write_macos_claude_keychain(raw_json: &str) -> Result<(), AdapterError> {
                     message: format!("Keychain write failed ({svc}): {e}"),
                 });
             }
+            crate::runtime_log::warn(
+                "claude_sub",
+                &format!("secondary Keychain write failed ({svc}): {e}"),
+            );
         }
     }
     Ok(())
@@ -804,21 +808,28 @@ fn is_same_local_claude_account(cred: &CredentialEnvelope, disk_env: &Credential
         || (cred.display_email.is_some() && disk_env.display_email == cred.display_email)
 }
 
+fn claude_config_dir_for(host: &dyn PlatformHost) -> PathBuf {
+    host.client_config_dir(TOOL_ID)
+        .unwrap_or_else(|_| crate::providers::claude_sub::paths::claude_config_dir())
+}
+
+fn claude_credentials_path_for(host: &dyn PlatformHost) -> PathBuf {
+    claude_config_dir_for(host).join(".credentials.json")
+}
+
+fn is_default_claude_config_dir(dir: &std::path::Path) -> bool {
+    dir == crate::providers::claude_sub::paths::claude_config_dir()
+}
+
 #[async_trait]
 impl ToolAdapter for ClaudeSubAdapter {
     fn manifest(&self) -> &AdapterManifest {
         &self.manifest
     }
 
-    fn detect_local_active_uid(&self, _host: &dyn PlatformHost) -> Option<String> {
-        // macOS 上 Claude Code CLI 优先把活跃令牌写在钥匙串中，切号落盘的
-        // ~/.claude/.credentials.json 会长期残留；必须先读钥匙串再回退文件。
-        #[cfg(target_os = "macos")]
-        let raw = read_macos_claude_keychain_fast()
-            .or_else(|| std::fs::read_to_string(claude_credentials_path()).ok());
-        #[cfg(not(target_os = "macos"))]
-        let raw = std::fs::read_to_string(claude_credentials_path()).ok();
-        let raw = raw?;
+    fn detect_local_active_uid(&self, host: &dyn PlatformHost) -> Option<String> {
+        // 同步热路径禁止触发 macOS Keychain 弹窗/阻塞，只读取目标配置目录下的凭据文件。
+        let raw = std::fs::read_to_string(claude_credentials_path_for(host)).ok()?;
         let mut env = parse_claude_credentials_json(&raw).ok()?;
         enrich_local_identity(&mut env);
         Some(env.uid)
@@ -826,11 +837,12 @@ impl ToolAdapter for ClaudeSubAdapter {
 
     async fn import_from_local(
         &self,
-        _host: &dyn PlatformHost,
+        host: &dyn PlatformHost,
     ) -> Result<CredentialEnvelope, AdapterError> {
-        let path = claude_credentials_path();
+        let dir = claude_config_dir_for(host);
+        let path = dir.join(".credentials.json");
         #[cfg(target_os = "macos")]
-        {
+        if is_default_claude_config_dir(&dir) {
             if let Some(raw) = read_macos_claude_keychain() {
                 let mut env = parse_claude_credentials_json(&raw)?;
                 enrich_local_identity(&mut env);
@@ -842,8 +854,9 @@ impl ToolAdapter for ClaudeSubAdapter {
             enrich_local_identity(&mut env);
             return Ok(env);
         }
-        let client_present = crate::providers::claude_sub::paths::claude_config_dir().exists()
-            || crate::plugins::ingress::common::has_cli_binary_on_path("claude");
+        let client_present = dir.exists()
+            || (is_default_claude_config_dir(&dir)
+                && crate::plugins::ingress::common::has_cli_binary_on_path("claude"));
         if client_present {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::AuthExpired,
@@ -863,7 +876,7 @@ impl ToolAdapter for ClaudeSubAdapter {
         let trimmed = raw_input.trim();
         if trimmed.is_empty() {
             return Err(AdapterError::Unified {
-                code: UnifiedErrorCode::AuthExpired,
+                code: UnifiedErrorCode::InvalidCredential,
                 message: "ERR_CLAUDE_SUB_EMPTY_INPUT".into(),
             });
         }
@@ -899,7 +912,7 @@ impl ToolAdapter for ClaudeSubAdapter {
             ),
             _ => {
                 return Err(AdapterError::Unified {
-                    code: UnifiedErrorCode::AuthExpired,
+                    code: UnifiedErrorCode::InvalidCredential,
                     message: "ERR_CLAUDE_SUB_INVALID_CREDENTIAL".into(),
                 })
             }
@@ -924,7 +937,7 @@ impl ToolAdapter for ClaudeSubAdapter {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(map_http_status(status, &body));
+            return Err(map_http_status(status, "ERR_CLAUDE_SUB_CTX_QUOTA"));
         }
         let val: Value = serde_json::from_str(&body).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
@@ -966,52 +979,61 @@ impl ToolAdapter for ClaudeSubAdapter {
         self.refresh_credential_inner(cred, true).await
     }
 
-    async fn backup_session(
-        &self,
-        _host: &dyn PlatformHost,
-    ) -> Result<SessionBackup, AdapterError> {
-        let mut paths: Vec<PathBuf> = vec![claude_credentials_path()];
-        for profile in claude_profile_json_paths() {
-            if profile.exists() && !paths.contains(&profile) {
-                paths.push(profile);
+    async fn backup_session(&self, host: &dyn PlatformHost) -> Result<SessionBackup, AdapterError> {
+        let dir = claude_config_dir_for(host);
+        let mut paths: Vec<PathBuf> = vec![dir.join(".credentials.json")];
+        if is_default_claude_config_dir(&dir) {
+            for profile in claude_profile_json_paths() {
+                if profile.exists() && !paths.contains(&profile) {
+                    paths.push(profile);
+                }
             }
         }
         let backup = backup_files(&paths)?;
         #[cfg(target_os = "macos")]
-        let backup = {
+        let backup = if is_default_claude_config_dir(&dir) {
             let kc = snapshot_macos_claude_keychain();
             backup.with_opaque(serde_json::json!({ "macos_keychain": kc }))
+        } else {
+            backup
         };
         Ok(backup)
     }
 
     async fn restore_session(
         &self,
-        _host: &dyn PlatformHost,
+        host: &dyn PlatformHost,
         backup: &SessionBackup,
     ) -> Result<(), AdapterError> {
         let res = crate::adapter::restore_files(backup);
         #[cfg(target_os = "macos")]
-        if let Some(entries) = backup
-            .opaque_payload()
-            .and_then(|v| v.get("macos_keychain"))
-            .and_then(|v| serde_json::from_value::<Vec<(String, Option<String>)>>(v.clone()).ok())
-        {
-            restore_macos_claude_keychain(&entries);
+        if is_default_claude_config_dir(&claude_config_dir_for(host)) {
+            if let Some(entries) = backup
+                .opaque_payload()
+                .and_then(|v| v.get("macos_keychain"))
+                .and_then(|v| {
+                    serde_json::from_value::<Vec<(String, Option<String>)>>(v.clone()).ok()
+                })
+            {
+                restore_macos_claude_keychain(&entries);
+            }
         }
         res
     }
 
     async fn apply_session(
         &self,
-        _host: &dyn PlatformHost,
+        host: &dyn PlatformHost,
         cred: &CredentialEnvelope,
     ) -> Result<(), AdapterError> {
+        let dir = claude_config_dir_for(host);
         let bytes = build_credentials_json_bytes(cred)?;
-        write_private_file_atomic(&claude_credentials_path(), &bytes)?;
-        #[cfg(target_os = "macos")]
-        write_macos_claude_keychain(&String::from_utf8_lossy(&bytes))?;
-        sync_local_claude_profile_identity(cred)?;
+        write_private_file_atomic(&dir.join(".credentials.json"), &bytes)?;
+        if is_default_claude_config_dir(&dir) {
+            #[cfg(target_os = "macos")]
+            write_macos_claude_keychain(&String::from_utf8_lossy(&bytes))?;
+            sync_local_claude_profile_identity(cred)?;
+        }
         Ok(())
     }
 }

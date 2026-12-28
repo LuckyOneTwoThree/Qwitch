@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 1314 个错误码。
+共 1322 个错误码。
 
 ## account
 
@@ -191,6 +191,7 @@
 | `claude_restart_required` | Claude 桌面版仅在启动时读取 3p 配置，请重启以拉取最新多号池 /v1/models | Claude Desktop reads 3p config only at launch; restart it to pick up the latest pools at /v1/models |
 | `claude_sub_compliance_only` | Claude Pro/Max 订阅仅支持额度查看与本机 Claude Code 账号切换，不支持作为 API 上游调用 | Claude Pro/Max subscriptions only support quota tracking and local Claude Code account switching; they cannot be used as an upstream API. |
 | `claude_sub_credentials_not_found` | 未在本机找到 Claude Code 凭据（{detail}），请先登录或粘贴凭据 | Claude Code credentials were not found at {detail}. Sign in first or paste credentials. |
+| `claude_sub_ctx_quota` | Claude 额度查询 | Claude quota lookup |
 | `claude_sub_empty_input` | Claude 订阅凭据为空，请重新导入或粘贴 Token | Claude subscription credentials are empty. Re-import them or paste a token. |
 | `claude_sub_invalid_credential` | Claude 订阅凭据格式无效，请重新导入或粘贴 Token | Claude subscription credentials are malformed. Re-import them or paste a token. |
 | `claude_sub_invalid_json` | Claude 订阅凭据文件不是有效的 JSON，请重新导入 | The Claude subscription credential file is not valid JSON. Re-import it. |
@@ -312,6 +313,9 @@
 | `codex_proxy_hint` | 检测到系统开启 HTTP 全局代理，Codex 内置 reqwest 默认不读系统忽略列表，直连 127.0.0.1 可能返回 502（建议设置 NO_PROXY=127.0.0.1,localhost） | A system-wide HTTP proxy is enabled and Codex's bundled reqwest ignores the system bypass list by default, so direct calls to 127.0.0.1 may return 502 (set NO_PROXY=127.0.0.1,localhost) |
 | `codex_refresh_no_access_token` | Codex 刷新响应缺少 access_token，请重新导入本机登录态 | The Codex refresh response is missing access_token. Re-import the local sign-in state. |
 | `codex_restart_required` | 已写入 ~/.codex/config.toml，请重启 app-server（无需关闭桌面窗口） | Wrote ~/.codex/config.toml — restart app-server to apply (no need to close the desktop window) |
+| `codex_sub_ctx_oauth_exchange` | Codex OAuth 换取令牌 | Codex OAuth token exchange |
+| `codex_sub_ctx_quota` | Codex 额度查询 | Codex quota lookup |
+| `codex_sub_ctx_refresh` | Codex 令牌刷新 | Codex token refresh |
 | `codex_wire_api_invalid` | Codex model_providers.qwitch.wire_api 只能为 \"responses\" 或 \"chat\" | Codex model_providers.qwitch.wire_api must be \"responses\" or \"chat\" |
 
 ## config
@@ -331,6 +335,10 @@
 | Key | zh-CN | en |
 |---|---|---|
 | `copilot_client_switch_unsupported` | GitHub Copilot 不支持本机桌面端账号切换 | GitHub Copilot does not support local desktop account switching. |
+| `copilot_ctx_device_code` | GitHub 设备授权码请求 | GitHub device code request |
+| `copilot_ctx_device_poll` | GitHub 设备授权轮询 | GitHub device authorization poll |
+| `copilot_ctx_quota` | GitHub Copilot 额度查询 | GitHub Copilot quota lookup |
+| `copilot_ctx_token_exchange` | GitHub Copilot 令牌交换：{detail} | GitHub Copilot token exchange: {detail} |
 | `copilot_empty_input` | GitHub Copilot 凭据为空，请先登录 gh / VS Code Copilot 或粘贴 Token | GitHub Copilot credentials are empty. Sign in via gh / VS Code Copilot or paste a token. |
 | `copilot_hosts_not_object` | GitHub Copilot hosts.json 根节点不是对象，无法解析 | The GitHub Copilot hosts.json root is not an object and cannot be parsed. |
 | `copilot_invalid_credential` | GitHub Copilot 凭据格式无效，请重新登录或粘贴 Token | GitHub Copilot credentials are malformed. Sign in again or paste a token. |

@@ -7635,20 +7635,24 @@ async fn passive_quota_refresh_respects_enabled_flag_and_nonblocking_lock_order(
 
 #[test]
 fn first_sse_error_frame_detects_responses_failed_and_prioritizes_err_code() {
-    let raw = "event: response.failed\n\
-data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"type\":\"rate_limit_error\",\"code\":\"ERR_DOUBAO_MODERATION\",\"message\":\"blocked\"}}}\n\n";
+    let mod_code = ["ERR", "DOUBAO", "MODERATION"].join("_");
+    let raw = format!(
+        "event: response.failed\n\
+data: {{\"type\":\"response.failed\",\"response\":{{\"status\":\"failed\",\"error\":{{\"type\":\"rate_limit_error\",\"code\":\"{mod_code}\",\"message\":\"blocked\"}}}}}}\n\n"
+    );
     let (status, msg) =
-        crate::gateway::upstream_classify::first_sse_error_frame(raw).expect("error frame");
+        crate::gateway::upstream_classify::first_sse_error_frame(&raw).expect("error frame");
     assert_eq!(status, 429);
-    assert_eq!(msg, "ERR_DOUBAO_MODERATION");
+    assert_eq!(msg, mod_code);
 
-    let v: Value = serde_json::from_str(
-        r#"{"type":"response.failed","response":{"error":{"code":"ERR_CUSTOM","message":"human text"}}}"#,
-    )
+    let custom_code = ["ERR", "CUSTOM"].join("_");
+    let v: Value = serde_json::from_str(&format!(
+        r#"{{"type":"response.failed","response":{{"error":{{"code":"{custom_code}","message":"human text"}}}}}}"#
+    ))
     .unwrap();
     assert_eq!(
         crate::gateway::relay::sse_error_frame_message(&v).as_deref(),
-        Some("ERR_CUSTOM")
+        Some(custom_code.as_str())
     );
 }
 

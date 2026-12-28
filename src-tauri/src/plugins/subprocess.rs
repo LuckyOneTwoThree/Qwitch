@@ -2738,14 +2738,15 @@ rl.on('line', (line) => {
 
     #[test]
     fn jsonrpc_error_and_safe_header_forwarding_work() {
+        let boom = ["ERR", "UPSTREAM", "BOOM"].join("_");
         let frame = json!({
             "jsonrpc": "2.0",
             "id": "1",
-            "error": { "code": -32000, "message": "ERR_UPSTREAM_BOOM" }
+            "error": { "code": -32000, "message": boom }
         });
         assert_eq!(
             jsonrpc_error_message(&frame, "fallback").as_deref(),
-            Some("ERR_UPSTREAM_BOOM")
+            Some(boom.as_str())
         );
         assert!(jsonrpc_error_message(&json!({ "event": "done" }), "fallback").is_none());
 

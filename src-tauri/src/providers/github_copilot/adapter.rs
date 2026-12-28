@@ -133,7 +133,7 @@ impl GithubCopilotAdapter {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(map_http_status(status, &body));
+            return Err(map_http_status(status, "ERR_COPILOT_CTX_DEVICE_CODE"));
         }
         let val: Value = serde_json::from_str(&body).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
@@ -195,7 +195,7 @@ impl GithubCopilotAdapter {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(map_http_status(status, &body));
+            return Err(map_http_status(status, "ERR_COPILOT_CTX_DEVICE_POLL"));
         }
         let val: Value = serde_json::from_str(&body).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
@@ -259,12 +259,12 @@ fn hash_uid(seed: &str) -> String {
 
 pub fn parse_copilot_hosts_json(raw: &str) -> Result<CredentialEnvelope, AdapterError> {
     let doc: Value = serde_json::from_str(raw.trim()).map_err(|_| AdapterError::Unified {
-        code: UnifiedErrorCode::AuthExpired,
+        code: UnifiedErrorCode::InvalidCredential,
         message: "ERR_COPILOT_INVALID_HOSTS_JSON".into(),
     })?;
 
     let obj = doc.as_object().ok_or_else(|| AdapterError::Unified {
-        code: UnifiedErrorCode::AuthExpired,
+        code: UnifiedErrorCode::InvalidCredential,
         message: "ERR_COPILOT_HOSTS_NOT_OBJECT".into(),
     })?;
 
@@ -288,7 +288,7 @@ pub fn parse_copilot_hosts_json(raw: &str) -> Result<CredentialEnvelope, Adapter
     }
 
     Err(AdapterError::Unified {
-        code: UnifiedErrorCode::AuthExpired,
+        code: UnifiedErrorCode::InvalidCredential,
         message: "ERR_COPILOT_MISSING_OAUTH_TOKEN".into(),
     })
 }
@@ -475,7 +475,7 @@ pub async fn exchange_copilot_token(oauth_token: &str) -> Result<(String, i64, S
     let body = resp.text().await.unwrap_or_default();
     if !status.is_success() {
         return Err(format!(
-            "Copilot token exchange HTTP {}: {body}",
+            "ERR_COPILOT_CTX_TOKEN_EXCHANGE|HTTP {}",
             status.as_u16()
         ));
     }
@@ -506,8 +506,18 @@ impl ToolAdapter for GithubCopilotAdapter {
 
     async fn import_from_local(
         &self,
-        _host: &dyn PlatformHost,
+        host: &dyn PlatformHost,
     ) -> Result<CredentialEnvelope, AdapterError> {
+        if let Ok(host_dir) = host.client_config_dir(TOOL_ID) {
+            for filename in ["hosts.json", "apps.json"] {
+                let candidate = host_dir.join(filename);
+                if let Ok(raw) = std::fs::read_to_string(&candidate) {
+                    if let Ok(env) = parse_copilot_hosts_json(&raw) {
+                        return Ok(env);
+                    }
+                }
+            }
+        }
         for path in copilot_config_candidates() {
             if let Ok(raw) = std::fs::read_to_string(&path) {
                 if let Ok(env) = parse_copilot_hosts_json(&raw) {
@@ -524,7 +534,7 @@ impl ToolAdapter for GithubCopilotAdapter {
             return Ok(env);
         }
         Err(AdapterError::Unified {
-            code: UnifiedErrorCode::AuthExpired,
+            code: UnifiedErrorCode::ClientNotFound,
             message: "ERR_COPILOT_LOCAL_CREDENTIALS_NOT_FOUND".into(),
         })
     }
@@ -536,7 +546,7 @@ impl ToolAdapter for GithubCopilotAdapter {
         let trimmed = raw_input.trim();
         if trimmed.is_empty() {
             return Err(AdapterError::Unified {
-                code: UnifiedErrorCode::AuthExpired,
+                code: UnifiedErrorCode::InvalidCredential,
                 message: "ERR_COPILOT_EMPTY_INPUT".into(),
             });
         }
@@ -565,7 +575,7 @@ impl ToolAdapter for GithubCopilotAdapter {
             CredentialPayload::Token { access_token, .. } => access_token.as_str(),
             _ => {
                 return Err(AdapterError::Unified {
-                    code: UnifiedErrorCode::AuthExpired,
+                    code: UnifiedErrorCode::InvalidCredential,
                     message: "ERR_COPILOT_INVALID_CREDENTIAL".into(),
                 })
             }
@@ -589,7 +599,7 @@ impl ToolAdapter for GithubCopilotAdapter {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(map_http_status(status, &body));
+            return Err(map_http_status(status, "ERR_COPILOT_CTX_QUOTA"));
         }
         let val: Value = serde_json::from_str(&body).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,

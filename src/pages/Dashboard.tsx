@@ -133,6 +133,32 @@ const LazyApiAssetsView = memo(
 const MemoAccountsListView = memo(AccountsListView);
 const MemoLogsPanel = memo(LogsPanel);
 
+/** 顶部批量进度条：独立订阅 batchProgress，避免高频进度刷新带动整页重渲。 */
+function BatchProgressBar() {
+  const { batchProgress } = useFeedback();
+  if (!batchProgress?.running) return null;
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden bg-brand-500/10 dark:bg-brand-400/15"
+    >
+      {/* 进度条用 scaleX 而不是 width：
+          width 过渡会逐帧触发布局重排，scaleX 只走合成层。 */}
+      <div
+        className="h-full w-full origin-left bg-brand-600/80 transition-transform duration-300 ease-out dark:bg-brand-400/85"
+        style={{
+          transform: `scaleX(${Math.max(
+            0.04,
+            batchProgress.total > 0
+              ? Math.round((batchProgress.completed / batchProgress.total) * 100) / 100
+              : 0,
+          )})`,
+        }}
+      />
+    </div>
+  );
+}
+
 /** 惰性分区首次进入时的占位：只占住版面，避免切页瞬间出现空白闪跳。 */
 function ViewLoadingFallback() {
   const { t } = useI18n();
@@ -529,10 +555,15 @@ export function Dashboard({
       const list = await invoke<ExternalAdapterInfo[]>("list_external_adapters");
       setExternalPlugins(list);
       setTrustedDraft(list.filter((p) => p.trusted).map((p) => p.id));
-    } catch {
-      // ignore plugin list errors
+    } catch (err) {
+      showToast(
+        t("toast.externalPluginsLoadFailed", {
+          err: localizeBackendError(err instanceof Error ? err.message : String(err)),
+        }),
+        "error"
+      );
     }
-  }, [isTauriRuntime]);
+  }, [isTauriRuntime, showToast, t]);
 
   useEffect(() => {
     const prev = prevNavRef.current;
@@ -694,6 +725,18 @@ export function Dashboard({
     nav !== "settings" &&
     !isApiAssetsSection;
 
+  // 主视图切换编排：与 6 个惰性保活分区共用同一标识，
+  // 切走只隐藏、不卸载，切回瞬切并恢复各自滚动位置。
+  const viewKey = isAccountSection
+    ? "accounts"
+    : isApiAssetsSection
+      ? "api_assets"
+      : nav === "pools"
+        ? "agents"
+        : nav;
+  const { isPaneMounted } = useKeepAliveViews(viewKey, mainScrollRef, !onboardingOpen);
+  const logsPaneMounted = isPaneMounted("logs");
+
   const scopeAccounts = useMemo(
     () => (isAccountSection ? selectScopeAccounts(installedAccounts, activeToolFilter) : []),
     [installedAccounts, activeToolFilter, isAccountSection]
@@ -822,7 +865,8 @@ export function Dashboard({
 
   const deferredLogSearch = useDeferredValue(logSearch);
   const filteredLogs = useMemo(() => {
-    if (nav !== "logs") return [];
+    // 日志分区保活：切走后仍保留过滤结果，避免隐藏的 LogsPanel 被清空后切回重算。
+    if (!logsPaneMounted) return [];
     const q = deferredLogSearch.trim().toLowerCase();
     return logs.filter((log) => {
       if (logToolFilter !== "all" && log.toolId !== logToolFilter) return false;
@@ -837,16 +881,25 @@ export function Dashboard({
         .toLowerCase()
         .includes(q);
     });
-  }, [nav, logs, logToolFilter, logActionFilter, logResultFilter, deferredLogSearch, adapters, resolvedLocale]);
+  }, [
+    logsPaneMounted,
+    logs,
+    logToolFilter,
+    logActionFilter,
+    logResultFilter,
+    deferredLogSearch,
+    adapters,
+    resolvedLocale,
+  ]);
 
   useEffect(() => {
-    if (nav !== "logs") return;
+    if (!logsPaneMounted) return;
     const validIds = new Set(filteredLogs.map((l) => l.id));
     setSelectedLogIds((prev) => {
       const valid = prev.filter((id) => validIds.has(id));
       return valid.length === prev.length ? prev : valid;
     });
-  }, [nav, filteredLogs]);
+  }, [logsPaneMounted, filteredLogs]);
 
   // 全局桌面快捷键：Cmd/Ctrl+K 命令面板，/ 聚焦列表搜索，Cmd/Ctrl+, 打开设置，Cmd/Ctrl+1~5 切换主工作区
   useEffect(() => {
@@ -1360,16 +1413,6 @@ export function Dashboard({
   const currentLogTotal =
     logScope === "archived" ? logStats.archivedCount : logStats.activeCount;
 
-  // 主视图切换编排：与 6 个惰性保活分区共用同一标识，
-  // 切走只隐藏、不卸载，切回瞬切并恢复各自滚动位置。
-  const viewKey = isAccountSection
-    ? "accounts"
-    : isApiAssetsSection
-      ? "api_assets"
-      : nav === "pools"
-        ? "agents"
-        : nav;
-
   const [quickstartOpenTrigger, setQuickstartOpenTrigger] = useState(0);
 
   const handleDismissQuickstart = useCallback(() => {
@@ -1443,8 +1486,6 @@ export function Dashboard({
     !onboardingOpen &&
     !quickstartDismissed &&
     (!allQuickstartDone || quickstartForcedOpen);
-
-  const { isPaneMounted } = useKeepAliveViews(viewKey, mainScrollRef, !onboardingOpen);
 
   useViewScene(mainScrollRef, viewKey);
 
@@ -1947,26 +1988,7 @@ export function Dashboard({
             </div>
           )}
 
-          {batchProgress?.running && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden bg-brand-500/10 dark:bg-brand-400/15"
-            >
-              {/* 进度条用 scaleX 而不是 width：
-                  width 过渡会逐帧触发布局重排，scaleX 只走合成层。 */}
-              <div
-                className="h-full w-full origin-left bg-brand-600/80 transition-transform duration-300 ease-out dark:bg-brand-400/85"
-                style={{
-                  transform: `scaleX(${Math.max(
-                    0.04,
-                    batchProgress.total > 0
-                      ? Math.round((batchProgress.completed / batchProgress.total) * 100) / 100
-                      : 0,
-                  )})`,
-                }}
-              />
-            </div>
-          )}
+          <BatchProgressBar />
         </header>
 
         <CockpitActionBanner />

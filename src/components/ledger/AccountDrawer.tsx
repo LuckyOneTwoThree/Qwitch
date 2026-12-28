@@ -166,17 +166,56 @@ function CapabilityChip({
  * - Esc 关闭并把焦点还给触发它的行
  * - 不设背景遮罩：它是一个「检视面板」，开着的时候仍要能看着表格继续扫
  */
-export function AccountDrawer({
-  account: accountProp,
-  onClose,
-  onOpenBindModal,
-  returnFocusTo,
-}: {
+interface AccountDrawerProps {
   account: AccountSummary | null;
   onClose: () => void;
   onOpenBindModal?: (account: AccountSummary, preferredMethod?: AuthMethod) => void;
   /** 关闭后要还焦点的元素（通常是触发行） */
   returnFocusTo?: HTMLElement | null;
+}
+
+export function AccountDrawer(props: AccountDrawerProps) {
+  const { account: accountProp } = props;
+  const open = Boolean(accountProp);
+  const { mounted, state } = usePresence(open, 160);
+  const [cachedAccount, setCachedAccount] = React.useState<AccountSummary | null>(accountProp);
+
+  useEffect(() => {
+    if (accountProp) {
+      setCachedAccount(accountProp);
+    }
+  }, [accountProp]);
+
+  useEffect(() => {
+    if (!mounted && !accountProp) {
+      setCachedAccount(null);
+    }
+  }, [mounted, accountProp]);
+
+  const account = accountProp ?? cachedAccount;
+  if (!mounted || !account) return null;
+
+  return (
+    <AccountDrawerPanel
+      {...props}
+      account={account}
+      open={open}
+      isClosing={state === "closed"}
+    />
+  );
+}
+
+function AccountDrawerPanel({
+  account,
+  open,
+  isClosing,
+  onClose,
+  onOpenBindModal,
+  returnFocusTo,
+}: AccountDrawerProps & {
+  account: AccountSummary;
+  open: boolean;
+  isClosing: boolean;
 }) {
   const {
     adapters,
@@ -203,23 +242,6 @@ export function AccountDrawer({
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [manualClaimOpen, setManualClaimOpen] = React.useState(false);
   const panelRef = useRef<HTMLElement | null>(null);
-  const [cachedAccount, setCachedAccount] = React.useState<AccountSummary | null>(accountProp);
-  const open = Boolean(accountProp);
-  const { mounted, state } = usePresence(open, 160);
-
-  useEffect(() => {
-    if (accountProp) {
-      setCachedAccount(accountProp);
-    }
-  }, [accountProp]);
-
-  useEffect(() => {
-    if (!mounted && !accountProp) {
-      setCachedAccount(null);
-    }
-  }, [mounted, accountProp]);
-
-  const account = accountProp ?? cachedAccount;
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -336,16 +358,11 @@ export function AccountDrawer({
   }, [open, account?.id, account?.label]);
 
   const recentLogs = useMemo(() => {
-    if (!account) return [];
     return logs.filter((l) => l.accountId === account.id).slice(0, 5);
   }, [logs, account]);
 
-  const adapter = adapters.find((a) => a.id === account?.toolId);
+  const adapter = adapters.find((a) => a.id === account.toolId);
   const caps = adapter?.capabilities;
-
-  if (!mounted || !account) return null;
-
-  const isClosing = state === "closed";
 
   const status = toStatusView(account, adapters);
   const claim = claimAvailability(account, adapters);

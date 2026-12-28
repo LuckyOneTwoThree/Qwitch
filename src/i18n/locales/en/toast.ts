@@ -2,6 +2,7 @@
 export const toastMessages = {
   // ---- Store Toasts ----
   "toast.pluginTrustDenied": "Plugin {id} trust not granted: {err}",
+  "toast.externalPluginsLoadFailed": "Failed to load external plugins: {err}",
   "toast.clientPathTrustDenied": "Client path {tool} trust not granted: {err}",
   "toast.settingsSaved": "Settings saved",
   "toast.settingsSaveFailed": "Failed to save settings: {err}",

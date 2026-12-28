@@ -7,6 +7,7 @@ import {
   computeAgentExposedModels,
 } from "../../domain/poolDomain";
 import { markSelfEvent, type SelfEventGuard } from "../eventRefreshGuard";
+import { stabilizeByKey } from "../stableRefs";
 import { resolveValidDefaultModelKey } from "./helpers";
 import type {
   AccountPool,
@@ -63,10 +64,18 @@ export function usePoolBindings({
   const [restartingAgentId, setRestartingAgentId] = useState<TargetAgentId | null>(null);
   const restartingAgentIdRef = useRef<TargetAgentId | null>(null);
 
+  const gatewayRef = useRef(gateway);
+  gatewayRef.current = gateway;
+  // Tauri 下后端快照已带磁盘探测出的 snippet，gateway 变化不应让整份绑定重算。
+  const gatewayForBindings = isTauriRuntime ? null : gateway;
+  const prevAgentBindingsRef = useRef<AgentBinding[]>([]);
+
   // 实时同步每个 Agent 的多号池配置 Diff 与代理预警（Tauri 模式优先保留 Rust 磁盘探测结果）
   const agentBindings = useMemo<AgentBinding[]>(() => {
+    const effectiveGateway =
+      isTauriRuntime || !gatewayForBindings ? gatewayRef.current : gatewayForBindings;
     // 顺序由后端注册表快照决定（内置在前、外部入口按 ID 排序），前端不再维护静态顺序表。
-    return rawBindings.map((binding) => {
+    const next = rawBindings.map((binding) => {
       const validPoolIds = binding.mountedPoolIds.filter((pid) =>
         pools.some((p) => p.id === pid)
       );
@@ -100,12 +109,12 @@ export function usePoolBindings({
         validPoolIds,
         validDefaultKey,
         pools,
-        gateway,
+        effectiveGateway,
         binding.options,
         binding.status === "drifted"
       );
       const proxyWarning =
-        binding.agentId === "codex_desktop" && gateway.globalProxyDetected
+        binding.agentId === "codex_desktop" && effectiveGateway.globalProxyDetected
           ? t("pool.hint.proxy502")
           : localizedProxyWarning;
       return {
@@ -118,7 +127,14 @@ export function usePoolBindings({
         ...snippets,
       };
     });
-  }, [rawBindings, pools, gateway, isTauriRuntime, resolvedLocale]);
+    const stabilized = stabilizeByKey(
+      prevAgentBindingsRef.current,
+      next,
+      (binding) => binding.agentId
+    );
+    prevAgentBindingsRef.current = stabilized;
+    return stabilized;
+  }, [rawBindings, pools, gatewayForBindings, isTauriRuntime, resolvedLocale]);
 
   const getPlanBoundAgents = useCallback(
     (poolId: string): AgentBinding[] =>

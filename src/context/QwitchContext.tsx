@@ -149,11 +149,7 @@ const LogContext = createContext<LogContextValue | null>(null);
  * 组件会重渲染，避免账号列表、日志等大列表被一并刷新。
  */
 export interface FeedbackContextValue {
-  toast: ToastState | null;
   showToast: (message: string, tone?: ToastTone) => void;
-  dismissToast: () => void;
-  pauseToast?: () => void;
-  resumeToast?: () => void;
   batchProgress: BatchProgressState | null;
   dismissBatchProgress: () => void;
   switchDialog: SwitchDialogState;
@@ -166,6 +162,13 @@ export interface FeedbackContextValue {
   }) => Promise<AppUpdateInfo | null>;
 }
 
+export interface ToastContextValue {
+  toast: ToastState | null;
+  dismissToast: () => void;
+  pauseToast?: () => void;
+  resumeToast?: () => void;
+}
+
 export interface ToastActionsContextValue {
   showToast: (message: string, tone?: ToastTone) => void;
   dismissToast: () => void;
@@ -174,6 +177,7 @@ export interface ToastActionsContextValue {
 }
 
 const ToastActionsContext = createContext<ToastActionsContextValue | null>(null);
+const ToastContext = createContext<ToastContextValue | null>(null);
 const FeedbackContext = createContext<FeedbackContextValue | null>(null);
 
 const detectTauriRuntime = () =>
@@ -462,11 +466,7 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
 
   const feedbackValue = useMemo<FeedbackContextValue>(
     () => ({
-      toast,
       showToast,
-      dismissToast,
-      pauseToast,
-      resumeToast,
       batchProgress,
       dismissBatchProgress,
       switchDialog,
@@ -476,11 +476,7 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       checkAppUpdate,
     }),
     [
-      toast,
       showToast,
-      dismissToast,
-      pauseToast,
-      resumeToast,
       batchProgress,
       dismissBatchProgress,
       switchDialog,
@@ -489,6 +485,11 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       updateError,
       checkAppUpdate,
     ]
+  );
+
+  const toastValue = useMemo<ToastContextValue>(
+    () => ({ toast, dismissToast, pauseToast, resumeToast }),
+    [toast, dismissToast, pauseToast, resumeToast]
   );
 
   const toastActionsValue = useMemo<ToastActionsContextValue>(
@@ -500,7 +501,9 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
     <QwitchContext.Provider value={contextValue}>
       <LogContext.Provider value={logValue}>
         <ToastActionsContext.Provider value={toastActionsValue}>
-          <FeedbackContext.Provider value={feedbackValue}>{children}</FeedbackContext.Provider>
+          <ToastContext.Provider value={toastValue}>
+            <FeedbackContext.Provider value={feedbackValue}>{children}</FeedbackContext.Provider>
+          </ToastContext.Provider>
         </ToastActionsContext.Provider>
       </LogContext.Provider>
     </QwitchContext.Provider>
@@ -532,6 +535,12 @@ export function useFeedback() {
 export function useToastActions() {
   const ctx = useContext(ToastActionsContext);
   if (!ctx) throw new Error("useToastActions must be used within QwitchProvider");
+  return ctx;
+}
+
+export function useToastState() {
+  const ctx = useContext(ToastContext);
+  if (!ctx) throw new Error("useToastState must be used within QwitchProvider");
   return ctx;
 }
 

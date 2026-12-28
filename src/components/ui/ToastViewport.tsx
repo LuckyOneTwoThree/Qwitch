@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
-import { useFeedback } from "../../context/QwitchContext";
+import { useToastState } from "../../context/QwitchContext";
 import { useI18n } from "../../i18n";
 import { usePresence } from "./usePresence";
 import type { ToastState, ToastTone } from "../../types/qwitch";
@@ -61,7 +61,7 @@ export function ToastViewport({
   compact?: boolean;
   contained?: boolean;
 }) {
-  const { toast, dismissToast, pauseToast, resumeToast } = useFeedback();
+  const { toast, dismissToast, pauseToast, resumeToast } = useToastState();
   const { t } = useI18n();
   const [cachedToast, setCachedToast] = useState<ToastState | null>(toast);
   const [hovered, setHovered] = useState(false);

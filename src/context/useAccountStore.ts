@@ -139,6 +139,14 @@ export function useAccountStore({
   clientStatusesRef.current = clientStatuses;
   const batchRunningRef = useRef(Boolean(batchProgress?.running));
   batchRunningRef.current = Boolean(batchProgress?.running);
+  const switchDialogRef = useRef(switchDialog);
+  switchDialogRef.current = switchDialog;
+  const trayDirtyRef = useRef(false);
+  const trayDirtyVersionRef = useRef(0);
+  const markTrayDirty = useCallback(() => {
+    trayDirtyRef.current = true;
+    trayDirtyVersionRef.current += 1;
+  }, []);
   const batchLaunchLockRef = useRef(false);
   const batchLaunchLockTimerRef = useRef<number | null>(null);
   const clearBatchLaunchLockTimer = useCallback(() => {
@@ -442,23 +450,25 @@ export function useAccountStore({
         .catch((err) => console.warn(t("dev.listenFailed", { event }), err));
     };
 
-    let trayDirty = false;
     let trayFlushing = false;
     const flushTrayDirty = () => {
       if (
         !cancelled &&
         !trayFlushing &&
         isTrayWindow &&
-        trayDirty &&
+        trayDirtyRef.current &&
         typeof document !== "undefined" &&
         document.visibilityState === "visible"
       ) {
         trayFlushing = true;
         // 发起请求前先清脏标记；若刷新期间又有新事件到来会再次置位，避免完成后把新事件吞掉。
-        trayDirty = false;
+        const version = trayDirtyVersionRef.current;
+        trayDirtyRef.current = false;
         void syncFromBackend().then((applied) => {
           trayFlushing = false;
-          if (!applied) trayDirty = true;
+          if (!applied && trayDirtyVersionRef.current === version) {
+            trayDirtyRef.current = true;
+          }
         });
       }
     };
@@ -475,7 +485,7 @@ export function useAccountStore({
         typeof document !== "undefined" &&
         document.visibilityState === "hidden"
       ) {
-        trayDirty = true;
+        markTrayDirty();
         return;
       }
       if (syncDebounceTimerRef.current !== null) {
@@ -534,17 +544,19 @@ export function useAccountStore({
           typeof document !== "undefined" &&
           document.visibilityState === "hidden"
         ) {
-          trayDirty = true;
+          markTrayDirty();
           return;
         }
+        const version = trayDirtyVersionRef.current;
+        const clearIfUnchanged = (applied: boolean) => {
+          if (applied && trayDirtyVersionRef.current === version) {
+            trayDirtyRef.current = false;
+          }
+        };
         if (needFull || ids.length === 0) {
-          void syncFromBackend().then((applied) => {
-            if (applied) trayDirty = false;
-          });
+          void syncFromBackend().then(clearIfUnchanged);
         } else {
-          void refreshAccountSummaries(ids).then((applied) => {
-            if (applied) trayDirty = false;
-          });
+          void refreshAccountSummaries(ids).then(clearIfUnchanged);
         }
       }, 100);
     });
@@ -637,7 +649,7 @@ export function useAccountStore({
       }
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 省略的均为 useRef/useState setter，引用恒定（见文件头说明）
-  }, [applyIncomingSettings, isTrayWindow, isTauriRuntime, reconcileActiveAccounts, refreshAccountSummaries, refreshLogs, showToast, syncFromBackend]);
+  }, [applyIncomingSettings, isTrayWindow, isTauriRuntime, markTrayDirty, reconcileActiveAccounts, refreshAccountSummaries, refreshLogs, showToast, syncFromBackend]);
 
   // 回到 Qwitch 窗口时自动复核“本机当前账号”（限频，避免频繁重读客户端文件）
   useEffect(() => {
@@ -655,7 +667,7 @@ export function useAccountStore({
 
   const refreshAccountQuota = useCallback(
     async (accountId: string) => {
-      const target = accounts.find((a) => a.id === accountId);
+      const target = accountsRef.current.find((a) => a.id === accountId);
       if (!target) return;
 
       if (isTauriRuntime) {
@@ -697,7 +709,7 @@ export function useAccountStore({
       });
       showToast(t("toast.accountQuotaRefreshed", { label: accountDisplayLabel(target, t) }), "success");
     },
-    [accounts, appendLog, isTauriRuntime, showToast, syncFromBackend]
+    [appendLog, isTauriRuntime, showToast, syncFromBackend]
   );
 
   /**
@@ -707,7 +719,7 @@ export function useAccountStore({
   const refreshAccountQuotas = useCallback(
     async (accountIds: string[]): Promise<{ success: number; failed: number }> => {
       const targets = accountIds
-        .map((id) => accounts.find((a) => a.id === id))
+        .map((id) => accountsRef.current.find((a) => a.id === id))
         .filter((a): a is AccountSummary => Boolean(a));
       if (targets.length === 0) return { success: 0, failed: 0 };
 
@@ -747,20 +759,20 @@ export function useAccountStore({
       }
       return { success, failed };
     },
-    [accounts, isTauriRuntime, showToast, syncFromBackend]
+    [isTauriRuntime, showToast, syncFromBackend]
   );
 
   const refreshAllQuotas = useCallback(
     async (toolId?: ToolId): Promise<boolean> => {
-      if (batchProgress?.running || batchLaunchLockRef.current) {
+      if (batchRunningRef.current || batchLaunchLockRef.current) {
         showToast(t("toast.accountBatchBusy"), "warning");
         return false;
       }
 
-      const candidates = accounts.filter((a) => {
+      const candidates = accountsRef.current.filter((a) => {
         if (toolId && a.toolId !== toolId) return false;
         if (a.status !== "active" || a.hasApiToken === false) return false;
-        const adapter = adapters.find((ad) => ad.id === a.toolId);
+        const adapter = adaptersRef.current.find((ad) => ad.id === a.toolId);
         return adapter?.capabilities.supportsQuotaQuery === true;
       });
 
@@ -882,17 +894,17 @@ export function useAccountStore({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 省略的均为 useRef/useState setter，引用恒定（见文件头说明）
-    [accounts, adapters, appendLog, batchProgress?.running, isTauriRuntime, isTrayWindow, showToast]
+    [appendLog, isTauriRuntime, isTrayWindow, showToast]
   );
 
   const claimDailyBatch = useCallback(
     async (targetIds?: string[], toolId?: ToolId, includeUnknown?: boolean) => {
-      if (batchProgress?.running || batchLaunchLockRef.current) {
+      if (batchRunningRef.current || batchLaunchLockRef.current) {
         showToast(t("toast.accountBatchBusy"), "warning");
         return;
       }
 
-      const candidates = selectClaimCandidates(accounts, adapters, {
+      const candidates = selectClaimCandidates(accountsRef.current, adaptersRef.current, {
         targetIds,
         toolId,
         includeUnknown,
@@ -902,19 +914,23 @@ export function useAccountStore({
         // 豆包等仅手动领取型工具不进自动领取队列，但「核实」是纯只读查额——
         // 用户点顶部「核实状态」时应直接帮他刷新额度核实今日状态，不能卡在兜底提示里。
         if (includeUnknown) {
-          const manualUnknownIds = selectManualUnknownClaimIds(accounts, adapters, {
-            targetIds,
-            toolId,
-          });
+          const manualUnknownIds = selectManualUnknownClaimIds(
+            accountsRef.current,
+            adaptersRef.current,
+            {
+              targetIds,
+              toolId,
+            }
+          );
           if (manualUnknownIds.length > 0) {
             await refreshAccountQuotas(manualUnknownIds);
             return;
           }
         }
-        const eligibleAll = accounts.filter((acc) => {
+        const eligibleAll = accountsRef.current.filter((acc) => {
           if (targetIds && !targetIds.includes(acc.id)) return false;
           if (!targetIds && toolId && acc.toolId !== toolId) return false;
-          const adapter = adapters.find((ad) => ad.id === acc.toolId);
+          const adapter = adaptersRef.current.find((ad) => ad.id === acc.toolId);
           return (
             acc.status === "active" &&
             acc.hasApiToken !== false &&
@@ -927,34 +943,34 @@ export function useAccountStore({
         const unknownCount = includeUnknown
           ? 0
           : eligibleAll.filter((acc) => {
-              const r = getClaimReadiness(acc, adapters);
+              const r = getClaimReadiness(acc, adaptersRef.current);
               return r.batchEligible && r.state === "unknown";
             }).length;
-        const missingTokenCount = accounts.filter((acc) => {
+        const missingTokenCount = accountsRef.current.filter((acc) => {
           if (targetIds && !targetIds.includes(acc.id)) return false;
           if (!targetIds && toolId && acc.toolId !== toolId) return false;
-          const adapter = adapters.find((ad) => ad.id === acc.toolId);
+          const adapter = adaptersRef.current.find((ad) => ad.id === acc.toolId);
           return (
             acc.status === "active" &&
             acc.hasApiToken === false &&
             Boolean(adapter?.capabilities.supportsDailyClaim)
           );
         }).length;
-        const missingSnapshotCount = accounts.filter((acc) => {
+        const missingSnapshotCount = accountsRef.current.filter((acc) => {
           if (targetIds && !targetIds.includes(acc.id)) return false;
           if (!targetIds && toolId && acc.toolId !== toolId) return false;
-          const adapter = adapters.find((ad) => ad.id === acc.toolId);
+          const adapter = adaptersRef.current.find((ad) => ad.id === acc.toolId);
           return (
             acc.status === "active" &&
             acc.hasApiToken !== false &&
             Boolean(adapter?.capabilities.supportsDailyClaim) &&
-            isAccountClaimBlockedByMissingSnapshot(acc, adapters)
+            isAccountClaimBlockedByMissingSnapshot(acc, adaptersRef.current)
           );
         }).length;
-        const manualOnlyCount = accounts.filter((acc) => {
+        const manualOnlyCount = accountsRef.current.filter((acc) => {
           if (targetIds && !targetIds.includes(acc.id)) return false;
           if (!targetIds && toolId && acc.toolId !== toolId) return false;
-          const adapter = adapters.find((ad) => ad.id === acc.toolId);
+          const adapter = adaptersRef.current.find((ad) => ad.id === acc.toolId);
           return (
             acc.status === "active" &&
             acc.hasApiToken !== false &&
@@ -1144,7 +1160,7 @@ export function useAccountStore({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 省略的均为 useRef/useState setter，引用恒定（见文件头说明）
-    [accounts, adapters, appendLog, batchProgress?.running, isTauriRuntime, jitterRangeMs, refreshAccountQuotas, showToast]
+    [appendLog, isTauriRuntime, jitterRangeMs, refreshAccountQuotas, showToast]
   );
 
   const requestColdSwitch = useCallback(
@@ -1190,7 +1206,8 @@ export function useAccountStore({
   }, []);
 
   const confirmColdSwitch = useCallback(async () => {
-    const target = switchDialog.account;
+    const currentSwitchDialog = switchDialogRef.current;
+    const target = currentSwitchDialog.account;
     if (!target || coldSwitchSubmittingRef.current) return;
     coldSwitchSubmittingRef.current = true;
     coldSwitchDetectSeqRef.current += 1;
@@ -1198,8 +1215,8 @@ export function useAccountStore({
     if (isTauriRuntime) {
       setSwitchDialog({
         account: target,
-        phase: switchDialog.isClientRunning === false ? "writing" : "closing",
-        isClientRunning: switchDialog.isClientRunning,
+        phase: currentSwitchDialog.isClientRunning === false ? "writing" : "closing",
+        isClientRunning: currentSwitchDialog.isClientRunning,
       });
       try {
         const result = await invoke<SwitchDesktopAccountResult>("switch_desktop_account", {
@@ -1293,8 +1310,6 @@ export function useAccountStore({
     isTauriRuntime,
     refreshClientStatuses,
     showToast,
-    switchDialog.account,
-    switchDialog.isClientRunning,
     syncFromBackend,
   ]);
 
@@ -1313,7 +1328,7 @@ export function useAccountStore({
         trimmedLabel || t("toast.accountNewLabel", { tool: toolId.toUpperCase() });
 
       if (isTauriRuntime) {
-        const toolName = adapters.find((a) => a.id === toolId)?.name ?? toolId;
+        const toolName = adaptersRef.current.find((a) => a.id === toolId)?.name ?? toolId;
         try {
           if (method === "local_import") {
             const imported = await invoke<AccountSummary>("import_local_account", {
@@ -1396,7 +1411,7 @@ export function useAccountStore({
 
       const now = new Date().toISOString();
       if (targetAccountId) {
-        const target = accounts.find((a) => a.id === targetAccountId);
+        const target = accountsRef.current.find((a) => a.id === targetAccountId);
         setAccounts((prev) =>
           prev.map((acc) =>
             acc.id === targetAccountId
@@ -1494,7 +1509,7 @@ export function useAccountStore({
       });
       showToast(t("toast.accountImported", { label: accountDisplayLabel(newAcc, t), device: "" }), "success");
     },
-    [accounts, adapters, appendLog, isTauriRuntime, showToast, syncFromBackend]
+    [appendLog, isTauriRuntime, showToast, syncFromBackend]
   );
 
   const launchToolProfile = useCallback(
@@ -1586,7 +1601,7 @@ export function useAccountStore({
 
   const toggleAccountDisabled = useCallback(
     async (accountId: string) => {
-      const target = accounts.find((a) => a.id === accountId);
+      const target = accountsRef.current.find((a) => a.id === accountId);
       if (!target) return;
       const nextStatus = target.status === "disabled" ? "active" : "disabled";
 
@@ -1616,7 +1631,7 @@ export function useAccountStore({
         "info"
       );
     },
-    [accounts, isTauriRuntime, showToast, syncFromBackend]
+    [isTauriRuntime, showToast, syncFromBackend]
   );
 
   /**
@@ -1714,7 +1729,7 @@ export function useAccountStore({
 
   const captureLocalSession = useCallback(
     async (accountId: string): Promise<boolean> => {
-      const target = accounts.find((a) => a.id === accountId);
+      const target = accountsRef.current.find((a) => a.id === accountId);
       if (!target) return false;
 
       if (!isTauriRuntime) {
@@ -1732,16 +1747,16 @@ export function useAccountStore({
         return false;
       }
     },
-    [accounts, isTauriRuntime, showToast, syncFromBackend]
+    [isTauriRuntime, showToast, syncFromBackend]
   );
 
   const recoverAccount = useCallback(
     async (accountId: string) => {
-      const target = accounts.find((a) => a.id === accountId);
+      const target = accountsRef.current.find((a) => a.id === accountId);
       if (!target) return;
 
       if (isTauriRuntime) {
-        const adapter = adapters.find((a) => a.id === target.toolId);
+        const adapter = adaptersRef.current.find((a) => a.id === target.toolId);
         const canProbeQuota =
           target.hasApiToken !== false && adapter?.capabilities.supportsQuotaQuery === true;
         try {
@@ -1778,12 +1793,12 @@ export function useAccountStore({
       });
       showToast(t("toast.accountRecovered", { label: accountDisplayLabel(target, t) }), "success");
     },
-    [accounts, adapters, appendLog, isTauriRuntime, showToast, syncFromBackend]
+    [appendLog, isTauriRuntime, showToast, syncFromBackend]
   );
 
   const deleteAccount = useCallback(
     async (accountId: string) => {
-      const target = accounts.find((a) => a.id === accountId);
+      const target = accountsRef.current.find((a) => a.id === accountId);
       if (!target) return;
 
       if (isTauriRuntime) {
@@ -1818,7 +1833,7 @@ export function useAccountStore({
       });
       showToast(t("toast.accountDeleted", { label: accountDisplayLabel(target, t) }), "success");
     },
-    [accounts, appendLog, isTauriRuntime, showToast, syncFromBackend, refreshClientStatuses]
+    [appendLog, isTauriRuntime, showToast, syncFromBackend, refreshClientStatuses]
   );
 
 
@@ -1890,12 +1905,20 @@ export function useAccountStore({
         cstDayKeyRef.current = nextDay;
         setCstDayKey(nextDay);
         if (isTauriRuntime) {
-          void syncFromBackend();
+          if (
+            isTrayWindow &&
+            typeof document !== "undefined" &&
+            document.visibilityState === "hidden"
+          ) {
+            markTrayDirty();
+          } else {
+            void syncFromBackend();
+          }
         }
       }
     }, 60_000);
     return () => window.clearInterval(timer);
-  }, [isTauriRuntime, syncFromBackend]);
+  }, [isTauriRuntime, isTrayWindow, markTrayDirty, syncFromBackend]);
 
   useEffect(() => {
     if (isTrayWindow || isInitializing || startupAutoRunDoneRef.current) return;

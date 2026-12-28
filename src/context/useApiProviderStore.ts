@@ -14,6 +14,7 @@ import { buildUpstreamEndpointPreview, maskApiKeyPreview } from "../types/apiPro
 import { t } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
 import { syncApiProviderBrandRegistry } from "../domain/toolRegistry";
+import { stabilizeByKey } from "./stableRefs";
 import type { AccountSummary, ToastTone } from "../types/qwitch";
 
 const MOCK_INITIAL_PROVIDERS: ApiProviderRecord[] = import.meta.env.DEV
@@ -53,19 +54,17 @@ export function useApiProviderStore({
   showToast: (message: string, tone?: ToastTone) => void;
   refreshAccounts: () => Promise<boolean>;
 }) {
-  const [apiProviders, setApiProviders] = useState<ApiProviderRecord[]>(() => {
-    const initial = isTauriRuntime ? [] : MOCK_INITIAL_PROVIDERS;
-    syncApiProviderBrandRegistry(initial);
-    return initial;
-  });
+  const [apiProviders, setApiProviders] = useState<ApiProviderRecord[]>(() =>
+    isTauriRuntime ? [] : MOCK_INITIAL_PROVIDERS
+  );
   const requestSeqRef = useRef(0);
   /** 是否成功取到过 API 厂商快照：读取失败时的空列表不能当作「确实没有 API 厂商」 */
   const [hasApiProviderSnapshot, setHasApiProviderSnapshot] = useState<boolean>(!isTauriRuntime);
-  const lastSyncedRef = useRef<ApiProviderRecord[] | null>(null);
-  if (lastSyncedRef.current !== apiProviders) {
+  const trayDirtyRef = useRef(false);
+
+  useEffect(() => {
     syncApiProviderBrandRegistry(apiProviders);
-    lastSyncedRef.current = apiProviders;
-  }
+  }, [apiProviders]);
 
   const refreshApiProviders = useCallback(async () => {
     if (!isTauriRuntime) return;
@@ -73,31 +72,57 @@ export function useApiProviderStore({
     try {
       const list = await invoke<ApiProviderRecord[]>("list_api_providers_cmd");
       if (seq !== requestSeqRef.current) return;
-      syncApiProviderBrandRegistry(list);
-      setApiProviders(list);
+      setApiProviders((prev) => stabilizeByKey(prev, list, (p) => p.id));
       setHasApiProviderSnapshot(true);
     } catch (err) {
       console.warn("[Qwitch] list_api_providers_cmd failed:", err);
       // 读取失败不能只留一行 console.warn：否则 API 资产页会显示成「没有 API 厂商」的空态，
       // 把故障伪装成正常状态。提示用户并保留快照未就绪标记。
+      if (seq !== requestSeqRef.current) return;
       setHasApiProviderSnapshot(false);
-      if (seq === requestSeqRef.current) {
-        showToast(
-          t("toast.apiProviderLoadFailed", { err: localizeBackendError(String(err)) }),
-          "error"
-        );
-      }
+      showToast(
+        t("toast.apiProviderLoadFailed", { err: localizeBackendError(String(err)) }),
+        "error"
+      );
     }
   }, [isTauriRuntime, showToast]);
 
   useEffect(() => {
-    void isTrayWindow;
     if (!isTauriRuntime) return;
     void refreshApiProviders();
     let cancelled = false;
     let unlisten: (() => void) | undefined;
+    const scheduleRefresh = () => {
+      if (
+        isTrayWindow &&
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        trayDirtyRef.current = true;
+        return;
+      }
+      void refreshApiProviders();
+    };
+    const flushTrayDirty = () => {
+      if (
+        !cancelled &&
+        isTrayWindow &&
+        trayDirtyRef.current &&
+        typeof document !== "undefined" &&
+        document.visibilityState === "visible"
+      ) {
+        trayDirtyRef.current = false;
+        void refreshApiProviders();
+      }
+    };
+    if (isTrayWindow && typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", flushTrayDirty);
+    }
+    if (isTrayWindow && typeof window !== "undefined") {
+      window.addEventListener("focus", flushTrayDirty);
+    }
     void listen("qwitch://api-providers-updated", () => {
-      if (!cancelled) void refreshApiProviders();
+      if (!cancelled) scheduleRefresh();
     })
       .then((fn) => {
         if (cancelled) fn();
@@ -107,6 +132,12 @@ export function useApiProviderStore({
     return () => {
       cancelled = true;
       unlisten?.();
+      if (isTrayWindow && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", flushTrayDirty);
+      }
+      if (isTrayWindow && typeof window !== "undefined") {
+        window.removeEventListener("focus", flushTrayDirty);
+      }
     };
   }, [isTauriRuntime, isTrayWindow, refreshApiProviders]);
 
@@ -195,7 +226,7 @@ export function useApiProviderStore({
           enabled,
         });
         if (seq === requestSeqRef.current) {
-          setApiProviders(list);
+          setApiProviders((prev) => stabilizeByKey(prev, list, (p) => p.id));
         }
       } catch (err) {
         showToast(t("toast.apiToggleFailed", { err: localizeBackendError(String(err)) }), "error");

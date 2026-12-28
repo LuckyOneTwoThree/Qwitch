@@ -14,8 +14,6 @@ export interface VirtualListOptions {
   threshold?: number;
   /** 行高固定时跳过 ResizeObserver 测量。 */
   fixedHeight?: boolean;
-  /** 外部已测量的行高（按行索引）；提供时跳过内部行测量。 */
-  rowHeights?: number[];
 }
 
 export interface VirtualListResult {
@@ -85,10 +83,14 @@ export function useVirtualList({
   overscan = 4,
   threshold = 40,
   fixedHeight = false,
-  rowHeights,
 }: VirtualListOptions): VirtualListResult {
   const count = keys.length;
   const virtualized = count > threshold;
+  const keyToIndex = useMemo(() => {
+    const map = new Map<string, number>();
+    for (let i = 0; i < keys.length; i += 1) map.set(keys[i], i);
+    return map;
+  }, [keys]);
   const listRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<LayoutState>({
     scrollTop: 0,
@@ -102,7 +104,12 @@ export function useVirtualList({
   const keyByElementRef = useRef(new WeakMap<Element, string>());
   const observerRef = useRef<ResizeObserver | null>(null);
   const bumpScheduledRef = useRef(false);
+  const bumpCancelRef = useRef<(() => void) | null>(null);
   const rowRefCallbacksRef = useRef(new Map<string, (el: HTMLElement | null) => void>());
+  const keyToIndexRef = useRef(keyToIndex);
+  keyToIndexRef.current = keyToIndex;
+  const virtualizedRef = useRef(virtualized);
+  virtualizedRef.current = virtualized;
 
   const keysRef = useRef(keys);
   keysRef.current = keys;
@@ -112,6 +119,23 @@ export function useVirtualList({
   layoutRef.current = layout;
   const rangeRef = useRef({ start: 0, end: count, firstVisible: 0 });
   const offsetsRef = useRef<number[]>([0]);
+
+  useEffect(() => {
+    const present = keyToIndexRef.current;
+    const elements = elementsRef.current;
+    for (const [key, el] of elements) {
+      if (present.has(key)) continue;
+      observerRef.current?.unobserve(el);
+      keyByElementRef.current.delete(el);
+      elements.delete(key);
+    }
+    for (const key of heightsRef.current.keys()) {
+      if (!present.has(key)) heightsRef.current.delete(key);
+    }
+    for (const key of rowRefCallbacksRef.current.keys()) {
+      if (!present.has(key)) rowRefCallbacksRef.current.delete(key);
+    }
+  }, [keys]);
 
   const applyLayout = useCallback((next: LayoutState) => {
     setLayout((prev) =>
@@ -177,7 +201,7 @@ export function useVirtualList({
       if (!Number.isFinite(height) || height <= 0) return;
       const prev = heightsRef.current.get(key);
       if (prev !== undefined && Math.abs(prev - height) < 0.5) return;
-      const index = keysRef.current.indexOf(key);
+      const index = keyToIndexRef.current.get(key) ?? -1;
       const oldHeight = prev ?? (index >= 0 ? estimateFor(index) : height);
       heightsRef.current.set(key, height);
       // 视口上方的行（含 overscan）高度变化会把下方内容顶走；补偿滚动偏移保持视口稳定。
@@ -186,13 +210,31 @@ export function useVirtualList({
       }
       if (bumpScheduledRef.current) return;
       bumpScheduledRef.current = true;
-      scheduleFrame(() => {
+      bumpCancelRef.current = scheduleFrame(() => {
         bumpScheduledRef.current = false;
+        bumpCancelRef.current = null;
         setHeightVersion((v) => v + 1);
       });
     },
     [adjustScroll, estimateFor]
   );
+
+  const ensureObserver = useCallback(() => {
+    if (observerRef.current || typeof ResizeObserver === "undefined") {
+      return observerRef.current;
+    }
+    observerRef.current = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const rowKey = keyByElementRef.current.get(entry.target);
+        if (!rowKey) continue;
+        const target = entry.target as HTMLElement;
+        const borderBox = entry.borderBoxSize?.[0];
+        const height = borderBox ? borderBox.blockSize : target.getBoundingClientRect().height;
+        updateHeight(rowKey, height);
+      }
+    });
+    return observerRef.current;
+  }, [updateHeight]);
 
   const getRowRef = useCallback(
     (key: string) => {
@@ -209,43 +251,43 @@ export function useVirtualList({
         if (!el) return;
         elementsRef.current.set(key, el);
         keyByElementRef.current.set(el, key);
-        if (fixedHeight || rowHeights) return;
-        if (!observerRef.current && typeof ResizeObserver !== "undefined") {
-          observerRef.current = new ResizeObserver((entries) => {
-            for (const entry of entries) {
-              const rowKey = keyByElementRef.current.get(entry.target);
-              if (!rowKey) continue;
-              const target = entry.target as HTMLElement;
-              const borderBox = entry.borderBoxSize?.[0];
-              const height = borderBox
-                ? borderBox.blockSize
-                : target.getBoundingClientRect().height;
-              updateHeight(rowKey, height);
-            }
-          });
-        }
-        observerRef.current?.observe(el);
+        if (!virtualizedRef.current || fixedHeight) return;
+        ensureObserver()?.observe(el);
         const height = el.getBoundingClientRect().height;
         if (height > 0) updateHeight(key, height);
       };
       cache.set(key, callback);
       return callback;
     },
-    [fixedHeight, rowHeights, updateHeight]
+    [ensureObserver, fixedHeight, updateHeight]
   );
+
+  useEffect(() => {
+    if (!virtualized || fixedHeight) {
+      observerRef.current?.disconnect();
+      observerRef.current = null;
+      return;
+    }
+    const observer = ensureObserver();
+    if (!observer) return;
+    for (const [key, el] of elementsRef.current) {
+      observer.observe(el);
+      const height = el.getBoundingClientRect().height;
+      if (height > 0) updateHeight(key, height);
+    }
+  }, [virtualized, fixedHeight, ensureObserver, updateHeight]);
 
   const offsets = useMemo(() => {
     void heightVersion;
     const arr = new Array<number>(count + 1);
     arr[0] = 0;
     for (let i = 0; i < count; i += 1) {
-      const external = rowHeights?.[i];
       const measured = heightsRef.current.get(keys[i]);
       const est = typeof estimateHeight === "function" ? estimateHeight(i) : estimateHeight;
-      arr[i + 1] = arr[i] + (external ?? measured ?? est);
+      arr[i + 1] = arr[i] + (measured ?? est);
     }
     return arr;
-  }, [keys, count, estimateHeight, heightVersion, rowHeights]);
+  }, [keys, count, estimateHeight, heightVersion]);
   offsetsRef.current = offsets;
 
   let start = 0;
@@ -331,6 +373,8 @@ export function useVirtualList({
 
   useEffect(() => {
     return () => {
+      bumpCancelRef.current?.();
+      bumpCancelRef.current = null;
       observerRef.current?.disconnect();
       observerRef.current = null;
     };

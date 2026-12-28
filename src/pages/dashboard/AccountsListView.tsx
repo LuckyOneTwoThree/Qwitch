@@ -117,50 +117,8 @@ function VirtualAccountGrid({
     return () => ro.disconnect();
   }, [shouldVirtualize]);
 
-  const accountsRef = useRef(accounts);
-  accountsRef.current = accounts;
-  const columnsRef = useRef(columns);
-  columnsRef.current = columns;
-
-  const cardHeightsRef = useRef(new Map<string, number>());
-  const cardElementsRef = useRef(new Map<string, HTMLElement>());
-  const cardKeyByElementRef = useRef(new WeakMap<Element, string>());
-  const cardObserverRef = useRef<ResizeObserver | null>(null);
-  const cardBumpScheduledRef = useRef(false);
-  const cardRefCallbacksRef = useRef(new Map<string, (el: HTMLDivElement | null) => void>());
   const activeHandlersRef = useRef(new Map<string, (active: boolean) => void>());
-  const [cardHeightVersion, setCardHeightVersion] = useState(0);
   const [activeIds, setActiveIds] = useState<Set<string>>(() => new Set());
-  const virtualFirstVisibleRef = useRef(0);
-
-  const rowHeightFor = useCallback((rowIndex: number, heights: Map<string, number>) => {
-    let max: number | null = null;
-    const cols = columnsRef.current;
-    const list = accountsRef.current;
-    for (let c = 0; c < cols; c += 1) {
-      const acc = list[rowIndex * cols + c];
-      if (!acc) continue;
-      const measured = heights.get(acc.id);
-      if (measured !== undefined && (max === null || measured > max)) max = measured;
-    }
-    return max ?? ACCOUNT_CARD_ESTIMATE_HEIGHT;
-  }, []);
-
-  const rowHeights = useMemo(() => {
-    void cardHeightVersion;
-    const heights = new Array<number>(rowCount);
-    for (let r = 0; r < rowCount; r += 1) {
-      let max: number | null = null;
-      for (let c = 0; c < columns; c += 1) {
-        const acc = accounts[r * columns + c];
-        if (!acc) continue;
-        const measured = cardHeightsRef.current.get(acc.id);
-        if (measured !== undefined && (max === null || measured > max)) max = measured;
-      }
-      heights[r] = max ?? ACCOUNT_CARD_ESTIMATE_HEIGHT;
-    }
-    return heights;
-  }, [accounts, columns, rowCount, cardHeightVersion]);
 
   const rowKeys = useMemo(
     () => Array.from({ length: rowCount }, (_, index) => `row:${index}`),
@@ -169,85 +127,10 @@ function VirtualAccountGrid({
   const virtual = useVirtualList({
     keys: rowKeys,
     estimateHeight: ACCOUNT_CARD_ESTIMATE_HEIGHT,
-    rowHeights,
     overscan: 2,
     threshold: ACCOUNT_GRID_VIRTUALIZE_THRESHOLD,
   });
-  virtualFirstVisibleRef.current = virtual.firstVisible;
-  const adjustScroll = virtual.adjustScroll;
   const scrollToIndex = virtual.scrollToIndex;
-
-  useEffect(() => {
-    return () => {
-      cardObserverRef.current?.disconnect();
-      cardObserverRef.current = null;
-    };
-  }, []);
-
-  const updateCardHeight = useCallback(
-    (accountId: string, height: number) => {
-      if (!Number.isFinite(height) || height <= 0) return;
-      const prev = cardHeightsRef.current.get(accountId);
-      if (prev !== undefined && Math.abs(prev - height) < 0.5) return;
-      const index = accountsRef.current.findIndex((acc) => acc.id === accountId);
-      if (index < 0) return;
-      const rowIndex = Math.floor(index / columnsRef.current);
-      const oldRowHeight = rowHeightFor(rowIndex, cardHeightsRef.current);
-      cardHeightsRef.current.set(accountId, height);
-      const newRowHeight = rowHeightFor(rowIndex, cardHeightsRef.current);
-      if (rowIndex < virtualFirstVisibleRef.current && newRowHeight !== oldRowHeight) {
-        adjustScroll(newRowHeight - oldRowHeight);
-      }
-      if (cardBumpScheduledRef.current) return;
-      cardBumpScheduledRef.current = true;
-      const bump = () => {
-        cardBumpScheduledRef.current = false;
-        setCardHeightVersion((v) => v + 1);
-      };
-      if (typeof requestAnimationFrame === "function") requestAnimationFrame(bump);
-      else setTimeout(bump, 0);
-    },
-    [adjustScroll, rowHeightFor]
-  );
-
-  const getCardRef = useCallback(
-    (accountId: string) => {
-      const cache = cardRefCallbacksRef.current;
-      const cached = cache.get(accountId);
-      if (cached) return cached;
-      const callback = (el: HTMLDivElement | null) => {
-        const prev = cardElementsRef.current.get(accountId);
-        if (prev && prev !== el) {
-          cardObserverRef.current?.unobserve(prev);
-          cardKeyByElementRef.current.delete(prev);
-          cardElementsRef.current.delete(accountId);
-        }
-        if (!el) return;
-        cardElementsRef.current.set(accountId, el);
-        cardKeyByElementRef.current.set(el, accountId);
-        if (!cardObserverRef.current && typeof ResizeObserver !== "undefined") {
-          cardObserverRef.current = new ResizeObserver((entries) => {
-            for (const entry of entries) {
-              const id = cardKeyByElementRef.current.get(entry.target);
-              if (!id) continue;
-              const target = entry.target as HTMLElement;
-              const borderBox = entry.borderBoxSize?.[0];
-              const height = borderBox
-                ? borderBox.blockSize
-                : target.getBoundingClientRect().height;
-              updateCardHeight(id, height);
-            }
-          });
-        }
-        cardObserverRef.current?.observe(el);
-        const height = el.getBoundingClientRect().height;
-        if (height > 0) updateCardHeight(accountId, height);
-      };
-      cache.set(accountId, callback);
-      return callback;
-    },
-    [updateCardHeight]
-  );
 
   const getActiveChangeHandler = useCallback((accountId: string) => {
     const cache = activeHandlersRef.current;
@@ -330,11 +213,11 @@ function VirtualAccountGrid({
       }
     }
     const rowAccounts = accounts.slice(rowIndex * columns, (rowIndex + 1) * columns);
-    rowAccounts.forEach((acc) => {
+    rowAccounts.forEach((acc, colIndex) => {
       gridChildren.push(
         <div
           key={acc.id}
-          ref={getCardRef(acc.id)}
+          ref={colIndex === 0 ? virtual.getRowRef(rowKeys[rowIndex]) : undefined}
           className={gapPx === 12 ? "pb-3" : "pb-3.5"}
         >
           <AccountCard

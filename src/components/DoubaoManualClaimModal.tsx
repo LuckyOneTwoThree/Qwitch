@@ -50,38 +50,30 @@ export function DoubaoManualClaimModal({
   const [clientOpened, setClientOpened] = useState(false);
   const aliveRef = useRef(true);
   const checkingRef = useRef(false);
-  const verifyTimerRef = useRef<number | null>(null);
+  const secondsLeftRef = useRef(POLL_WINDOW_MS / 1000);
   const activeAccountIdRef = useRef<string | null>(null);
   const accountId = account?.id ?? null;
-
-  const clearVerifyTimer = useCallback(() => {
-    if (verifyTimerRef.current !== null) {
-      window.clearTimeout(verifyTimerRef.current);
-      verifyTimerRef.current = null;
-    }
-  }, []);
 
   // 每次换账号重新开始，避免上一个账号的 done/error 状态串台
   useEffect(() => {
     activeAccountIdRef.current = accountId;
-    clearVerifyTimer();
     if (!accountId) return;
     setPhase(account?.isActiveOnClient ? "waiting" : "intro");
     setError("");
     setChecking(false);
     setClientOpened(false);
+    secondsLeftRef.current = POLL_WINDOW_MS / 1000;
     setSecondsLeft(POLL_WINDOW_MS / 1000);
     // 只在换账号时重置；isActiveOnClient 变化不重开流程
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountId, clearVerifyTimer]);
+  }, [accountId]);
 
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
-      clearVerifyTimer();
     };
-  }, [clearVerifyTimer]);
+  }, []);
 
   const runVerify = useCallback(async (): Promise<boolean> => {
     if (!accountId || checkingRef.current) return false;
@@ -109,13 +101,12 @@ export function DoubaoManualClaimModal({
   useEffect(() => {
     if (phase !== "waiting" || !accountId) return;
     const timer = window.setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= POLL_INTERVAL_MS / 1000) {
-          window.clearInterval(timer);
-          return 0;
-        }
-        return prev - POLL_INTERVAL_MS / 1000;
-      });
+      const next = Math.max(0, secondsLeftRef.current - POLL_INTERVAL_MS / 1000);
+      secondsLeftRef.current = next;
+      setSecondsLeft(next);
+      if (next <= 0) {
+        window.clearInterval(timer);
+      }
       void runVerify();
     }, POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
@@ -133,9 +124,9 @@ export function DoubaoManualClaimModal({
       await switchAccountForClaim(account.id);
       if (!aliveRef.current || activeAccountIdRef.current !== account.id) return;
       // 切到等待态后自动启动 5s 轮询，无需再叠一个 8s 定时器重复请求。
-      clearVerifyTimer();
       setPhase("waiting");
       setClientOpened(true);
+      secondsLeftRef.current = POLL_WINDOW_MS / 1000;
       setSecondsLeft(POLL_WINDOW_MS / 1000);
     } catch (err) {
       if (!aliveRef.current || activeAccountIdRef.current !== account.id) return;

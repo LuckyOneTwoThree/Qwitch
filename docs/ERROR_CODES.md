@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 1322 个错误码。
+共 1318 个错误码。
 
 ## account
 
@@ -13,7 +13,6 @@
 | `account_batch_aborted` | 批量任务异常终止，已中断 | Batch task terminated unexpectedly; aborted |
 | `account_capture_failed` | 采集账号失败：{detail} | Failed to capture the account: {detail} |
 | `account_chain_claim_stage` | 纯网络账号领取完成，正在进入桌面冷切领取… | Network-only claims complete; entering desktop cold-switch claims… |
-| `account_delete_failed` | 删除账号失败：{detail} | Failed to delete the account: {detail} |
 | `account_deleted` | 已删除账号 {detail} | Deleted account {detail} |
 | `account_import_credential_updated` | 补充/更新凭据 {detail} | Credentials updated: {detail} |
 | `account_import_external_profile` | 从外部设备 profile 导入 {detail} | Imported from external device profile: {detail} |
@@ -792,12 +791,6 @@
 |---|---|---|
 | `manifest_invalid` | manifest.json 无效、为符号链接或体积超过 256KB | manifest.json is invalid, is a symbolic link, or exceeds 256 KB |
 
-## member
-
-| Key | zh-CN | en |
-|---|---|---|
-| `member_needs_model` | 每个账号成员至少需保留 1 个服务模型；若不再需要请移出该账号 | Each account member needs at least one service model; remove the member if it is no longer needed |
-
 ## migration
 
 | Key | zh-CN | en |
@@ -1052,8 +1045,6 @@
 | `plugin_dir_too_large` | 插件目录总大小超过 32MB 上限 | The plugin folder exceeds the 32 MB limit |
 | `plugin_direction_unknown` | 未知插件方向：{detail} | Unknown plugin direction: {detail} |
 | `plugin_disabled` | 插件已停用，无法执行该操作：{detail} | Plugin is disabled and cannot perform this action: {detail} |
-| `plugin_discover_models_no_response` | 插件 {detail} 未返回 discover_models 响应 | Plugin {detail} returned no discover_models response |
-| `plugin_discover_models_timeout` | 插件 {detail} discover_models 超时 | Plugin {detail} discover_models timed out |
 | `plugin_egress_transport_unbuildable` | 插件 {detail} 声明为出口插件，但无法构建出口 transport（请检查 egressProfile / declarativeHttp 或 entry） | Plugin {detail} is declared as an egress plugin but its egress transport cannot be built (check egressProfile / declarativeHttp or entry) |
 | `plugin_entry_unsafe` | 插件 {detail} 的入口命令或参数未通过安全校验 | The entry command or arguments of plugin {detail} failed the safety check |
 | `plugin_execution_timeout` | 外部插件 {detail} 执行超时 | External plugin {detail} execution timed out |

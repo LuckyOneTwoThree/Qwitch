@@ -6,18 +6,28 @@ export type CapsuleMode = "collapsed" | "docked_left" | "docked_right" | "expand
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-let mockSnapshot: CockpitSnapshot = createMockCockpitSnapshot();
+let mockSnapshot: CockpitSnapshot | null = import.meta.env.DEV
+  ? createMockCockpitSnapshot()
+  : null;
+
+function requireMockSnapshot(): CockpitSnapshot {
+  if (!mockSnapshot) {
+    throw new Error("Mock cockpit snapshot is unavailable in production builds");
+  }
+  return mockSnapshot;
+}
 
 export async function cockpitGetSnapshot(): Promise<CockpitSnapshot> {
-  if (!isTauri()) return mockSnapshot;
+  if (!isTauri()) return requireMockSnapshot();
   return invoke<CockpitSnapshot>("cockpit_get_snapshot");
 }
 
 export async function cockpitToggleGateway(): Promise<CockpitSnapshot> {
   if (!isTauri()) {
+    const current = requireMockSnapshot();
     mockSnapshot = {
-      ...mockSnapshot,
-      gatewayRunning: !mockSnapshot.gatewayRunning,
+      ...current,
+      gatewayRunning: !current.gatewayRunning,
       generatedAtMs: Date.now(),
     };
     return mockSnapshot;
@@ -33,8 +43,9 @@ export async function cockpitQuickSwitch(params: {
   previousAccountId: string;
 }): Promise<CockpitSnapshot> {
   if (!isTauri()) {
+    const current = requireMockSnapshot();
     mockSnapshot = {
-      ...mockSnapshot,
+      ...current,
       activeOverrides: [
         {
           poolId: params.poolId,
@@ -49,7 +60,7 @@ export async function cockpitQuickSwitch(params: {
           effective: true,
         },
       ],
-      activeAlerts: mockSnapshot.activeAlerts.filter(
+      activeAlerts: current.activeAlerts.filter(
         (a) => !(a.poolId === params.poolId && a.modelId === params.modelId)
       ),
       generatedAtMs: Date.now(),
@@ -64,12 +75,13 @@ export async function cockpitClearOverride(params: {
   modelId: string;
 }): Promise<CockpitSnapshot> {
   if (!isTauri()) {
+    const current = requireMockSnapshot();
     mockSnapshot = {
-      ...mockSnapshot,
-      activeOverrides: mockSnapshot.activeOverrides.filter(
+      ...current,
+      activeOverrides: current.activeOverrides.filter(
         (o) => !(o.poolId === params.poolId && o.modelId === params.modelId)
       ),
-      activeAlerts: mockSnapshot.activeAlerts.filter(
+      activeAlerts: current.activeAlerts.filter(
         (a) =>
           !(
             a.kind === "recovery" &&
@@ -86,8 +98,9 @@ export async function cockpitClearOverride(params: {
 
 export async function cockpitPauseAgent(agentId: string): Promise<CockpitSnapshot> {
   if (!isTauri()) {
-    const next = Array.from(new Set([...mockSnapshot.pausedAgents, agentId])).sort();
-    mockSnapshot = { ...mockSnapshot, pausedAgents: next, generatedAtMs: Date.now() };
+    const current = requireMockSnapshot();
+    const next = Array.from(new Set([...current.pausedAgents, agentId])).sort();
+    mockSnapshot = { ...current, pausedAgents: next, generatedAtMs: Date.now() };
     return mockSnapshot;
   }
   return invoke<CockpitSnapshot>("cockpit_pause_agent", { agentId });
@@ -95,9 +108,10 @@ export async function cockpitPauseAgent(agentId: string): Promise<CockpitSnapsho
 
 export async function cockpitResumeAgent(agentId: string): Promise<CockpitSnapshot> {
   if (!isTauri()) {
+    const current = requireMockSnapshot();
     mockSnapshot = {
-      ...mockSnapshot,
-      pausedAgents: mockSnapshot.pausedAgents.filter((a) => a !== agentId),
+      ...current,
+      pausedAgents: current.pausedAgents.filter((a) => a !== agentId),
       generatedAtMs: Date.now(),
     };
     return mockSnapshot;
@@ -107,9 +121,10 @@ export async function cockpitResumeAgent(agentId: string): Promise<CockpitSnapsh
 
 export async function cockpitDismissAlert(alertId: string): Promise<CockpitSnapshot> {
   if (!isTauri()) {
+    const current = requireMockSnapshot();
     mockSnapshot = {
-      ...mockSnapshot,
-      activeAlerts: mockSnapshot.activeAlerts.filter((a) => a.id !== alertId),
+      ...current,
+      activeAlerts: current.activeAlerts.filter((a) => a.id !== alertId),
       generatedAtMs: Date.now(),
     };
     return mockSnapshot;
@@ -122,8 +137,9 @@ export async function cockpitSelectPlan(
   agentId?: string | null
 ): Promise<CockpitSnapshot> {
   if (!isTauri()) {
+    const current = requireMockSnapshot();
     mockSnapshot = {
-      ...mockSnapshot,
+      ...current,
       selectedPoolId: poolId,
       selectedAgentId: agentId ?? null,
       generatedAtMs: Date.now(),
@@ -136,9 +152,6 @@ export async function cockpitSelectPlan(
   });
 }
 
-let mockCapsuleExcludeCapture = false;
-let mockCapsulePinned = false;
-
 export async function capsuleSetMode(
   mode: CapsuleMode,
   expandedHeight?: number
@@ -150,38 +163,14 @@ export async function capsuleSetMode(
   });
 }
 
-export async function capsuleHide(): Promise<void> {
-  if (!isTauri()) return;
-  return invoke<void>("capsule_hide");
-}
-
-export async function capsuleToggleVisible(): Promise<boolean> {
-  if (!isTauri()) return true;
-  return invoke<boolean>("capsule_toggle_visible");
-}
-
 export async function capsuleSetExcludeCapture(exclude: boolean): Promise<AppSettings | null> {
-  if (!isTauri()) {
-    mockCapsuleExcludeCapture = exclude;
-    return null;
-  }
+  if (!isTauri()) return null;
   return invoke<AppSettings>("capsule_set_exclude_capture", { exclude });
 }
 
-export function getMockCapsuleExcludeCapture(): boolean {
-  return mockCapsuleExcludeCapture;
-}
-
 export async function capsuleSetPinned(pinned: boolean): Promise<AppSettings | null> {
-  if (!isTauri()) {
-    mockCapsulePinned = pinned;
-    return null;
-  }
+  if (!isTauri()) return null;
   return invoke<AppSettings>("capsule_set_pinned", { pinned });
-}
-
-export function getMockCapsulePinned(): boolean {
-  return mockCapsulePinned;
 }
 
 export async function capsuleOpenMainTarget(target?: {

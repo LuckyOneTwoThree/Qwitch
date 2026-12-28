@@ -60,13 +60,23 @@ function CapsuleAppRoot() {
     document.documentElement.classList.add("capsule-window");
     const isTauri = "__TAURI_INTERNALS__" in window;
     let disposed = false;
+    let themePref: string | undefined;
+    applyDocumentTheme(themePref);
 
     const syncSettings = (settings: Partial<AppSettings>) => {
-      applyDocumentTheme(settings.theme);
+      themePref = settings.theme;
+      applyDocumentTheme(themePref);
       setGlobalLocale(normalizeLocalePreference(settings.locale), false);
       setExcludeCapture(Boolean(settings.capsuleExcludeFromCapture));
       setPinned(Boolean(settings.capsulePinned));
     };
+
+    const media =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-color-scheme: dark)")
+        : null;
+    const onSystemThemeChange = () => applyDocumentTheme(themePref);
+    media?.addEventListener?.("change", onSystemThemeChange);
 
     if (isTauri) {
       void loadPluginCatalog();
@@ -96,6 +106,7 @@ function CapsuleAppRoot() {
 
     return () => {
       disposed = true;
+      media?.removeEventListener?.("change", onSystemThemeChange);
       unlisten?.();
       unlistenPlugins?.();
       document.documentElement.classList.remove("capsule-window");

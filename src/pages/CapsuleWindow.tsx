@@ -191,7 +191,7 @@ export function CapsuleWindow({
   );
   const [excludeCapture, setExcludeCapture] = useState<boolean>(initialExcludeCapture);
   const [pinned, setPinned] = useState<boolean>(initialPinned);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [explicitFocus, setExplicitFocus] = useState<string | null>(null);
@@ -217,6 +217,10 @@ export function CapsuleWindow({
   const lastSyncedContextRef = useRef<string | null>(null);
   const lastSnapshotAtRef = useRef<number>(0);
   const snapshotInFlightRef = useRef<boolean>(false);
+  const isDrawerVisibleRef = useRef(isDrawerVisible);
+  isDrawerVisibleRef.current = isDrawerVisible;
+  const drawerDirtyRef = useRef(false);
+  const refreshSnapshotNowRef = useRef<(() => void) | null>(null);
   const selectPlanSeqRef = useRef<number>(0);
   const captureSeqRef = useRef<number>(0);
   const pinSeqRef = useRef<number>(0);
@@ -309,17 +313,26 @@ export function CapsuleWindow({
 
     let disposed = false;
     let refreshTimer: number | null = null;
+    const refreshNow = () => {
+      if (disposed) return;
+      void cockpitGetSnapshot()
+        .then((snap) => {
+          if (!disposed) applySnapshot(snap);
+        })
+        .catch(() => {});
+    };
+    refreshSnapshotNowRef.current = refreshNow;
     const scheduleRefresh = () => {
       if (disposed) return;
+      // 隐藏的预热抽屉不后台拉全量快照，只打脏标记，等真正展开时再刷新。
+      if (!isDrawerVisibleRef.current) {
+        drawerDirtyRef.current = true;
+        return;
+      }
       if (refreshTimer !== null) window.clearTimeout(refreshTimer);
       refreshTimer = window.setTimeout(() => {
         refreshTimer = null;
-        if (disposed) return;
-        void cockpitGetSnapshot()
-          .then((snap) => {
-            if (!disposed) applySnapshot(snap);
-          })
-          .catch(() => {});
+        refreshNow();
       }, 200);
     };
 
@@ -526,6 +539,9 @@ export function CapsuleWindow({
 
     return () => {
       disposed = true;
+      if (refreshSnapshotNowRef.current === refreshNow) {
+        refreshSnapshotNowRef.current = null;
+      }
       if (refreshTimer !== null) window.clearTimeout(refreshTimer);
       unlistenSnap?.();
       unlistenAlert?.();
@@ -535,6 +551,12 @@ export function CapsuleWindow({
       unlistenAccount?.();
     };
   }, [applySnapshot, initialSnapshot, isTauri, nativeAnim, useNativeDrawerAnim, windowRole]);
+
+  useEffect(() => {
+    if (!isDrawerVisible || !drawerDirtyRef.current) return;
+    drawerDirtyRef.current = false;
+    refreshSnapshotNowRef.current?.();
+  }, [isDrawerVisible]);
 
   const applyMode = useCallback(
     async (nextMode: CapsuleMode, expandedHeight?: number) => {
@@ -692,7 +714,11 @@ export function CapsuleWindow({
       fn: () => Promise<CockpitSnapshot>,
       successMsg?: string | ((next: CockpitSnapshot) => string)
     ) => {
-      setBusyKey(key);
+      setBusyKeys((prev) => {
+        const next = new Set(prev);
+        next.add(key);
+        return next;
+      });
       setErrorMsg(null);
       try {
         const next = await fn();
@@ -703,7 +729,12 @@ export function CapsuleWindow({
       } catch (err) {
         setErrorMsg(localizeBackendError(String(err)));
       } finally {
-        setBusyKey(null);
+        setBusyKeys((prev) => {
+          if (!prev.has(key)) return prev;
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
       }
     },
     [applySnapshot, flashFeedback]
@@ -833,6 +864,22 @@ export function CapsuleWindow({
     }
   }, [flashFeedback, pinned, t]);
 
+  const capturePointer = (e: React.PointerEvent<HTMLElement>) => {
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      /* 某些环境（如 jsdom）不支持 pointer capture */
+    }
+  };
+
+  const releasePointer = (e: React.PointerEvent<HTMLElement>) => {
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+  };
+
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (
       (typeof e.button === "number" && e.button !== 0) ||
@@ -841,6 +888,7 @@ export function CapsuleWindow({
     ) {
       return;
     }
+    capturePointer(e);
     headerDragStartRef.current = { x: e.screenX, y: e.screenY };
   };
 
@@ -863,16 +911,19 @@ export function CapsuleWindow({
     }
   };
 
-  const handleHeaderPointerUp = () => {
+  const handleHeaderPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    releasePointer(e);
     headerDragStartRef.current = null;
   };
 
-  const handleHeaderPointerCancel = () => {
+  const handleHeaderPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    releasePointer(e);
     headerDragStartRef.current = null;
   };
 
   const handleEdgePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (typeof e.button === "number" && e.button !== 0) return;
+    capturePointer(e);
     dragStartRef.current = { x: e.screenX, y: e.screenY };
   };
 
@@ -907,7 +958,8 @@ export function CapsuleWindow({
     }
   };
 
-  const handleEdgePointerCancel = () => {
+  const handleEdgePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    releasePointer(e);
     dragStartRef.current = null;
     if (dragResetTimerRef.current !== null) {
       window.clearTimeout(dragResetTimerRef.current);
@@ -916,7 +968,8 @@ export function CapsuleWindow({
     setIsDraggingHandle(false);
   };
 
-  const handleEdgePointerUp = () => {
+  const handleEdgePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    releasePointer(e);
     const start = dragStartRef.current;
     dragStartRef.current = null;
     if (dragResetTimerRef.current !== null) {
@@ -1036,7 +1089,6 @@ export function CapsuleWindow({
     if (typeof ResizeObserver !== "undefined") {
       ro = new ResizeObserver(syncHeight);
       if (bodyContentRef.current) ro.observe(bodyContentRef.current);
-      if (surfaceRef.current) ro.observe(surfaceRef.current);
     }
     return () => {
       window.cancelAnimationFrame(rafId);
@@ -1049,7 +1101,6 @@ export function CapsuleWindow({
     effectiveFocus,
     showAllAccounts,
     showOfflineAgents,
-    snapshot,
     errorMsg,
     feedbackMsg,
   ]);
@@ -1306,7 +1357,7 @@ export function CapsuleWindow({
             {snapshot !== null && !gatewayRunning && (
               <button
                 type="button"
-                disabled={busyKey === "gateway:toggle"}
+                disabled={busyKeys.has("gateway:toggle")}
                 onClick={() =>
                   void runSnapshotAction(
                     "gateway:toggle",
@@ -1331,7 +1382,7 @@ export function CapsuleWindow({
                 type="button"
                 aria-label={t("cockpit.capsule.stopGatewayAria")}
                 title={t("cockpit.capsule.stopGatewayAria")}
-                disabled={busyKey === "gateway:toggle"}
+                disabled={busyKeys.has("gateway:toggle")}
                 onClick={() =>
                   void runSnapshotAction(
                     "gateway:toggle",
@@ -1589,8 +1640,9 @@ export function CapsuleWindow({
                 <button
                   type="button"
                   disabled={
-                    busyKey ===
+                    busyKeys.has(
                     `${focusedAgent.paused ? "resume" : "pause"}:${focusedAgent.agentId}`
+                  )
                   }
                   onClick={() =>
                     void runSnapshotAction(
@@ -1654,8 +1706,9 @@ export function CapsuleWindow({
                 <button
                   type="button"
                   disabled={
-                    busyKey ===
+                    busyKeys.has(
                     `${focusedAgent.paused ? "resume" : "pause"}:${focusedAgent.agentId}`
+                  )
                   }
                   onClick={() =>
                     void runSnapshotAction(
@@ -1730,7 +1783,7 @@ export function CapsuleWindow({
                     <button
                       type="button"
                       aria-label={t("cockpit.banner.dismiss")}
-                      disabled={busyKey === `dismiss:${alert.id}`}
+                      disabled={busyKeys.has(`dismiss:${alert.id}`)}
                       onClick={() =>
                         void runSnapshotAction(`dismiss:${alert.id}`, () =>
                           cockpitDismissAlert(alert.id)
@@ -1783,7 +1836,7 @@ export function CapsuleWindow({
                     </div>
                     <button
                       type="button"
-                      disabled={busyKey === key}
+                      disabled={busyKeys.has(key)}
                       onClick={() =>
                         void runSnapshotAction(
                           key,
@@ -1879,7 +1932,7 @@ export function CapsuleWindow({
                           ? t("cockpit.banner.resume")
                           : t("cockpit.capsule.pauseAgent")
                       }
-                      disabled={busyKey === actionKey}
+                      disabled={busyKeys.has(actionKey)}
                       onClick={(e) => {
                         e.stopPropagation();
                         void runSnapshotAction(
@@ -2108,8 +2161,9 @@ export function CapsuleWindow({
                         <button
                           type="button"
                           disabled={
-                            busyKey ===
+                            busyKeys.has(
                             `clear:${heroOverride.poolId}:${heroOverride.modelId}`
+                          )
                           }
                           onClick={() =>
                             void runSnapshotAction(
@@ -2152,7 +2206,7 @@ export function CapsuleWindow({
                                 <button
                                   key={alt.accountId}
                                   type="button"
-                                  disabled={busyKey === key}
+                                  disabled={busyKeys.has(key)}
                                   onClick={() =>
                                     void runSnapshotAction(
                                       key,

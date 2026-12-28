@@ -1094,4 +1094,36 @@ describe("CapsuleWindow", () => {
     expect(screen.getAllByText(/尚未刷新额度/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/剩余 10 积分/).length).toBeGreaterThan(0);
   });
+
+  it("does not capture pointer on header button clicks or drag in previewMode", () => {
+    const win = window as Window & { __TAURI_INTERNALS__?: Record<string, unknown> };
+    const prev = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {};
+    const captureSpy = vi.fn();
+    const origCapture = HTMLElement.prototype.setPointerCapture;
+    HTMLElement.prototype.setPointerCapture = captureSpy;
+    try {
+      const { rerender } = render(
+        <CapsuleWindow initialSnapshot={singleAgentSnapshot()} initialMode="expanded" />
+      );
+      const pinBtn = screen.getByRole("button", { name: /固定面板/ });
+      fireEvent.pointerDown(pinBtn, { button: 0, pointerId: 1, screenX: 100, screenY: 100 });
+      expect(captureSpy).not.toHaveBeenCalled();
+
+      // previewMode 下拖拽非按钮区域也不应捕获 pointer 或触发主窗口拖拽
+      rerender(
+        <CapsuleWindow initialSnapshot={singleAgentSnapshot()} initialMode="expanded" previewMode />
+      );
+      const header = screen.getByText(/运行中 :8187/).parentElement!;
+      fireEvent.pointerDown(header, { button: 0, pointerId: 2, screenX: 100, screenY: 100 });
+      expect(captureSpy).not.toHaveBeenCalled();
+    } finally {
+      HTMLElement.prototype.setPointerCapture = origCapture;
+      if (prev === undefined) {
+        delete win.__TAURI_INTERNALS__;
+      } else {
+        win.__TAURI_INTERNALS__ = prev;
+      }
+    }
+  });
 });

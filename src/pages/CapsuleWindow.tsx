@@ -370,8 +370,14 @@ export function CapsuleWindow({
   const isTauri =
     !previewMode && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-  const headerDrag = usePointerWindowDrag({ threshold: 8 });
+  const headerDrag = usePointerWindowDrag({
+    enabled: !previewMode,
+    ignoreInteractive: true,
+    threshold: 8,
+  });
   const edgeDrag = usePointerWindowDrag({
+    enabled: !previewMode,
+    ignoreInteractive: false,
     threshold: 8,
     onDragStart: () => {
       setIsDraggingHandle(true);

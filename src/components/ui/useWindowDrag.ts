@@ -68,7 +68,22 @@ export function useWindowDrag(options?: {
   return { onMouseDown };
 }
 
+function isDefaultInteractiveTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(
+    target.closest("button, a, input, select, textarea, [role='button'], [data-no-drag]")
+  );
+}
+
+/**
+ * 基于 Pointer Events 的拖拽与轻点手势（用于胶囊顶栏与贴边把手）：
+ * - 默认忽略交互元素，避免 `setPointerCapture` 劫持顶栏按钮 `click`；
+ * - 仅在 Tauri 运行时且 `enabled !== false` 时触发原生窗口拖拽与 pointer capture；
+ * - 松开按键或移交原生拖拽前释放 capture。
+ */
 export function usePointerWindowDrag(options?: {
+  enabled?: boolean;
+  ignoreInteractive?: boolean;
   threshold?: number;
   onDragStart?: () => void;
   onDragEnd?: () => void;
@@ -100,7 +115,12 @@ export function usePointerWindowDrag(options?: {
 
   const onPointerDown = useCallback((e: ReactPointerEvent<HTMLElement>) => {
     if (typeof e.button === "number" && e.button !== 0) return;
-    capture(e);
+    if (optionsRef.current?.ignoreInteractive !== false && isDefaultInteractiveTarget(e.target)) {
+      return;
+    }
+    const canDrag = optionsRef.current?.enabled !== false && isTauriRuntime();
+    if (!canDrag && !optionsRef.current?.onTap) return;
+    if (canDrag) capture(e);
     startRef.current = { x: e.screenX, y: e.screenY };
   }, []);
 
@@ -108,15 +128,19 @@ export function usePointerWindowDrag(options?: {
     const start = startRef.current;
     if (!start) return;
     if ((e.buttons & 1) === 0) {
+      release(e);
       startRef.current = null;
       optionsRef.current?.onDragEnd?.();
       return;
     }
     const threshold = optionsRef.current?.threshold ?? 8;
     if (Math.abs(e.screenX - start.x) > threshold || Math.abs(e.screenY - start.y) > threshold) {
+      release(e);
       startRef.current = null;
       optionsRef.current?.onDragStart?.();
-      startDragging();
+      if (optionsRef.current?.enabled !== false && isTauriRuntime()) {
+        startDragging();
+      }
     }
   }, []);
 

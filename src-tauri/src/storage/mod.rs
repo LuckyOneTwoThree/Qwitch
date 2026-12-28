@@ -1796,9 +1796,10 @@ impl QwitchDatabase {
         Ok(())
     }
 
-    /// 取最近若干条账号密文样本，用于主密钥多样本容错校验。
-    /// 查询失败必须向上传播（Fail-Closed），不得与"没有账号"混淆
-    /// 取若干条凭据密文样本及其 AAD（`tool_id:account_id`），用于启动期主密钥校验。
+    /// 取若干条凭据与配置暂存密文样本及其 AAD，用于启动期主密钥校验。
+    ///
+    /// 仅检查 `accounts` 会在「0 账号但仍有已挂载 Agent 的 `agent_config_stashes`」场景下
+    /// 误判为空库并静默覆盖 `key_id`，导致加密的 Agent 配置备份永久无法解密还原。
     pub fn credential_sample_blobs(
         &self,
         limit: usize,
@@ -1808,7 +1809,7 @@ impl QwitchDatabase {
         let mut stmt = conn.prepare(
             "SELECT id, tool_id, encrypted_credential FROM accounts ORDER BY updated_at DESC, rowid DESC LIMIT ?1",
         )?;
-        let rows = stmt
+        let mut rows = stmt
             .query_map(params![lim], |row| {
                 let id: String = row.get(0)?;
                 let tool_id: String = row.get(1)?;
@@ -1816,6 +1817,24 @@ impl QwitchDatabase {
                 Ok((crypto::credential_aad(&tool_id, &id), blob))
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        let remaining = (lim as usize).saturating_sub(rows.len());
+        if remaining > 0 {
+            let mut stash_stmt = conn.prepare(
+                "SELECT agent_id, file_path, original_content_encrypted \
+                 FROM agent_config_stashes \
+                 WHERE original_content_encrypted IS NOT NULL \
+                 ORDER BY captured_at DESC, rowid DESC LIMIT ?1",
+            )?;
+            let stash_rows = stash_stmt
+                .query_map(params![remaining as i64], |row| {
+                    let agent_id: String = row.get(0)?;
+                    let file_path: String = row.get(1)?;
+                    let blob: Vec<u8> = row.get(2)?;
+                    Ok((pools::stash_aad(&agent_id, &file_path), blob))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows.extend(stash_rows);
+        }
         Ok(rows)
     }
 
@@ -1900,7 +1919,7 @@ impl QwitchDatabase {
         let has_accounts = !samples.is_empty();
         let any_sample_decrypts = samples
             .iter()
-            .any(|(aad, blob)| crypto::decrypt_credential(master_key, aad, blob).is_ok());
+            .any(|(aad, blob)| crypto::sample_blob_decrypts(master_key, aad, blob));
         let data_dir_str = data_dir.display();
 
         // 严格解析既有指纹：空文件/截断/非 hex 一律视为「缺失」而非「冲突」，

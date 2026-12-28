@@ -116,6 +116,21 @@ pub fn decrypt_credential(
     parsed
 }
 
+/// 判断任意启动期密文样本（账号凭据或 Agent 配置 Stash）能否用给定主密钥解密。
+pub fn sample_blob_decrypts(master_key: &[u8; 32], aad: &[u8], blob: &[u8]) -> bool {
+    if aad.starts_with(b"stash:") {
+        match decrypt_bytes_with_aad(master_key, aad, blob) {
+            Ok(mut bytes) => {
+                zeroize_bytes(&mut bytes);
+                true
+            }
+            Err(_) => false,
+        }
+    } else {
+        decrypt_credential(master_key, aad, blob).is_ok()
+    }
+}
+
 /// 判断密文是否已是带 AAD 的新格式（供 AAD 迁移跳过已升级行）。
 pub fn is_aad_sealed(blob: &[u8]) -> bool {
     blob.len() >= AAD_MAGIC.len() && &blob[..AAD_MAGIC.len()] == AAD_MAGIC

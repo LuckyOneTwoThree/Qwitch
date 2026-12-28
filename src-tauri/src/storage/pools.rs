@@ -240,7 +240,7 @@ fn quota_sort_value(summary: &crate::domain::AccountSummary) -> f64 {
     }
 }
 
-fn stash_aad(agent_id: &str, file_path: &str) -> Vec<u8> {
+pub(super) fn stash_aad(agent_id: &str, file_path: &str) -> Vec<u8> {
     format!("stash:{agent_id}:{file_path}").into_bytes()
 }
 

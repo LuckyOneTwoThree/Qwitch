@@ -2646,9 +2646,10 @@ impl NativePlatformHost {
 
         let any_decrypts = !expectation.sample_blobs.is_empty()
             && candidates.iter().any(|(key, _)| {
-                expectation.sample_blobs.iter().any(|(aad, blob)| {
-                    crate::storage::crypto::decrypt_credential(key, aad, blob).is_ok()
-                })
+                expectation
+                    .sample_blobs
+                    .iter()
+                    .any(|(aad, blob)| crate::storage::crypto::sample_blob_decrypts(key, aad, blob))
             });
         let any_fp_match = expectation.fingerprint.as_deref().is_some_and(|fp| {
             candidates
@@ -2687,9 +2688,10 @@ impl NativePlatformHost {
             .as_deref()
             .map(|fp| crate::storage::crypto::key_fingerprint(key) == fp);
         let sample_ok = (!expectation.sample_blobs.is_empty()).then(|| {
-            expectation.sample_blobs.iter().any(|(aad, blob)| {
-                crate::storage::crypto::decrypt_credential(key, aad, blob).is_ok()
-            })
+            expectation
+                .sample_blobs
+                .iter()
+                .any(|(aad, blob)| crate::storage::crypto::sample_blob_decrypts(key, aad, blob))
         });
         match (fp_ok, sample_ok) {
             // 指纹与样本同时存在时必须两者都匹配，防止旧 key_id 选错钥

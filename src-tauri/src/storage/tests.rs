@@ -2718,3 +2718,45 @@ fn claim_rules_golden_fixture_is_up_to_date() {
         "golden fixture 与当前 Rust 实现不一致：确认每一处变化都是预期的，再用 QWITCH_WRITE_CLAIM_RULES_GOLDEN=1 重新生成并人工 diff"
     );
 }
+
+#[test]
+fn verify_or_init_key_fingerprint_protects_stashes_when_accounts_empty() {
+    let dir = std::env::temp_dir().join(format!("qwitch-stash-key-{}", uuid::Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&dir);
+    let db = QwitchDatabase::open(&dir.join("qwitch.db")).expect("open db");
+    let orig_key = [0x11u8; 32];
+    let wrong_key = [0x22u8; 32];
+
+    db.verify_or_init_key_fingerprint(&dir, &orig_key)
+        .expect("init original key");
+    let orig_fp = std::fs::read_to_string(dir.join("key_id")).expect("read key_id");
+
+    // 账号表为空，但存在加密的 agent_config_stashes 行
+    db.save_agent_stash(
+        &orig_key,
+        "opencode",
+        "/tmp/opencode.json",
+        true,
+        Some(b"{\"provider\":\"orig\"}"),
+    )
+    .expect("save stash");
+
+    // 用错误主密钥启动时必须拒绝，不得静默覆盖 key_id
+    let err = db
+        .verify_or_init_key_fingerprint(&dir, &wrong_key)
+        .expect_err("wrong key must be rejected");
+    assert!(
+        err.to_string().contains("ERR_STORAGE_MASTER_KEY_MISMATCH"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("key_id")).expect("key_id intact"),
+        orig_fp
+    );
+
+    // 正确主密钥仍可通过校验
+    db.verify_or_init_key_fingerprint(&dir, &orig_key)
+        .expect("original key still valid");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

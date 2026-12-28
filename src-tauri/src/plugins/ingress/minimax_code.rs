@@ -923,6 +923,10 @@ impl IngressPlugin for MiniMaxCodePlugin {
         )
         .map_err(|e| e.to_string())?;
 
+        crate::plugins::ingress::common::verify_no_symlink_components(
+            base_dir_override,
+            &config_path,
+        )?;
         write_private_file_atomic(&config_path, patched.as_bytes()).map_err(|e| e.to_string())?;
 
         if let Err(err) = Self::verify_written_file(&config_path, port, &token) {
@@ -1034,6 +1038,10 @@ impl IngressPlugin for MiniMaxCodePlugin {
         } else {
             for item in &stashes {
                 let p = PathBuf::from(&item.file_path);
+                crate::plugins::ingress::common::verify_no_symlink_components(
+                    base_dir_override,
+                    &p,
+                )?;
                 if item.original_existed {
                     if let Some(bytes) = &item.original_content {
                         write_private_file_atomic(&p, bytes).map_err(|e| e.to_string())?;

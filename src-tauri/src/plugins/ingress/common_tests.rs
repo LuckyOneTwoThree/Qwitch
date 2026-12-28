@@ -1645,3 +1645,24 @@ fn empty_plan_binding_is_paused_not_drifted() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn verify_no_symlink_components_rejects_symlinked_parent_dir() {
+    let base = std::env::temp_dir().join(format!("qwitch-sym-anc-{}", uuid::Uuid::new_v4()));
+    let real_dir = base.join("real");
+    let link_dir = base.join("linked");
+    std::fs::create_dir_all(&real_dir).unwrap();
+    std::fs::write(real_dir.join("cfg.json"), b"{}").unwrap();
+    std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+
+    assert!(verify_no_symlink_components(Some(&base), &real_dir.join("cfg.json")).is_ok());
+    let err = verify_no_symlink_components(Some(&base), &link_dir.join("cfg.json"))
+        .expect_err("symlinked parent directory must be rejected");
+    assert!(
+        err.starts_with("ERR_WIRING_SYMLINK_FORBIDDEN|"),
+        "unexpected error: {err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

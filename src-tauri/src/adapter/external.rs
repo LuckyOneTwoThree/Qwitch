@@ -580,7 +580,6 @@ pub(crate) fn is_valid_entry_args(adapter_dir: &Path, command: &str, args: &[Str
     let cmd_trimmed = command.trim();
     let is_bare_interpreter =
         !Path::new(cmd_trimmed).is_absolute() && !looks_like_adapter_file(cmd_trimmed);
-    let mut has_local_script = false;
 
     for raw in args {
         let arg = raw.trim();
@@ -597,58 +596,45 @@ pub(crate) fn is_valid_entry_args(adapter_dir: &Path, command: &str, args: &[Str
         if arg_path.is_absolute() && !is_path_within_adapter_dir(adapter_dir, arg_path) {
             return false;
         }
-
-        if is_bare_interpreter {
-            let lower = arg.to_ascii_lowercase();
-            if matches!(
-                lower.as_str(),
-                "-c" | "-e"
-                    | "--eval"
-                    | "-p"
-                    | "--print"
-                    | "--command"
-                    | "-m"
-                    | "-r"
-                    | "--require"
-                    | "--import"
-                    | "--loader"
-                    | "--experimental-loader"
-                    | "--env-file"
-                    | "--preload"
-                    | "-i"
-                    | "eval"
-            ) || lower.starts_with("-c")
-                || lower.starts_with("-e")
-                || lower.starts_with("-p")
-                || lower.starts_with("-r")
-                || lower.starts_with("-m")
-                || lower.starts_with("-i")
-                || lower.starts_with("--eval=")
-                || lower.starts_with("--print=")
-                || lower.starts_with("--command=")
-                || lower.starts_with("--require=")
-                || lower.starts_with("--import=")
-                || lower.starts_with("--loader=")
-                || lower.starts_with("--experimental-loader=")
-                || lower.starts_with("--env-file=")
-                || lower.starts_with("--preload=")
-                || lower.starts_with("http://")
-                || lower.starts_with("https://")
-                || lower.starts_with("file://")
-                || lower.starts_with("data:")
-            {
-                return false;
-            }
-            if !arg.is_empty()
-                && !arg.starts_with('-')
-                && is_path_within_adapter_dir(adapter_dir, arg_path)
-            {
-                has_local_script = true;
-            }
-        }
     }
 
-    !is_bare_interpreter || has_local_script
+    if !is_bare_interpreter {
+        return true;
+    }
+
+    // 裸解释器采用严格白名单，避免新增解释器参数（如 --env-file-if-exists / --config /
+    // deno run npm:* / bun x *）绕过黑名单加载插件目录外的文件或远程代码。
+    if args.is_empty() {
+        return false;
+    }
+    let cmd_lower = cmd_trimmed.to_ascii_lowercase();
+    let script_idx = if (cmd_lower == "deno" || cmd_lower == "deno.exe")
+        && args[0].trim().eq_ignore_ascii_case("run")
+    {
+        1
+    } else {
+        0
+    };
+    let Some(script_raw) = args.get(script_idx) else {
+        return false;
+    };
+    let script = script_raw.trim();
+    let script_lower = script.to_ascii_lowercase();
+    if script.is_empty()
+        || script.starts_with('-')
+        || script_lower.starts_with("http://")
+        || script_lower.starts_with("https://")
+        || script_lower.starts_with("file://")
+        || script_lower.starts_with("data:")
+        || script_lower.starts_with("npm:")
+        || script_lower.starts_with("jsr:")
+        || script_lower.starts_with("node:")
+        || script_lower.starts_with("bun:")
+        || script_lower.starts_with("gh:")
+    {
+        return false;
+    }
+    is_path_within_adapter_dir(adapter_dir, Path::new(script))
 }
 
 fn is_valid_entry(adapter_dir: &Path, entry: &ExternalEntry) -> bool {
@@ -1301,6 +1287,54 @@ mod tests {
                 "https://evil.example/p.ts".to_string(),
                 "index.mjs".to_string()
             ]
+        ));
+        assert!(!is_valid_entry_args(
+            &root,
+            "deno",
+            &[
+                "run".to_string(),
+                "npm:evil-pkg".to_string(),
+                "index.mjs".to_string()
+            ]
+        ));
+        assert!(!is_valid_entry_args(
+            &root,
+            "deno",
+            &[
+                "run".to_string(),
+                "jsr:@evil/pkg".to_string(),
+                "index.mjs".to_string()
+            ]
+        ));
+        assert!(!is_valid_entry_args(
+            &root,
+            "node",
+            &[
+                "--env-file-if-exists=/etc/hosts".to_string(),
+                "index.mjs".to_string()
+            ]
+        ));
+        assert!(!is_valid_entry_args(
+            &root,
+            "bun",
+            &[
+                "--config=/tmp/bunfig.toml".to_string(),
+                "index.mjs".to_string()
+            ]
+        ));
+        assert!(!is_valid_entry_args(
+            &root,
+            "bun",
+            &[
+                "x".to_string(),
+                "evil-pkg".to_string(),
+                "index.mjs".to_string()
+            ]
+        ));
+        assert!(is_valid_entry_args(
+            &root,
+            "deno",
+            &["run".to_string(), "index.mjs".to_string()]
         ));
 
         let _ = std::fs::remove_dir_all(&root);

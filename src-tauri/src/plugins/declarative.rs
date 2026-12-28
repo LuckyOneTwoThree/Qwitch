@@ -855,7 +855,17 @@ impl IngressPlugin for DeclarativeIngressPlugin {
         } else {
             for item in &stashes {
                 let p = PathBuf::from(&item.file_path);
-                Self::ensure_not_symlink(&p)?;
+                crate::plugins::ingress::common::verify_no_symlink_components(
+                    base_dir_override,
+                    &p,
+                )
+                .map_err(|e| {
+                    e.replacen(
+                        "ERR_WIRING_SYMLINK_FORBIDDEN|",
+                        "ERR_DECLARATIVE_SYMLINK_FORBIDDEN|",
+                        1,
+                    )
+                })?;
                 if item.original_existed {
                     if let Some(bytes) = &item.original_content {
                         write_private_file_atomic(&p, bytes).map_err(|e| e.to_string())?;

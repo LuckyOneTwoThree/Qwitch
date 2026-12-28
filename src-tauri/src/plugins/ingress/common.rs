@@ -1855,6 +1855,55 @@ pub fn clear_agent_wiring(
     ))
 }
 
+/// 沿受控锚点之下逐段检查 `target` 及其父目录，拒绝任何符号链接（防止目录被替换后跳出写入/删除）。
+///
+/// 锚点选择优先使用调用方显式传入的 `anchor`；否则若位于用户主目录或系统临时目录下，
+/// 只校验锚点**之下**的相对路径段，避免误拦 macOS 系统级 `/var -> /private/var`、`/tmp -> /private/tmp`。
+pub(crate) fn verify_no_symlink_components(
+    anchor: Option<&Path>,
+    target: &Path,
+) -> Result<(), String> {
+    let resolved_anchor: Option<PathBuf> = anchor.map(PathBuf::from).or_else(|| {
+        let mut candidates = Vec::new();
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            candidates.push(PathBuf::from(home));
+        }
+        candidates.push(std::env::temp_dir());
+        candidates.into_iter().find(|base| target.starts_with(base))
+    });
+
+    if let Some(base) = resolved_anchor {
+        if let Ok(rel) = target.strip_prefix(&base) {
+            let mut probe = base;
+            for comp in rel.components() {
+                probe.push(comp);
+                if let Ok(meta) = std::fs::symlink_metadata(&probe) {
+                    if meta.file_type().is_symlink() {
+                        return Err(format!("ERR_WIRING_SYMLINK_FORBIDDEN|{}", probe.display()));
+                    }
+                }
+            }
+            return Ok(());
+        }
+    }
+
+    // 兜底：无匹配锚点时，逐段检查 target，跳过 macOS 系统根符号链接。
+    let mut probe = PathBuf::new();
+    for comp in target.components() {
+        probe.push(comp);
+        #[cfg(target_os = "macos")]
+        if matches!(probe.to_str(), Some("/var") | Some("/tmp") | Some("/etc")) {
+            continue;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(&probe) {
+            if meta.file_type().is_symlink() {
+                return Err(format!("ERR_WIRING_SYMLINK_FORBIDDEN|{}", probe.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn unbind_and_restore_agent(
     db: &QwitchDatabase,
@@ -1887,11 +1936,7 @@ pub fn unbind_and_restore_agent(
     } else {
         for item in &stashes {
             let p = PathBuf::from(&item.file_path);
-            if let Ok(meta) = std::fs::symlink_metadata(&p) {
-                if meta.file_type().is_symlink() {
-                    return Err(format!("ERR_WIRING_SYMLINK_FORBIDDEN|{}", p.display()));
-                }
-            }
+            verify_no_symlink_components(base_dir_override, &p)?;
             if plugin.restore_stashed(
                 &p,
                 item.original_existed,

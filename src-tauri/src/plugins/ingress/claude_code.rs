@@ -413,6 +413,10 @@ impl IngressPlugin for ClaudeCodePlugin {
         )
         .map_err(|e| e.to_string())?;
 
+        crate::plugins::ingress::common::verify_no_symlink_components(
+            base_dir_override,
+            &settings_path,
+        )?;
         write_private_file_atomic(&settings_path, patched.as_bytes()).map_err(|e| e.to_string())?;
 
         if let Err(err) = Self::verify_written_file(&settings_path, port) {
@@ -512,6 +516,10 @@ impl IngressPlugin for ClaudeCodePlugin {
         } else {
             for item in &stashes {
                 let p = PathBuf::from(&item.file_path);
+                crate::plugins::ingress::common::verify_no_symlink_components(
+                    base_dir_override,
+                    &p,
+                )?;
                 let orig_opt = if item.original_existed {
                     item.original_content.as_deref()
                 } else {

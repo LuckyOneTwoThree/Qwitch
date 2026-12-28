@@ -25,7 +25,7 @@
 2. **瓶颈口径（单出口真实数字）**
    - 以当前活跃路由计划（`AccountPool`）为上下文，报计划内下一个最先耗尽的出口；无活跃计划时退化为最近恢复 / 最快到期账号。
    - **绝不跨工具聚合百分比**，只报单一出口的真实数字。
-   - 多周期桶账号（如 5h 窗 + 周窗）取最紧迫活跃桶作为瓶颈并标明窗口名；无总量余额型账号（`QuotaBucket.has_total == false`，如 LobsterAI 跨池积分）跳过百分比阈值，仅做耗尽或低绝对值提醒。
+   - 多周期桶账号（如 5h 窗 + 周窗）取最紧迫活跃桶作为瓶颈并标明窗口名；无总量余额型账号（`QuotaBucket.has_total == false`，如 LobsterAI 跨池积分）跳过百分比阈值，仅当 `remaining <= 0.0` 时判为 `critical`。
 3. **严守同模型锁（不静默换模型）**
    - 所有快捷切换动作只在**同模型可用出口**之间进行。
    - 无同模型可用备用出口时仅做提示，绝不提供静默降级或跨模型快捷键。
@@ -90,9 +90,13 @@ M1 与 M2 共享 Rust 侧单一真相源模块，实现位于 `src-tauri/src/gat
 ### 4.1 核心数据模型补齐
 `src-tauri/src/domain/pools.rs` 中的 `PoolMember` 额度相关字段为 `quota_percent`、`quota_text`、`quota_sort_value`、`cooldown_until_ms`（其余成员字段见该文件）；`QuotaSnapshot` / `QuotaBucket`（`src-tauri/src/domain/mod.rs`）已具备 `fetched_at`、`reset_at`、`has_total`。
 
-`cockpit` 投影计算直接联合读取 `AccountPool`、`AccountSummary.latest_quota` 与 `GatewayRuntime` 运行态，生成单一结构 `CockpitSnapshot`（通过 `cockpit://snapshot` 事件按 `200ms` 节流推送；**仅在胶囊窗口存在或主窗口可见时广播**，避免无消费者空转）：
+`cockpit` 投影计算直接联合读取 `AccountPool`、`AccountSummary.latest_quota` 与 `GatewayRuntime` 运行态，生成单一结构 `CockpitSnapshot`（通过 `cockpit://snapshot` 事件按 `200ms` 防抖推送；**仅在胶囊/抽屉/主窗口任一可见时广播**，避免无消费者空转）：
 
 - `health_level`: `"ok" | "warn" | "critical" | "error" | "idle"`
+- `gateway_running: bool`、`gateway_port: u16`
+- `connected_agents`: `Vec<ConnectedAgentSummary>`（`agent_id`、`agent_name`、`status`、`paused`、`in_flight_count`、`mounted_pool_ids`、`active_pool_id`、`active_pool_name`、`active_model_id`、`active_account_id`、`active_account_label`、`active_tool_id`、`active_quota_text`、`active_remaining_percent`、`active_has_total`、`last_active_ms`、`last_output_tps`、`last_ttft_ms`、`client_running`、`bottleneck`）
+- `selected_pool_id: Option<String>`、`selected_agent_id: Option<String>`
+- `available_plans`: `Vec<CockpitPlanOption>`（`pool_id`、`pool_name`、`enabled`、`has_in_flight`、`last_traffic_ms`）
 - `bottleneck`: `Option<BottleneckSummary>`
   - `pool_id` / `pool_name` / `model_id`（有活跃计划时填充）
   - `account_id` / `tool_id` / `account_label`
@@ -101,45 +105,47 @@ M1 与 M2 共享 Rust 侧单一真相源模块，实现位于 `src-tauri/src/gat
   - `reset_at: Option<String>`、`fetched_at: Option<String>`
   - `consecutive_failures: u32`、`cooldown_until_ms: Option<i64>`
   - `same_model_alternatives: Vec<QuickSwitchCandidate>`（仅同模型可用出口，受启用/未过期/未冷却/能力兼容过滤）
-- `active_overrides`: `Vec<ManualRouteOverrideDto>`（含 `pool_id`、`model_id`、`pinned_account_id`、`previous_account_id`、`previous_recovered: bool`）
-- `in_flight_requests`: `Vec<InFlightRequestSummary>`（`request_id`、`agent_id`、`pool_id`、`model`、`account_id`、`account_label`、`tool_id`、`started_at_ms`）
+- `active_overrides`: `Vec<ManualRouteOverrideDto>`（`pool_id`、`model_id`、`pinned_account_id`、`pinned_account_label`、`pinned_tool_id`、`previous_account_id`、`previous_account_label`、`pinned_at_ms`、`previous_reset_at_at_switch`、`previous_recovered`、`recovery_reason`、`effective`）
+- `in_flight_requests`: `Vec<InFlightRequestSummary>`（`request_id`、`agent_id`、`agent_name`、`pool_id`、`model`、`account_id`、`account_label`、`tool_id`、`started_at_ms`）
 - `paused_agents`: `Vec<String>`
-- `mini_accounts`: `Vec<MiniAccountItem>`（供 M2 展开层：各账号迷你条 + `claim_status` 可领积分标记）
+- `mini_accounts`: `Vec<MiniAccountItem>`（`account_id`、`tool_id`、`label`、`status`、`has_total`、`remaining_percent`、`quota_text`、`reset_at`、`fetched_at`、`claim_status`、`pool_ids`）
+- `active_alerts`: `Vec<CockpitAlertDto>`（`id`、`kind`、`dedup_key`、`pool_id`、`pool_name`、`model_id`、`account_id`、`tool_id`、`account_label`、`bucket_label`、`remaining_percent`、`quota_text`、`reset_at`、`fetched_at`、`recommended_account_id`、`recommended_account_label`、`previous_account_id`、`previous_account_label`、`recovery_reason`、`created_at_ms`）
+- `generated_at_ms: i64`
 
 ### 4.2 瓶颈计算口径（`BottleneckEngine`）
-1. **上下文选择**：多活跃计划时按以下优先级自动选中：① 正在飞请求的计划 → ② 最近 5 分钟内有流量的计划 → ③ 最先出现 `error`/`critical`/`warn` 告警的活跃计划 → ④ 按顺序首个已启用且已绑定 Agent 的计划；展开态驾驶舱允许用户手动切换当前观察的计划；若无活跃计划，退化为所有已启用账号中「最早恢复 / 最快到期」的单一出口。
+1. **上下文选择**：多活跃计划时按以下优先级自动选中：① 用户显式 `selected_pool_id`（若同时聚焦 Agent，则校验该计划仍在其挂载列表）→ ② 正在飞请求的计划 → ③ 最近 5 分钟内有流量且已绑定 Agent 的计划 → ④ 健康最急且达到 `warn` 及以上的已绑定计划 → ⑤ 首个已绑定 Agent 的启用计划；展开态驾驶舱允许用户手动切换当前观察的计划；若无活跃计划，退化为所有 `Active` 账号中按健康等级、`reset_at` 最早、剩余比例更低依次比较选出的单一出口。
 2. **多桶账号收敛**：对单账号 `latest_quota.buckets` 遍历：
    - 对 `has_total == true && total > 0.0` 的桶，计算剩余比例 `remaining / total`；取剩余比例最低者（并列时取 `reset_at` 最早者）。
-   - 若所有桶均为 `has_total == false`（余额型），不参与百分比阈值判定，仅当 `remaining <= 0.0` 或低于用户配置的低余额绝对值时标记为瓶颈。
+   - 若所有桶均为 `has_total == false`（余额型），不参与百分比阈值判定，仅当 `remaining <= 0.0` 时判为 `critical`（无低余额绝对值配置）。
 3. **跨工具严禁聚合**：展示与告警始终绑定到单个 `(account_id, bucket_key)`，绝不对多个账号或多个工具的剩余百分比求平均或求和。
-4. **故障红态优先**：若某出口连续真实上游失败次数 `>= 3`（可配常量；仅统计 5xx / 网络 / 超时 / 鉴权 / 上游中断，排除客户端 `400`、用户暂停拒绝与下游断连；任一成功请求即清零，且 15 分钟无新失败自动衰减）或处于冷却态，健康色优先升为 `error` / `critical`，在快捷切换区置顶故障提示与同模型备用出口。
+4. **故障红态优先**：若某出口连续真实上游失败次数达到 `CONSECUTIVE_FAILURE_ERROR_THRESHOLD`（常量，不可配置；仅统计 5xx / 网络 / 超时 / 鉴权 / 上游中断，排除客户端 `400`、用户暂停拒绝与下游断连；任一成功请求即清零，且 15 分钟无新失败自动衰减）健康色判为 `error`；处于冷却态判为 `critical`（连续失败阈值优先）；在快捷切换区置顶故障提示与同模型备用出口。
 
 ### 4.3 运行期快捷切换与一键切回（`ManualRouteOverride`）
 - **数据结构**：挂在 `GatewayInner` 中：
-  `manual_overrides: HashMap<(String, String), ManualRouteOverride>`，键为 `(pool_id, canonical_model_id)`，值包含 `pinned_account_id`、`previous_account_id`、`pinned_at_ms`、`previous_reset_at_at_switch: Option<String>`。
-- **调度接入点**：在 `src-tauri/src/gateway/scheduler.rs` 新增带 `manual_override_account_id: Option<&str>` 的调度入口（保留既有 `select_candidates_for_request_with_context` 签名兼容）：
+  `manual_overrides: HashMap<(String, String), ManualRouteOverride>`，键为 `(pool_id, canonical_model_id)`，值包含 `pinned_account_id`、`previous_account_id`、`pinned_at_ms`、`previous_reset_at_at_switch: Option<String>`、`previous_bucket_key: Option<String>`、`previous_remaining_percent: Option<u8>`、`previous_recovered: bool`、`recovery_reason: Option<String>`。
+- **调度接入点**：`src-tauri/src/gateway/scheduler.rs` 的 `select_candidates_for_request_with_override` 接收 `manual_override_account_id: Option<&str>`（既有 `select_candidates_for_request_with_context` 保留兼容）：
   - 仅在 `collect_for_model` 已完成全部硬过滤（`enabled`、未过期、未冷却、同模型、作用域 `tool_id` 锁、插件启用、工具能力兼容、`skip_active_client_account`）之后的 `candidates` 中查找 `pinned_account_id`；命中则移至首位，**优先级高于 `session_affinity` 与 `PoolStrategy`**。
   - 若 `pinned_account_id` 自身失效（冷却/过期/被禁用），自动退回常规候选排序并在 `ManualRouteOverrideDto` 标记 `effective: false`，绝不造成死锁或跨模型降级。
-- **一键切回与会话亲和联动**：移除 `(pool_id, model_id)` 对应的 `ManualRouteOverride`，并**同步清理该 `(pool_id, model_id)` 下的 `session_affinity` 缓存条目**（防止粘性会话继续打向备用账号）；由于 Override 位于内存 `GatewayInner`，无需调用 `invalidate_routing_snapshot()`；原 SQLite `pool_members.priority` 始终未被修改。账号被删除时，`GatewayRuntime::forget_account` 同步回收悬空 Override、连续失败计数与被动刷新时间戳。
+- **一键切回与会话亲和联动**：移除 `(pool_id, model_id)` 对应的 `ManualRouteOverride`，并**同步清理该 `(pool_id, model_id)` 下的 `session_affinity` 缓存条目与该计划的 recovery 预警**（防止粘性会话继续打向备用账号）；由于 Override 位于内存 `GatewayInner`，无需调用 `invalidate_routing_snapshot()`；原 SQLite `pool_members.priority` 始终未被修改。账号被删除时，`GatewayRuntime::forget_account` 同步回收悬空 Override 及其定时器、连续失败计数、被动刷新时间戳、`active_alerts`、`session_affinity` 与 `recent_agent_activity`。
 - **恢复检测（零轮询）**：当满足以下任一条件时，标记 `previous_recovered = true` 并触发一次「恢复回切提示」：
-  - `previous_account_id` 处于冷却态时，仅针对该 Override 挂载一个精确的 `tokio::time::sleep_until(cooldown_until_ms)` 一次性定时任务（零轮询）；到点且账号仍为 `active` 时标记 `recovery_reason = "cooldown_ended"`；
-  - `previous_account_id` 手动刷新后的 `QuotaSnapshot` 中，原瓶颈桶的 `reset_at` 发生变化或剩余比例回到安全阈值以上（`> threshold + 15%`），标记 `recovery_reason = "quota_reset"`；
-  - 若原账号因被切走而未再产生流量，到达 `previous_reset_at_at_switch` 时点时由一次性定时器发出零请求的轻提示（`recovery_reason = "window_elapsed"`：「配额窗口应已重置，点击刷新并切回」），绝不静默发后台查额请求。
+  - `previous_account_id` 处于冷却态时，仅针对该 Override 挂载一个 `tokio::time::sleep` 一次性定时任务（零轮询）；到点且账号仍为 `active` 时标记 `recovery_reason = "cooldown_ended"`；若冷却被后续 429 延长，定时器循环顺延而不提前宣告恢复；
+  - `previous_account_id` 手动刷新后的 `QuotaSnapshot` 中，原瓶颈桶（`previous_bucket_key`）的 `reset_at` 发生变化，或切走时确实偏低（`previous_remaining_percent <= threshold`）且刷新后剩余比例 `>= threshold + 15`，标记 `recovery_reason = "quota_reset"`；
+  - 若原账号因被切走而未再产生流量，到达 `previous_reset_at_at_switch + 30s`（等待上限 7 天）时由一次性定时器发出零请求的轻提示（`recovery_reason = "window_elapsed"`：「配额窗口应已重置，点击刷新并切回」），绝不静默发后台查额请求。
 
 ### 4.4 一键暂停 / 熔断异常 Agent 与在途流中止（`AgentCircuitBreaker`）
 - **内存态熔断表**：在 `GatewayInner` 增加 `paused_agents: HashSet<String>`，完全独立于 `plugin_states` 与本地客户端配置文件（暂停/恢复**不写任何本地配置文件，不触发配置漂移**；仅本次运行有效，重启应用后自动清空，UI 须明示）。
 - **入口拦截点**：在 `src-tauri/src/gateway/http_ingress.rs` 完成 `agent_id_from_token` 鉴权与插件启用校验后立即检查 `paused_agents.contains(&caller_agent_id)`；命中则直接返回 **`HTTP 403 Forbidden`**（避免主流 Coding Agent 对 `429` 执行自动指数退避重试），并按入站协议返回对应标准错误 JSON 形态（Anthropic `/v1/messages` 返回 `{"type":"error","error":{"type":"permission_error","message":...}}`，其余返回 OpenAI 风格 `{"error":{"message":...,"type":"agent_paused_by_user","code":"agent_paused_by_user"}}`），同时记录轻量 `Failed` 观测流水（`ERR_GATEWAY_AGENT_PAUSED`）。
 - **全生命周期在途请求取消**：
-  - `ActiveRequestRegistry` 为每条已鉴权的网关请求创建一条 `InFlightEntry`，内含 `tokio::sync::watch::Sender<bool>`（复用现有 `tokio` 的 `sync` feature，无需新增 crate），并通过 RAII Drop Guard 保证连接结束/panic 时必然注销并触发防抖快照广播。
+  - `GatewayRuntime.inner.in_flight` 为每条已鉴权的网关请求创建一条 `InFlightEntry`，内含 `tokio::sync::watch::Sender<bool>`（复用现有 `tokio` 的 `sync` feature，无需新增 crate），并通过 `InFlightGuard` 的 RAII Drop 保证连接结束/panic 时必然注销并触发防抖快照广播。
   - 暂停 `agent_id` 时，遍历该 `agent_id` 下的所有在途条目发送 `cancel_tx.send(true)`：
     - 等待首字节（`send_upstream_stream`）、重试循环、缓冲调用与 Codex 直通阶段在外层 `tokio::select!` 立即取消并 drop 上游 future（同时触发外部插件 `DaemonCall::drop` 发送 `abort`）；
-    - 流式转发阶段把 `cancel_rx` 传入 `relay_*` 函数，在读取 `resp.chunk()` 的 `tokio::select!` 中优雅中止，并走 `record_stream_routing_trace` 落盘 `Failed` 与**已消耗的 token / TTFT**，绝不丢弃失控请求的用量证据。
+    - 流式转发阶段把 `cancel_rx` 传入 `relay_*` 函数（经 `drive_sse_relay` 驱动），在读取 `resp.chunk()` 的 `tokio::select!` 中优雅中止，并走 `record_stream_routing_trace` 落盘 `Failed` 与**已消耗的 token / TTFT**，绝不丢弃失控请求的用量证据。
 - **一键恢复**：从 `paused_agents` 移除 `agent_id` 即可恢复放行。
 
 ### 4.5 网关流量顺带刷新（两级边界）
 在 `http_ingress.rs` 收到上游响应后触发，绝不阻塞下游首字节（TTFB）与流式透传：
 1. **异常 / 耗尽即时感知**：上游返回明确额度耗尽错误或 429 时，立即写入冷却/耗尽标记并通知 `QuotaWatchNotifier` 评估提醒。
-2. **单账号强节流被动查额**：仅在用户已开启 `quota_alert_enabled || capsule_enabled` 时激活；若该账号刚刚成功服务了一次网关请求、账号状态为 `Active`、且距离上次 `fetched_at` 与上次被动刷新均超过冷却窗（默认 `10 分钟`，常量可调），在后台 `tokio::spawn` 仅对**这一个账号**执行一次 `inspect_quota`；严格遵守现有 `AntiRiskScheduler` 并发门禁、`backup_rwlock.try_read()`（避免阻塞备份导入写锁）与 `refresh_lock_for(account_id)`（账号级单飞锁），且在迁移冻结期自动跳过。
+2. **单账号强节流被动查额**：仅在用户已开启 `quota_alert_enabled || capsule_enabled` 时激活；若该账号刚刚成功服务了一次网关请求、账号状态为 `Active`、且距离上次 `fetched_at` 与上次被动刷新均超过冷却窗（默认 `10 分钟`，常量可调），在后台 `tokio::spawn` 仅对**这一个账号**执行一次 `inspect_quota`；严格遵守现有 `AntiRiskScheduler` 并发门禁（`scheduler.try_acquire_tool_guard`）、`backup_rwlock.try_read()`（避免阻塞备份导入写锁）与 `refresh_lock_for(account_id)`（账号级单飞锁），且在迁移冻结期自动跳过。
 
 > 响应头周期配额解析当前未接线：没有厂商提供稳定的周期配额响应头，且 RPM/TPM 速率限制头严禁写入 `quota_snapshots`，因此不保留未使用的解析函数。
 
@@ -153,22 +159,22 @@ M1 与 M2 共享 Rust 侧单一真相源模块，实现位于 `src-tauri/src/gat
   - `capsule_pinned: bool`（默认 `false`，抽屉固定置顶）
   - `capsule_position: Option<CapsuleWindowPos>`（`x: i32, y: i32, edge_docked: Option<String>, monitor_name: Option<String>`）
 - **去重状态持久化**：
-  - 新增独立轻量表 `quota_alert_dedup(dedup_key TEXT PRIMARY KEY, kind TEXT NOT NULL, triggered_at TEXT NOT NULL)` 及索引，递增 `src-tauri/src/storage/mod.rs` 的 `SCHEMA_VERSION` 触发升级前自动快照与降级保护，并在启动及每日维护任务中按时间裁剪过期记录（默认保留 30 天）。
+  - 独立轻量表 `quota_alert_dedup(dedup_key TEXT PRIMARY KEY, kind TEXT NOT NULL, triggered_at TEXT NOT NULL)` 及索引已存在；表结构变更时递增 `src-tauri/src/storage/mod.rs` 的 `SCHEMA_VERSION` 触发升级前自动快照与降级保护，并在启动及每日维护任务中按时间裁剪过期记录（默认保留 30 天）。
   - **去重键规则**：
     - 有 `reset_at`：`low:{account_id}:{bucket_key}:{reset_at}`
     - 无 `reset_at`：`low:{account_id}:{bucket_key}:cst:{YYYY-MM-DD}`（按 CST 自然日兜底，防止反复弹窗或永久静默）
-    - 连续故障：`err:{account_id}:cst:{YYYY-MM-DD}:{hour}`
+    - 连续故障：`err:{account_id}:cst:{YYYY-MM-DD}-{HH}`
     - 恢复回切：`recover:{pool_id}:{model_id}:{previous_account_id}:{pinned_at_ms}`（每次手动切出最多提醒 1 次回切）
 
 ---
 
 ## 5. 悬浮胶囊交互与跨平台窗口工程（M2）
 
-### 5.1 双窗口预热状态机（零 Resize）
+### 5.1 双窗口状态机（把手固定尺寸、抽屉按内容贴合）
 | 窗口 / 状态 | 作用与内容 | 交互转换 |
 | :--- | :--- | :--- |
 | **贴边把手窗（`capsule`）** | 固定尺寸极简贴边半圆角把手（状态色竖条 + 方向箭头 + 在途脉冲），永不改变尺寸；离边拖拽自动变形为全圆角悬浮握柄 | 单击 → 直接呼出抽屉窗（不做悬停展开）；松手短防抖后按当前显示器就近磁吸滑回最近左/右边缘 |
-| **展开驾驶舱窗（`capsule-drawer`）** | 面板高度随内容动态贴合不留底空（macOS 展开动画结束后延迟微调防打断）：① 网关状态与一键启停；② Agent 聚焦条与一键暂停/恢复；③ 实测速度（`lastOutputTps` / `lastTtftMs`）；④ 瓶颈出口、同模型快切与恢复默认；⑤ 本方案其他账号折叠图标组与单层滚动 | 未固定时点击透明区 / 收起按钮 / 外部点击（macOS 为 CoreGraphics 全局事件计数器轮询、Windows/Linux 为 `Focused(false)` / `Esc`）→ 平滑收起并就近吸附贴边把手；开启 **Pin 固定置顶**后失焦与透明区点击均不收起，支持自由拖放并跨重启保留位置 |
+| **展开驾驶舱窗（`capsule-drawer`）** | 面板高度随内容动态贴合不留底空（`ResizeObserver` 观测 `bodyContentRef`；macOS 原生展开动画结束后延迟 260ms 再同步）：① 网关状态与一键启停；② 未关闭预警与 Agent 聚焦条（一键暂停/恢复）；③ 实测速度（`lastOutputTps` / `lastTtftMs`）；④ 瓶颈出口、同模型快切与恢复默认；⑤ 本方案其他账号折叠图标组与单层滚动 | 未固定时点击透明区 / 收起按钮 / 外部点击（macOS 为 CoreGraphics 全局事件计数器轮询、Windows/Linux 为 `Focused(false)` / `Esc`）→ 平滑收起并就近吸附贴边把手；开启 **Pin 固定置顶**后失焦与透明区点击均不收起，支持自由拖放并跨重启保留位置 |
 | **隐藏 / 防窥态** | 会议共享临时隐藏（双窗同步 `hide()`，托盘一键恢复）；彻底关闭（双窗同时 `destroy()`，零内存） | 开启防截屏后双窗同步对共享屏幕隐身 |
 
 ### 5.2 Tauri v2 跨平台实现硬点（基于当前 `Cargo.toml`）
@@ -176,7 +182,7 @@ M1 与 M2 共享 Rust 侧单一真相源模块，实现位于 `src-tauri/src/gat
    - **不要**将 `capsule` / `capsule-drawer` 写死在 `src-tauri/tauri.conf.json` 的 `app.windows` 中；改为在 Rust 侧通过 `WebviewWindowBuilder` 按需创建（URL 区分 `role=handle` 与 `role=drawer`），关闭时同时 `.destroy()` 释放 WebView 进程。
    - **入口隔离**：在 `src/App.tsx` 最外层先判断 `?view=capsule`，绕过 `QwitchProvider` 与 `PoolPrototypeProvider`，通过 `setGlobalLocale` / `useI18n` 加载语言与主题设置，并订阅 `qwitch://settings-updated`、`qwitch://plugins-updated` 与胶囊自身事件（`cockpit://snapshot` / `cockpit://alert`），配合最小权限 `capabilities/capsule.json`（启停网关走只返回布尔值的 `capsule_toggle_gateway`）。
 2. **把手无焦点、抽屉非激活面板 + 零闪烁动效**
-   - 把手窗始终保持 `set_focusable(false)` 不抢焦点；**macOS** 抽屉窗升级为非激活 `NSPanel`（避开 KVO 子类保护 `object_setClass`），点击不激活主桌面窗口，展开态由 CoreGraphics 全局事件计数器监听外部点击并带代次防重入；**Windows / Linux** 展开态切为可聚焦，接收 `WindowEvent::Focused(false)` 与 `Esc` 收起。
+   - 把手窗始终保持 `set_focusable(false)` 不抢焦点；**macOS** 抽屉窗升级为非激活 `NSPanel`（检测到 KVO 子类时跳过 `object_setClass`），点击不激活主桌面窗口，展开态由 CoreGraphics 全局事件计数器监听外部点击并带代次防重入；**Windows / Linux** 展开态切为可聚焦，接收 `WindowEvent::Focused(false)` 与 `Esc` 收起。
    - **macOS**：`build_drawer_window` 追加 `&nativeAnim=1`，由 `NSAnimationContext` + `NSWindow.animator()` 驱动窗口级双向滑入/淡出（展开与收起期间零 React 重渲染、零 WebKit 失焦降频）；关闭完成后同步复位 `frame` 与 `alphaValue`。
    - **Windows / Linux**：保留纯 GPU CSS `translate3d` + `opacity` 双向动画，严禁 `backdrop-filter`、`blur-2xl`、重阴影与布局过渡，确保 `npm run audit:ui` 通过。
 3. **macOS 全屏 Space 覆盖且不切回桌面**
@@ -199,10 +205,10 @@ M1 与 M2 共享 Rust 侧单一真相源模块，实现位于 `src-tauri/src/gat
 ## 7. 工程红线与分阶段实施清单
 
 ### 7.1 必须遵守的仓库红线
-- **IPC 多处 ACL 同步**：新增 `cockpit_*` 命令须同步登记在 `src-tauri/src/lib.rs`（`generate_handler!`）、`src-tauri/build.rs`（`APP_COMMANDS`）、`src-tauri/capabilities/default.json`、`src-tauri/capabilities/tray.json`（由 `src-tauri/tests/command_acl.rs` 强校验；M2 额外同步最小权限 `capabilities/capsule.json`），以及前端 `src/components/cockpit/cockpitApi.ts`（确保浏览器 DEV 预览可用）。
-- **Schema 与备份安全**：新增 `quota_alert_dedup` 表时递增 `src-tauri/src/storage/mod.rs` 的 `SCHEMA_VERSION`；在 `src-tauri/src/storage/backup.rs` 的 `sanitize_settings_for_export` 中清空本机瞬态 `capsule_position` 并重置 `capsule_enabled = false`、`capsule_pinned = false`（运行期 Override、熔断态、坐标等不进加密迁移包）。
+- **IPC 多处 ACL 同步**：新增 `cockpit_*` 命令须同步登记在 `src-tauri/src/lib.rs`（`generate_handler!`）、`src-tauri/build.rs`（`APP_COMMANDS`）与 `src-tauri/capabilities/default.json`（覆盖 `main` 与 `tray` 窗口）；`capabilities/tray.json` 只保留托盘额外窗口权限，供胶囊使用的命令再同步最小权限 `capabilities/capsule.json`（不含高危命令），由 `src-tauri/tests/command_acl.rs` 强校验；前端 `src/components/cockpit/cockpitApi.ts` 同步更新（确保浏览器 DEV 预览可用）。
+- **Schema 与备份安全**：表结构变更时递增 `src-tauri/src/storage/mod.rs` 的 `SCHEMA_VERSION`；在 `src-tauri/src/storage/backup.rs` 的 `sanitize_settings_for_export` 中清空本机瞬态 `custom_client_paths`、`trusted_client_paths`、`trusted_client_path_hashes`、`trusted_adapters`、`trusted_adapter_hashes`、`launch_at_login_warning`、`capsule_position`，并重置 `launch_at_login = false`、`capsule_enabled = false`、`capsule_pinned = false`（运行期 Override、熔断态、坐标等不进加密迁移包）。
 - **i18n 与错误码**：新增前端文案按 `docs/I18N_GUIDE.md` 同步 `zh-CN` / `zh-TW` / `en` 三语；原生通知/托盘文案放 `src-tauri/src/i18n.rs`；新增错误码遵循 `ERR_*` 协议并运行 `npm run docs:i18n` 重新生成 `docs/ERROR_CODES.md`。
-- **质量门禁**：每个里程碑交付前必须通过 `npm run verify:all`（含 lint、三语审计、UI 性能审计、文档审计、单测、构建、`cargo fmt --check`、`clippy -D warnings` 与 `cargo test`）。
+- **质量门禁**：每个里程碑交付前必须通过 `npm run verify:all`（含 lint、三语审计、UI 性能审计、文档审计、协议样本审计 `audit:fixtures`、单测、构建、`cargo fmt --check`、`clippy -D warnings` 与 `cargo test`）；依赖安全审计另跑 `npm run verify:audit`。
 
 ### 7.2 里程碑拆解
 

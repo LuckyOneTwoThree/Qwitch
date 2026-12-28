@@ -57,16 +57,16 @@ v0.8.0 基线的逐条痛点审计、量化体量与 Phase 分期排期已完成
 
 ### 2.1 不可妥协的 4 条内核铁律
 1. **内置与外部平权**：内置出口（`providers/mod.rs::ALL`）、用户级声明式 API 出口（`api_<slug>`）与内置入口（`create_builtin_ingress_plugins()`）全部统一受 `PluginRegistry` 管理，共用同一套 `PluginManifest` 与 Trait 契约。
-2. **热生效注册表**：`AppState` 持有可变的插件注册表，增删/启停/覆盖插件及变更 `api_providers` 无需重启应用，网关与调度器实时读取最新快照（API 厂商由「API 资产」页独立管理，不与插件中心混淆）。
+2. **热生效注册表**：`AppState` 持有可变的插件注册表，增删/启停/覆盖插件及变更 `api_providers` 无需重启应用；每次写操作后发布全局不可变快照（`src-tauri/src/plugins/snapshot.rs`），网关与调度器零锁读取最新快照（API 厂商由「API 资产」页独立管理，不与插件中心混淆）。
 3. **零明文凭据落盘**：严禁外部插件自建明文 auth 文件；所有凭据由 Rust 内核从 AES-256-GCM 加密的 `qwitch.db` 按需解密后通过内存通道单次注入，刷新后的新 Token 通过 `auth_refreshed` 事件回传 Rust 单飞落盘。
-4. **安全基线继承**：所有可执行子进程插件强制走目录 SHA-256 哈希钉扎、原生系统弹窗一次性信任票据、受控解释器白名单与环境变量白名单。
+4. **安全基线继承**：所有可执行子进程插件强制走目录 SHA-256 哈希钉扎（每次调用实时校验目录哈希，不缓存）、原生系统弹窗一次性信任票据、受控解释器白名单与环境变量白名单。
 
 ### 2.2 三层插件运行时策略（为什么不把 Magpie/OpenCode npm 宿主耦合进内核）
 OpenCode/Magpie 的 npm 插件生态仅解决「获取 Token + 拦截 `fetch` 发推理请求」，无法覆盖 Qwitch 的本机导入、查额、每日防风控签到、桌面端冷切与 `IngressProfile`/`EgressProfile` 声明；且 `node_modules` 动辄数千文件会击穿 SHA-256 哈希钉扎的文件数与字节数上限（阈值见 `src-tauri/src/plugins/installer.rs` 的 `MAX_PLUGIN_*` 常量）。因此 Qwitch 内核只认**一套统一插件契约**，按复杂度分三层运行：
 
 | 层级 | 插件形态 | 适用场景 | 核心优势 |
 | --- | --- | --- | --- |
-| **Layer 0：纯声明式** | 零代码 `manifest.json`（`transport: "declarative"`） | • **多数简单入口**：仅需修改 JSON/JSONC/TOML/YAML 的 Agent（外部插件形态示例：Qoder、Cursor 等；内置入口如 OpenCode、MiMo、ZCode 由 Rust 内置插件实现，不走外部插件通道）<br>• **标准协议出口**：兼容 OpenAI / Anthropic / Responses 的 API Key 或中转站 | 零外部运行时、零安全风险、Rust 原生执行、维护成本最低 |
+| **Layer 0：纯声明式** | 零代码 `manifest.json`（`transport: "declarative"`） | • **多数简单入口**：仅需修改 JSON/JSONC 配置的 Agent（当前声明式挂载仅支持 `json` / `jsonc`，TOML/YAML 未实现；外部插件形态示例：Qoder、Cursor 等；内置入口如 OpenCode、MiMo、ZCode 由 Rust 内置插件实现，不走外部插件通道）<br>• **标准协议出口**：兼容 OpenAI / Anthropic / Responses 的 API Key 或中转站 | 零外部运行时、零安全风险、Rust 原生执行、维护成本最低 |
 | **Layer 1：受控子进程** | NDJSON 流式 RPC + SHA-256 钉扎（`transport: "subprocess"`） | • **私有协议出口**：需特殊签名、Cookie、加密头、查额/签到/冷切的订阅（外部插件形态示例：Codex 订阅、豆包、Trae、Qoder 等；内置实现由 `providers/<tool_id>/` 提供，不走外部插件通道）<br>• **复杂入口**：需镜像目录或双开隔离（如 Claude Desktop 3p） | 语言无关（Python/Node/Bun/单文件二进制）、单插件包内聚账号与推理全闭环、支持 `daemon` 空闲回收池 |
 | **Layer 2：生态薄包装**（可选，不进内核） | 用 `bun build` / `esbuild` 打包成单文件的 Layer 1 插件 | 快速复用现成 `@magpie-community/opencode-*-auth` 社区插件 | 无 `node_modules` 污染、外壳套一层极薄的 Qwitch NDJSON 适配器并补齐 `egressProfile`，对内核完全透明 |
 
@@ -101,7 +101,7 @@ OpenCode/Magpie 的 npm 插件生态仅解决「获取 Token + 拦截 `fetch` �
 - **为什么不对默认插件做物理文件删除**：内置默认插件的代码逻辑编译在 Qwitch 主二进制内，若将默认插件强行拆成磁盘外部脚本，不仅会破坏 macOS 应用签名公证、引发 Windows 杀软对释放脚本的误报，还会导致主版本升级时难以同步内置修复。
 - **统一的插件管理体验**：
   1. **逻辑停用 / 隐藏**：用户在「插件中心」关闭任意默认插件后，状态写入 SQLite `plugin_states (enabled = false)`。停用后该插件从账号导入、侧边栏、号池候选、Agent 绑定列表及网关路由中**彻底隐藏/摘除**，体验上与卸载完全一致，且可随时一键重新启用。
-  2. **外部同 ID 热覆盖（解除死锁）**：允许用户导入与内置插件同 ID 的外部插件（例如某厂商月底改了签名协议，用户无需等 Qwitch 发版，直接导入社区热修复 `.zip` 覆盖官方内置实现）；导入时触发**二次原生弹窗警告**，明确提示「正在覆盖内置官方插件」并展示 SHA-256 指纹。历史内置 ID 的使用规则以 `src-tauri/src/adapter/mod.rs` 的 `RESERVED_ADAPTER_IDS` 与安装器校验为准。
+  2. **外部同 ID 热覆盖（解除死锁）**：允许用户导入与内置插件同 ID 的外部插件（例如某厂商月底改了签名协议，用户无需等 Qwitch 发版，直接导入社区热修复 `.zip` 覆盖官方内置实现）；导入时触发**二次原生弹窗警告**，明确提示「正在覆盖内置官方插件」并展示 SHA-256 指纹。历史内置 ID 的使用规则以 `src-tauri/src/adapter/mod.rs` 的 `RESERVED_ADAPTER_IDS` 与安装器校验为准；仓库内 `qwitch-plugins/scripts/validate-manifests.mjs` 同步校验保留 ID（内置入口 ID、内置厂商历史别名、`api_*` / `custom_api_key` 保留前缀与归一化令牌冲突），与 Rust 安装器口径一致。
   3. **一键恢复内置**：删除或停用覆盖用的外部插件后，系统自动回退恢复为官方内置插件，零残留。
   4. **停用前保护**：停用已挂载/绑定的内置入口插件前，引导先执行还原（unwire）客户端配置；停用出口插件时保留已有账号数据但暂停其参与号池调度与探测。
 
@@ -116,15 +116,15 @@ manifest 的 schema 版本只有一个真相源：`src-tauri/src/plugins/mod.rs`
 ```jsonc
 {
   "schemaVersion": <MANIFEST_SCHEMA_VERSION>,
-  "id": "codex_sub",                     // 全局唯一，^[a-z0-9][a-z0-9_-]{0,63}$
+  "id": "codex_sub_demo",                // 全局唯一，^[a-z0-9][a-z0-9_-]{0,63}$；示例避开内置 codex_sub
   "name": "Codex 订阅",
   "version": "1.0.0",
   "kind": "egress",                      // "egress" | "ingress" | "hybrid"
-  "transport": "subprocess",             // "builtin" | "declarative" | "subprocess"
+  "transport": "subprocess",             // 外部插件只能是 "declarative" | "subprocess"；"builtin" 仅内置
   "platforms": ["macos", "windows"],     // 空数组表示全平台
   "brand": {
     "shortTagline": "OpenAI Codex 订阅",
-    "icon": "assets/icon.png",           // 插件目录内相对路径或内置图标键
+    "icon": "assets/icon.png",           // 外部插件支持插件内相对路径、data:image/ 或 https://（<=256KB）；内置插件可用 /icons/ 键
     "accentColor": "#10a37f"
   },
   "entry": {                             // 仅 transport == "subprocess" 必填
@@ -138,7 +138,7 @@ manifest 的 schema 版本只有一个真相源：`src-tauri/src/plugins/mod.rs`
 }
 ```
 
-`entry.command` 的合法性由 `src-tauri/src/adapter/external.rs` 的 `is_valid_entry_command` 判定：绝对路径与文件形态的相对路径必须落在插件目录内，裸命令名仅允许受控解释器白名单（`ALLOWED_BARE_INTERPRETERS`），系统壳（`sh` / `bash` / `cmd` 等）一律拒绝。
+`entry.command` 的合法性由 `src-tauri/src/adapter/external.rs` 的 `is_valid_entry_command` 判定：绝对路径与文件形态的相对路径必须落在插件目录内，裸命令名仅允许受控解释器白名单（`ALLOWED_BARE_INTERPRETERS`），系统壳（`sh` / `bash` / `cmd` 等）一律拒绝。`entry.args` 同样由 `is_valid_entry_args` 校验：不得含控制字符或 `..` 越界路径，裸解释器的脚本参数（`deno run` 时为第二个参数）必须是插件目录内脚本（以 `-` 开头或远程/包协议 URL 直接拒绝）；`qwitch-plugins/scripts/validate-manifests.mjs` 额外禁止内联执行参数（`-c` / `-e` / `--eval` / `-p` / `--print` / `--command`）。
 
 ### 4.2 `EgressProfile`（出口能力与约束契约）
 
@@ -172,7 +172,8 @@ manifest 的 schema 版本只有一个真相源：`src-tauri/src/plugins/mod.rs`
     "requiresInstructions": true,         // 缺省 system 时由网关补默认 instructions
     "disallowStore": true,                // 强制注入 store: false
     "stripTemperatureOnReasoning": true,  // 推理模型自动剥离 temperature
-    "systemPromptPolicy": "standard"      // "standard" | "sanitize_agent_openers"（如 WorkBuddy）
+    "systemPromptPolicy": "standard",     // "standard" | "sanitize_agent_openers"（如 WorkBuddy）
+    "upstreamBuffersResponse": false      // 私有 SSE 上游关闭逐帧转换时只能读全量再转换
   },
   "declarativeHttp": {                   // 仅 transport == "declarative" 生效
     "baseUrl": "https://api.example.com",
@@ -180,7 +181,7 @@ manifest 的 schema 版本只有一个真相源：`src-tauri/src/plugins/mod.rs`
     "modelsPath": "/v1/models",
     "extraHeaders": {}
   },
-  "defaultModels": []                    // 可选兜底模型目录与 vendor_wire_id 映射
+  "defaultModels": []                    // 可选兜底模型 ID 列表（Vec<String>，不是 vendor_wire_id 映射）
 }
 ```
 
@@ -325,7 +326,7 @@ pub struct CompatibilityReport {
 - **同协议**：`Passthrough`，原生直通、始终增量。
 - **任意跨协议**：`IncrementalTranslate`；工具调用一律末尾整块给出，推理签名剥离。文本能否逐块下发由运行时开关决定（见下面的 `RuntimeStreamingProfile`），不在此处判定。
 
-### 5.3 四步自动判定算法
+### 5.3 自动判定算法（Step 0 探针覆写 + Step 1–3）
 1. **Step 1：协议桥接寻路**：在 `ingress.wireProtocols × egress.wireProtocols` 中寻找最优路径（`直通 > 跨协议增量流式 > 跨协议缓冲`）。若 `ingress.quirks.supportsCustomBaseUrl == false`，直接返回 `Incompatible(CLIENT_NO_CUSTOM_ENDPOINT)`；若无合法桥接路径，返回 `Incompatible(NO_PROTOCOL_BRIDGE)`。
 2. **Step 2：硬性能力求交**：核对 `ingress.requires`（`streaming`、`tools`、`vision`、`thinking`）。若出口 `provides` 为 `false` 且内核无法模拟（如 `tools` 无法凭空模拟，而 `streaming: false` 可由内核聚合模拟），追加 `Blocker` → `Incompatible`：`MISSING_TOOLS` / `MISSING_VISION` / `MISSING_THINKING`；`streaming: false` 且出口 `must_stream` 为 `Blocker(CONTRADICTORY_STREAMING)`，否则为 `Warning(SYNTHESIZED_STREAMING)`。
 3. **Step 3：软降级与约束自动整形（Auto-Shaping）**：
@@ -335,19 +336,19 @@ pub struct CompatibilityReport {
    - `optional` 特性缺失（`vision` / `thinking` / `compact`）→ `AutoShaped(OPTIONAL_VISION_UNSUPPORTED / OPTIONAL_THINKING_UNSUPPORTED / OPTIONAL_COMPACT_UNSUPPORTED)`；
    - 出口上游为读全量再转换且私有上游逐帧转换关闭 → `AutoShaped(UPSTREAM_BUFFERS_RESPONSE)`；
    - 探针检测到系统提示词易触发上游风控 → `Warning(SYSTEM_PROMPT_BLOCKED_BY_UPSTREAM)`；
-   - 命中内核已实现的 `constraints`（`mustStream`、`requiresInstructions`、`disallowStore`、`stripTemperatureOnReasoning`、`anthropic_whitelist_alias`）→ 记录为 `AutoShaped`（`AUTO_SHAPE_*`），不影响绿灯。
-4. **Step 4：运行时能力探针覆写（Active Preflight Probe）**：
-   - `ProbeCapabilities` 中任一实测为 `false` 的项会**降权**静态声明中的 `provides`，并记 `ProbeFailed`；全空表示「未能得出结论」，保持 `Unverified`，不因「没有 false」就误判为绿灯。
+   - 命中内核已实现的 `constraints`（`mustStream`、`requiresInstructions`、`disallowStore`、`stripTemperatureOnReasoning`、`systemPromptPolicy`）与入口 `quirks.modelIdPolicy == "anthropic_whitelist_alias"` → 记录为 `AutoShaped`（`AUTO_SHAPE_*`），不影响绿灯。
+4. **Step 0：运行时能力探针覆写（Active Preflight Probe，先于协议寻路执行）**：
+   - `ProbeCapabilities` 中 `streaming` / `tools` 实测为 `false` 会**降权**静态声明中的 `provides` 并记 `ProbeFailed`；`vision == false` 同样降权 `provides.vision`；`systemPromptOk == false` 记 `ProbeFailed`；全空表示「未能得出结论」，保持 `Unverified`，不因「没有 false」就误判为绿灯。
    - 探针结果的存取与覆盖语义见 `src-tauri/src/plugins/compat.rs` 与 `src-tauri/src/storage/plugins.rs`；探针的生产链路是否启用、何时失效，一律以代码为准。
 
 ### 5.4 端到端走查：`Codex 订阅（Egress） × Qoder（Ingress）`
-1. **协议路径**：`qoder` 讲 `openai_chat`，`codex_sub` 讲 `openai_responses`，自动命中跨协议翻译路径（`IR → OpenaiResponses` 编码与 Responses SSE 反向翻译均由 `src-tauri/src/gateway/ir.rs` 提供）。
-2. **刚需校验**：`qoder` 要求 `tools: true` + `streaming: true`，`codex_sub` 均满足（探针实测通过后标为 `Verified`）。
-3. **自动整形**：内核根据 `codex_sub.constraints` 自动把 `system` 转为 `instructions`、强制 `store: false`、补齐 `stream: true`，并将 Responses SSE 转回 OpenAI Chat SSE。
+1. **协议路径**：示例插件 `qoder_ingress` 讲 `openai_chat`，`codex_sub_demo` 讲 `openai_responses`（内置 `codex_sub` 同协议），自动命中跨协议翻译路径（`IR → OpenaiResponses` 编码与 Responses SSE 反向翻译均由 `src-tauri/src/gateway/ir.rs` 提供）。
+2. **刚需校验**：`qoder_ingress` 要求 `tools: true` + `streaming: true`，`codex_sub_demo` 均满足（探针实测通过后标为 `Verified`）。
+3. **自动整形**：内核根据 `codex_sub_demo.constraints` 自动把 `system` 转为 `instructions`、强制 `store: false`、补齐 `stream: true`，并将 Responses SSE 转回 OpenAI Chat SSE。
 4. **体验提示**：图片是否可透传由 `provides.vision` 与入口 `requires.vision` 求交决定；不满足时给 🟡 提示，而非静默丢图。全程无需任何手工适配表。
 
 ### 5.5 运行期调度器与 UI 联动
-- **调度器过滤**：在 `src-tauri/src/gateway/scheduler.rs` 中把当前请求的 `RequestFeatures { has_tools, has_images, stream, incoming_protocol }` 传入候选选择，自动跳过不满足本次请求硬性特征的成员，并记录 `RoutingAttemptOutcome::SkippedIncompatible`。
+- **调度器过滤**：`src-tauri/src/gateway/scheduler.rs` 的 `RequestFeatures { has_tools, has_images, stream, incoming_protocol }` 传入候选选择；`collect_for_model` 当前用 `has_tools` / `has_images` 跳过不满足硬性特征的成员并记录 `RoutingAttemptOutcome::SkippedIncompatible`，`stream` 与 `incoming_protocol` 用于上游协议选择与自动整形。
 - **UI 提示规范**：
   - 号池挂载到 Agent 时，按模型展示 🟢 **完全兼容** / 🟡 **降级可用** / 🔴 **不兼容** 徽章；不兼容模型默认灰显不可选，Hover/点击展示具体原因与修复建议（高级/调试模式下允许强制勾选）。
   - 路由观测（Routing Trace）清晰展示 `SkippedIncompatible` 原因与自动整形记录。
@@ -361,12 +362,15 @@ pub struct CompatibilityReport {
 | 关注点 | 落点 |
 | --- | --- |
 | 插件注册表、热启停、同 ID 覆盖 | `src-tauri/src/plugins/registry.rs` |
+| 插件注册表全局不可变快照 | `src-tauri/src/plugins/snapshot.rs` |
 | manifest 结构与 schema 版本 | `src-tauri/src/plugins/manifest.rs`、`src-tauri/src/plugins/mod.rs` |
 | 导入与安全校验（Zip Slip / Zip Bomb / 符号链接 / 哈希钉扎） | `src-tauri/src/plugins/installer.rs` |
 | 子进程宿主（`discover_models` / `invoke_stream` / `abort`） | `src-tauri/src/plugins/subprocess.rs` |
 | 声明式入口/出口 | `src-tauri/src/plugins/declarative.rs` |
 | 内置入口插件 | `src-tauri/src/plugins/ingress/`，清单见 `create_builtin_ingress_plugins()` |
 | 内置出口厂商 | `src-tauri/src/providers/<tool_id>/`，清单见 `providers/mod.rs::ALL` |
+| 模型探测编排与厂商 discoverer | `src-tauri/src/providers/probe.rs`、`src-tauri/src/providers/<tool_id>/discoverer.rs` |
+| 保留适配器 ID 清单 | `src-tauri/src/adapter/mod.rs` 的 `RESERVED_ADAPTER_IDS` |
 | 兼容判定与桥接矩阵 | `src-tauri/src/plugins/compat.rs` |
 | 三协议 IR 编解码与 `IrPart::Image` | `src-tauri/src/gateway/ir.rs` |
 | 模型 ID 的作用域前缀解析 | `src-tauri/src/domain/pools.rs` 的 `split_scoped_model_id`（按已注册出口 ID 集合判定） |

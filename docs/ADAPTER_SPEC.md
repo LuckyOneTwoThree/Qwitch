@@ -2,7 +2,7 @@
 
 > 本文档覆盖内置适配器（**Trae / Trae CN**、**WorkBuddy / WorkBuddy AI**、**Qoder / Qoder CN** 等，完整清单以 `providers/mod.rs::ALL` 为准）在 macOS 与 Windows 上的本地会话存储路径、凭据加密格式、服务端接口及冷切换要点。
 >
-> **实现状态（2026-12-24 对齐 `providers/mod.rs`）**：内置厂商清单与顺序一律以 `src-tauri/src/providers/mod.rs` 的 `ALL` 为准（含 `trae_cn`、`workbuddy`、`qoder_cn`、`minimax_code_cn`、`lobsterai`、`doubaowork`、`codearts` 等国内出口，以及 `codex_sub`、`github_copilot`、`claude_sub` 等海外订阅出口）。每个厂商对应一个自包含目录 `src-tauri/src/providers/<tool_id>/`（`adapter.rs` 采集与切号、`discoverer.rs` 模型发现、`egress.rs` 出口能力、`manifest.rs` 插件清单、`paths.rs` 本机路径）。`providers/mod.rs::ALL` 是注册顺序的唯一真相，同时决定展示顺序与插件 manifest 汇总顺序。Trae/Qoder 国际版条目为格式参考归档，尚未注册实现；`trae` / `qoder` 等历史 ID 被保留为别名，禁止外部插件冒名。
+> **实现状态（2026-12-24 对齐 `providers/mod.rs`）**：内置厂商清单与顺序一律以 `src-tauri/src/providers/mod.rs` 的 `ALL` 为准（含 `trae_cn`、`workbuddy`、`qoder_cn`、`minimax_code_cn`、`lobsterai`、`doubaowork`、`codearts` 等国内出口，以及 `codex_sub`、`github_copilot`、`claude_sub` 等海外订阅出口）。每个厂商对应一个目录 `src-tauri/src/providers/<tool_id>/`，按需包含 `adapter.rs`（采集与切号）、`discoverer.rs`（模型发现）、`egress.rs`（出口能力）、`manifest.rs`（插件清单）、`paths.rs`（本机路径）；`workbuddy_ai` 复用 `providers/workbuddy/` 的 adapter/egress/paths（由 `WorkBuddyEdition::AI` 参数化），`doubaowork` 另有 `protocol.rs`。`providers/mod.rs::ALL` 是注册顺序的唯一真相，同时决定展示顺序与插件 manifest 汇总顺序。Trae/Qoder 国际版条目为格式参考归档，尚未注册实现；`trae` / `qoder` 等历史 ID 被保留为别名，禁止外部插件冒名。
 
 ---
 
@@ -21,11 +21,13 @@
 ## 2. 各工具接口与切换策略
 
 ### 2.1 Trae / Trae CN
+* **实现模块**：`src-tauri/src/providers/trae_cn/{adapter,discoverer}.rs` + `src-tauri/src/gateway/trae.rs`。
 * **认证请求头**：携带 `Authorization: Cloud-IDE-JWT <token>` 以及 `x-device-*` / `x-app-*`（[magpie #2907](https://github.com/yetone/magpie/issues/2907)）。Token 有效期约 14 天，支持 `ExchangeToken` 刷新（[trae-local-api](https://github.com/ZedeX/trae-local-api/blob/main/CRACK_TUTORIAL.md)）。
 * **冷切换策略**：关闭客户端后，将目标账号对应的 `storage.json`（及 `state.vscdb` 认证键）快照写入本地配置目录并重启客户端。
 * **后续多开预留**：VS Code 架构支持通过 `--user-data-dir` 配合 `--extensions-dir` 实现多实例并行（[Trae-Work-CN-Account-Manager](https://github.com/xhrxgr/Trae-Work-CN-Account-Manager)）。
 
 ### 2.2 WorkBuddy
+* **实现模块**：`src-tauri/src/providers/workbuddy/{adapter,discoverer,edition,egress,manifest,paths}.rs`。
 * **默认服务端点**：`https://copilot.tencent.com`（[signin.py](https://github.com/88lin/workbuddy-auto-signin/blob/main/signin.py)）。
 * **必带请求头**：`Authorization: Bearer <accessToken>`、`X-User-Id: <uid>`、`User-Agent: WorkBuddy`（企业版附带 `X-Enterprise-Id`、`X-Tenant-Id`）。
 * **核心接口**：
@@ -37,16 +39,17 @@
   * WorkBuddy 5.13.1+ 将认证目录从 `CodeBuddyExtension/Data/Public/auth/` 迁移至 `~/.workbuddy/auth/`（可由 `WORKBUDDY_CONFIG_DIR` 覆盖）并留下 `workbuddy-desktop.info.migrated`；若用户曾主动登出则会存在同目录的 `workbuddy-desktop.info.logged-out`，冷切换写盘时需一并清理该标记（并在回滚时恢复）。
 
 #### WorkBuddy AI（国际版，`workbuddy_ai`）
-* **版本差异收口**：与国行共用 `providers/workbuddy/adapter.rs` 的解密、查额、签到、刷新、切号实现，全部版本差异集中在 `providers/workbuddy/edition.rs` 的 `WorkBuddyEdition`（`CN` / `AI`）；国际版客户端目录为 `providers/workbuddy_ai/`（manifest、egress、discoverer、paths）。
+* **版本差异收口**：与国行共用 `providers/workbuddy/adapter.rs` 的解密、查额、签到、刷新、切号实现，全部版本差异集中在 `providers/workbuddy/edition.rs` 的 `WorkBuddyEdition`（`CN` / `AI`）；国际版目录 `providers/workbuddy_ai/` 只放 `manifest.rs`、`discoverer.rs` 与 `adapter.rs` 重导出，adapter/egress/paths 复用 `providers/workbuddy/` 并由 `WorkBuddyEdition::AI` 参数化。
 * **默认服务端点**：`https://www.workbuddy.ai`（端点白名单仅允许 `www.workbuddy.ai` / `workbuddy.ai` / `*.workbuddy.ai`）。
 * **必带请求头**：`Authorization: Bearer <accessToken>`、`X-User-Id: <uid>`、`X-Domain: www.workbuddy.ai`、`User-Agent: WorkBuddy`（企业版附带 `X-Enterprise-Id`、`X-Tenant-Id`）。
 * **核心接口**：与国行同路径（签到状态 `POST /v2/billing/meter/checkin-activity-status`、每日签到 `POST /v2/billing/meter/daily-checkin`、额度汇总 `/billing/meter/get-user-resource-summary`、模型目录 `GET /v3/config`、对话 `POST /v2/chat/completions`、刷新 `/v2/plugin/auth/token/refresh`）；仅 OAuth 平台参数（`platform=workbuddy-ai`）与账号兜底接口（`/v2/plugin/accounts`，国行为 `/console/accounts`）不同。
-* **模型目录与 wire ID**：`/v3/config` 的 `credits` 为字符串倍率（如 `x0.15` / `x1.33 credits`），解析口径见 `storage/model_discovery.rs`；模型 wire ID 与目录 ID 恒等，**不得**沿用国行的 `kimi-k3 -> kimi-k3-1` 重写；非对话模型按 `type` 字段过滤。
+* **模型目录与 wire ID**：`/v3/config` 的 `credits` 为字符串倍率（如 `x0.15` / `x1.33 credits`），解析口径见 `providers/workbuddy/discoverer.rs` 的 `parse_workbuddy_v3_config_for`；模型 wire ID 与目录 ID 恒等，**不得**沿用国行的 `kimi-k3 -> kimi-k3-1` 重写；非对话模型按 `type` 字段过滤。
 * **客户端与路径**：macOS 应用名为 `WorkBuddy AI.app`（主可执行文件同样包含 `Electron`）；认证目录优先 `~/.workbuddy-ai/auth`（支持 `WORKBUDDY_AI_CONFIG_DIR`），无状态时回退旧 `CodeBuddyExtension/Data/Public/auth`，认证文件名固定为 `workbuddy-desktop-ai.info`。
 * **解密**：与国行相同，`sym-v1` 信封通过 `ELECTRON_RUN_AS_NODE=1` 调用本机 `WorkBuddy AI.app` 运行时（`electron_browser_workbuddy_storage.loggerGet()`）解密。
 * **内置网页授权**：登录页内嵌 Keycloak iframe，点击 GitHub / Google / Apple / X 等社交登录入口会整页跳转到对应第三方 IdP；内置授权窗口的导航白名单必须放行这些 IdP 域名（以 `commands/oauth.rs` 的 `allowed_oauth_hosts` 为准），否则跳转被拦截后再次点击会落到 Keycloak 的「页面已过期」错误页。
 
 ### 2.3 Qoder / Qoder CN
+* **实现模块**：`src-tauri/src/providers/qoder_cn/{adapter,discoverer}.rs` + `src-tauri/src/adapter/qoder_cosy.rs` + `src-tauri/src/gateway/qoder.rs`。
 * **默认服务端点**：`https://openapi.qoder.com.cn`，活动按 UTC+8 每天 10:00 刷新（[qoder_signin.py](https://github.com/88lin/workbuddy-auto-signin/blob/main/qoder_signin.py)）。
 * **必带请求头**：`Authorization: Bearer <token>`、`Accept: application/json`、`User-Agent: Qoder/claim`、`Cosy-ClientType: 10`。
 * **防风控设备头（可选增强）**：`Cosy-MachineId`（来自 `auth.machine-id`）、`Cosy-MachineOS`、`Cosy-MachineHostname`、`Cosy-Version`，以及 Windows 客户端自带 `resources/umid/runtime-info.exe --account-stdin` 输出的 `Cosy-MachineToken` 等字段。
@@ -59,6 +62,7 @@
 
 ## 2.4 MiniMax Code CN（`minimax_code_cn`）
 
+* **实现模块**：`src-tauri/src/providers/minimax_code_cn/{adapter,discoverer}.rs`。
 * **服务端点**：`https://code.minimax.cn`（积分与签到云端接口）、`https://agent.minimax.cn`（通用业务接口）、`https://account.minimax.cn`（OAuth）。
 * **凭据形态**：客户端 `auth.json` 中为**明文** `records[].accessToken`（无本地加密层，不需要外部运行时解密）。
 * **凭据键派生**：`credential_record_key` 复刻客户端 FileStore 键
@@ -80,6 +84,7 @@
 
 ## 2.5 豆包工作（`doubaowork`）
 
+* **实现模块**：`src-tauri/src/providers/doubaowork/{adapter,discoverer,egress,protocol}.rs`。
 * **服务端点**：`https://www.doubao.com`（业务接口）、`https://accounts.doubao.com`（登录校验）。
 * **授权方式**：内置 WebView 登录后轮询 Cookie（`sessionid` / `sessionid_ss` / `sid_tt` 任一存在即可），
   另支持本机快照导入（`doubaowork_profile.zip`）与 Cookie 粘贴。
@@ -226,12 +231,14 @@ Cookies、分区属性、sdk_storage）。要新增账号，必须在该账号�
 
 ### 本地网关推理通道
 
-* 已通过 `src-tauri/src/providers/doubaowork/{adapter,egress}.rs` 接入原生 HTTP/SSE 网关上游：自动完成会话初始化，支持流式 SSE 与非流式响应转换，并在响应结束后异步清理临时会话。
+* 已通过 `src-tauri/src/providers/doubaowork/{adapter,discoverer,egress,protocol}.rs` 接入原生 HTTP/SSE 网关上游：自动完成会话初始化，支持流式 SSE 与非流式响应转换，并在响应结束后异步清理临时会话。
 * 模型目录支持直接从本机插件/客户端缓存目录读取真实模型清单。
 
 ---
 
 ## 2.6 码道 CodeArts（`codearts`）
+
+* **实现模块**：`src-tauri/src/providers/codearts/{adapter,discoverer}.rs` + `src-tauri/src/gateway/upstream_send.rs`。
 
 > **每日签到机制**：CodeArts 通过活动交付与领取接口提供 `USER_LOGIN` 每日签到
 > （`supports_daily_claim = true`，走 `/v1/ops/*` 纯服务端签名接口，无需冷切桌面端）。
@@ -246,6 +253,7 @@ Cookies、分区属性、sdk_storage）。要新增账号，必须在该账号�
 * **凭据结构**：`{ session, loginContext }`，`session` 含华为云临时凭据
   `accessKey` / `secretKey` / `securityToken` / `refreshToken` / `expiresAt`；
   `loginContext` 含 `pkcePair` 与 `dpopKeyPair`（refresh 时需要）。
+* **鉴权模式缓存**：凭据内容推导的 `client_readonly` / `isolated_oauth` 模式写入 `accounts.codearts_mode` 缓存列，启动期由 `backfill_codearts_modes` 回填历史账号，避免每次构建候选账号都解密凭据。
 * **认证方式**：不是 Bearer Token，而是华为云 **SDK-HMAC-SHA256** 请求签名：
 
   ```text
@@ -263,14 +271,18 @@ Cookies、分区属性、sdk_storage）。要新增账号，必须在该账号�
   * 身份校验：`GET {sts}/v5/caller-identity`
   * 积分用量：`GET {snapEngineUrl}/v1/ops/credit/usage?type=&id=`
   * 企业角色：`GET {snapEngineUrl}/snap-manager/v1/member/roles`
-  * 一次性权益（**不实现**）：`POST {benefitApiUrl}/api/v1/benefit/claim?channel=`
+  * 每日签到/活动福利（`supports_daily_claim = true`）：
+    `GET {policyCenterDomain}/v1/ops/delivery?channel=DESKTOP` 拉活动列表 →
+    `POST {policyCenterDomain}/v1/ops/claim` 领取 →
+    `POST {policyCenterDomain}/v1/ops/confirm` 确认（两步）；
+    旧 `/api/v1/benefit/claim` 仅作历史参考，不再是主路径。
 * **默认端点**：
   `snapEngineUrl = https://snap-access.cn-north-4.myhuaweicloud.com`，
-  `iamSts = https://sts.cn-north-4.myhuaweicloud.com`，
-  `benefitApiUrl = https://opengw.developer.huaweicloud.com`。
+  `iamSts = https://sts.cn-north-4.myhuaweicloud.com`；
+  `policyCenterDomain` 与 `snapEngineUrl` 指向同一数据面，直接复用已配置的 `snap_engine`。
 
-* **额度解析**：`package/overview` 拆成三个桶
-  `all_credit_package`（总积分）/ `basic_package`（基础套餐）/ `bonus_credit_package`（赠送），
+* **额度解析**：`package/overview` 拆成四个桶
+  `all_credit_package`（总积分）/ `basic_package`（基础套餐）/ `bonus_credit_package`（赠送）/ `ondemand_credit_package`（按需），
   字段为 `package_credit_amount` / `package_credit_used` / `package_credit_remain`。
 
 * **已知约束与本机切号**：
@@ -282,9 +294,7 @@ Cookies、分区属性、sdk_storage）。要新增账号，必须在该账号�
     * 前提是「本机导入」时留下的完整会话快照（`extra.session_snapshot_b64`）；独立 OAuth 授权的账号没有 `loginContext`，`apply_session` 返回 `UnsupportedCapability`。Windows 因 DPAPI 限制暂不支持。
   * **凭据过期与软过期容错**：
     AK/SK 为华为云 STS 临时凭据（`refreshToken` 一次性轮换），客户端在临近过期时自行刷新。`ensure_not_expired` 仅在超过硬过期容差时拦截；`isolated_oauth` 账号支持网关内单飞 DPoP 刷新（且后台本机回吸 `sync_active_local_credential_if_fresher` 会跳过 `isolated_oauth` 账号，防止覆盖独立 OAuth 令牌）。
-  * 实测账号在 `benefit/claim` 上返回
-    `error_code=4000 invalid channel, group not found`（不在任何权益组），
-    与额度查询无关，不影响本适配器。
+  * 旧 `benefit/claim` 接口的实测返回（`error_code=4000 invalid channel, group not found`）仅作历史记录，不影响当前 `/v1/ops/*` 签到链路。
 
 ### 本地网关推理通道
 
@@ -296,6 +306,7 @@ Cookies、分区属性、sdk_storage）。要新增账号，必须在该账号�
 
 ## 2.7 LobsterAI / 有道龙虾（`lobsterai`）
 
+* **实现模块**：`src-tauri/src/providers/lobsterai/{adapter,discoverer}.rs`。
 * **本机存储与授权**：支持内置 WebView OAuth 授权、本机客户端会话导入以及手动 JWT/Token 导入；不依赖外部运行时解密。
 * **额度与签到**：支持积分水位查询、每日签到领取（幂等处理「已签到」响应）与 `refresh_credential` 令牌临期轮换刷新（`40101` 映射为 `AuthExpired`）。
 * **本地网关推理通道**：已接入网关 API 代理与流式转发，支持 `tool_calls` 透传与号池调度。
@@ -304,6 +315,7 @@ Cookies、分区属性、sdk_storage）。要新增账号，必须在该账号�
 
 ## 2.8 Codex 订阅（`codex_sub`）
 
+* **实现模块**：`src-tauri/src/providers/codex_sub/{adapter,discoverer,egress,manifest,paths}.rs`。
 * **本机凭据路径**：`<CODEX_HOME>/auth.json`；未设置 `CODEX_HOME` 时回退 `~/.codex/auth.json`（`src-tauri/src/providers/codex_sub/paths.rs` 的 `codex_home_dir` / `codex_auth_path`）。
 * **凭据结构**：`tokens.access_token` / `tokens.refresh_token` / `tokens.id_token` / `tokens.account_id`；`access_token` 缺失时回退顶层 `OPENAI_API_KEY` / `openaiApiKey`。uid 依次取 `tokens.account_id`、id_token 或 access_token 里 `https://api.openai.com/auth` 的 `chatgpt_account_id`、JWT `sub`、`email`（见 `parse_codex_auth_json`）。
 * **认证方式**：Bearer + `User-Agent: codex_cli_rs/*`，上游为 `https://chatgpt.com/backend-api/codex/responses`；若凭据里有 `chatgpt_account_id`，额外带 `ChatGPT-Account-Id` 头（`adapter.rs`、`egress.rs`）。
@@ -316,6 +328,7 @@ Cookies、分区属性、sdk_storage）。要新增账号，必须在该账号�
 
 ## 2.9 GitHub Copilot（`github_copilot`）
 
+* **实现模块**：`src-tauri/src/providers/github_copilot/{adapter,discoverer,egress,manifest,paths}.rs`。
 * **本机凭据路径**：`~/.config/github-copilot/apps.json` 或 `hosts.json`（macOS 另尝试 `~/Library/Application Support/github-copilot/`，Windows 为 `%LOCALAPPDATA%\github-copilot`）；若都没有，回退 `gh` CLI 的 `hosts.yml`（`~/.config/gh/hosts.yml`，Windows 为 `%APPDATA%\GitHub CLI\hosts.yml`），最后回退执行 `gh auth token --hostname github.com`（`paths.rs`、`adapter.rs::import_from_local`）。
 * **凭据结构**：`apps.json` / `hosts.json` 任一 host 条目里的 `oauth_token`（明文 JSON，`user` 作展示名）；`hosts.yml` 取 `github.com:` 段的 `oauth_token` 与 `user`（`parse_copilot_hosts_json` / `parse_gh_hosts_yml`）。
 * **认证与换票**：上游不用 `oauth_token` 直连，而是 `GET https://api.github.com/copilot_internal/v2/token`（`Authorization: token <oauth_token>`）换取短期 Copilot Token，并从响应的 `endpoints.api` 取 api base（缺省 `https://api.githubcopilot.com`），之后 Bearer 调用 `{api_base}/chat/completions`。短期令牌按账号缓存，剩余不足 60s 才重新换票；上游请求另带 `Copilot-Integration-Id` / `Editor-Version` / `Editor-Plugin-Version` / `Openai-Intent` 头（`adapter.rs::exchange_copilot_token`、`egress.rs`）。
@@ -327,6 +340,7 @@ Cookies、分区属性、sdk_storage）。要新增账号，必须在该账号�
 
 ## 2.10 Claude Pro / Max（`claude_sub`）
 
+* **实现模块**：`src-tauri/src/providers/claude_sub/{adapter,discoverer,egress,manifest,paths}.rs`。
 * **本机凭据路径**：`~/.claude/.credentials.json`（可用 `CLAUDE_CONFIG_DIR` 覆盖目录）；macOS 上优先读 Keychain 条目 `Claude Code-credentials`（新版可能带 config-dir 哈希后缀，见 `claude_dir_keychain_service`）。`apply_session` 同时把凭据写回文件与 Keychain（`paths.rs`、`adapter.rs`）。
 * **凭据结构**：`claudeAiOauth.accessToken` / `refreshToken` / `expiresAt` / `subscriptionType` / `rateLimitTier`（同时兼容 snake_case 键）。uid 由 refreshToken（缺省用 accessToken）哈希派生，再用 `~/.claude.json` 的 `oauthAccount.accountUuid` / `emailAddress` 增强显示（`parse_claude_credentials_json`、`enrich_local_identity`）。
 * **认证与额度**：Bearer + `anthropic-beta: oauth-2025-04-20` + `User-Agent: claude-code/*`，额度接口为 `GET https://api.anthropic.com/api/oauth/usage`，读 `five_hour` / `seven_day` 的 `utilization`（已用百分比）与 `resets_at`，套餐名取 `subscriptionType`（`parse_claude_oauth_usage`）。不支持每日签到。

@@ -50,11 +50,13 @@ npm run pack
 
 ## manifest 硬约束
 
-- `schemaVersion` 必须等于主仓 Rust 常量 `plugins::MANIFEST_SCHEMA_VERSION`（以主仓为准，不在此写死数字）；
-- `id` 匹配 `^[a-z0-9][a-z0-9_-]{0,63}$`，全仓唯一；
+- `schemaVersion` 必须等于主仓 Rust 常量 `plugins::MANIFEST_SCHEMA_VERSION`（脚本直接从 Rust 源码读取；插件仓库脱离主仓单独分发时回退基线值并告警）；
+- `id` 匹配 `^[a-z0-9][a-z0-9_-]{0,63}$`，全仓唯一；不得与内置入口 ID 归一化后冲突（`_` → `-`），不得等于内置厂商历史别名，不得使用 `api_*` 或 `custom_api_key` 保留前缀；精确覆盖内置规范 ID 仍受支持（安装时会二次确认）；
 - `version` / `minQwitchVersion` 必须是合法 semver；
-- external 插件 `transport` 只能是 `declarative` 或 `subprocess`；
-- `subprocess` 的 `entry.command` 只允许受控解释器（`node` / `python3` 等）或插件目录内脚本；
+- external 插件 `transport` 只能是 `declarative` 或 `subprocess`；`egressProfile.authMethods` 不得声明 `webview_oauth`（仅内置厂商可用）；
+- `subprocess` 的 `entry.command` 只允许受控解释器（`node` / `python3` 等）或插件目录内脚本；`entry.args` 不得含控制字符或 `..` 越界路径，引用的脚本必须存在于插件目录内；`qwitch-plugins` 校验脚本额外禁止内联执行参数（`-c` / `-e` / `--eval` / `-p` / `--print` / `--command`）；
 - `egress` / `hybrid` 必须声明 `egressProfile.wireProtocols`；
 - `ingress` / `hybrid` 必须声明 `ingressProfile.wireProtocols`；
-- `brand.icon` 使用插件内相对路径，不得超过 256KB，不得引用主程序 `/icons/...`。
+- `brand.icon` 支持插件内相对路径、`data:image/...` 或 `https://`，不得超过 256KB，不得使用明文 `http://` 或主程序绝对路径 `/icons/...`；
+- `registry.json` 必须与插件目录一一对应：`id` / `kind` / `version` / `path` 与 manifest 一致，不得重复 `id` / `path`，不得有未登记目录；
+- 示例插件 ID 使用 `codex_sub_demo` / `qoder_ingress`，避免与内置 `codex_sub` 等规范 ID 混淆。

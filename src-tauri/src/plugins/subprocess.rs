@@ -224,8 +224,40 @@ pub(crate) fn set_daemon_idle_timeout_for_test(timeout: Duration) {
     let _ = DAEMON_IDLE_OVERRIDE.set(timeout);
 }
 
+fn jsonrpc_error_message(frame: &Value, fallback: &str) -> Option<String> {
+    let err = frame.get("error")?;
+    Some(
+        err.get("message")
+            .and_then(Value::as_str)
+            .or_else(|| err.as_str())
+            .unwrap_or(fallback)
+            .to_string(),
+    )
+}
+
+fn forward_safe_response_headers(
+    mut builder: http::response::Builder,
+    headers: &HashMap<String, String>,
+) -> http::response::Builder {
+    for (k, v) in headers {
+        let lower = k.to_ascii_lowercase();
+        let allow =
+            lower == "retry-after" || lower == "x-request-id" || lower.starts_with("x-ratelimit-");
+        if !allow {
+            continue;
+        }
+        if let (Ok(name), Ok(val)) = (
+            http::header::HeaderName::from_bytes(lower.as_bytes()),
+            http::HeaderValue::from_str(v),
+        ) {
+            builder = builder.header(name, val);
+        }
+    }
+    builder
+}
+
 struct PendingDaemonCall {
-    tx: mpsc::Sender<Value>,
+    tx: mpsc::Sender<(Value, usize)>,
     overflowed: Arc<AtomicBool>,
     queued_bytes: Arc<AtomicUsize>,
 }
@@ -326,10 +358,13 @@ pub fn shutdown_daemon_pools(plugin_id: Option<&str>) {
                 process.dead.store(true, Ordering::SeqCst);
                 if let Ok(mut map) = process.pending.lock() {
                     for (_, entry) in map.drain() {
-                        let _ = entry.tx.try_send(json!({
-                            "event": "error",
-                            "message": "ERR_PLUGIN_DAEMON_SHUTDOWN"
-                        }));
+                        let _ = entry.tx.try_send((
+                            json!({
+                                "event": "error",
+                                "message": "ERR_PLUGIN_DAEMON_SHUTDOWN"
+                            }),
+                            0,
+                        ));
                     }
                 }
                 let killed = if let Ok(mut child) = process.child.try_lock() {
@@ -350,10 +385,13 @@ pub fn shutdown_daemon_pools(plugin_id: Option<&str>) {
                         process.dead.store(true, Ordering::SeqCst);
                         if let Ok(mut map) = process.pending.lock() {
                             for (_, entry) in map.drain() {
-                                let _ = entry.tx.try_send(json!({
-                                    "event": "error",
-                                    "message": "ERR_PLUGIN_DAEMON_SHUTDOWN"
-                                }));
+                                let _ = entry.tx.try_send((
+                                    json!({
+                                        "event": "error",
+                                        "message": "ERR_PLUGIN_DAEMON_SHUTDOWN"
+                                    }),
+                                    0,
+                                ));
                             }
                         }
                         process.kill().await;
@@ -460,10 +498,13 @@ impl DaemonPool {
             if let Ok(mut map) = writer_pending.lock() {
                 // 写端断开后必须立刻通知在途请求，否则它们只能等到 120s 超时才失败。
                 for (_, entry) in map.drain() {
-                    let _ = entry.tx.try_send(json!({
-                        "event": "error",
-                        "message": "ERR_PLUGIN_DAEMON_WRITE_FAILED"
-                    }));
+                    let _ = entry.tx.try_send((
+                        json!({
+                            "event": "error",
+                            "message": "ERR_PLUGIN_DAEMON_WRITE_FAILED"
+                        }),
+                        0,
+                    ));
                 }
             }
         });
@@ -530,7 +571,7 @@ impl DaemonPool {
                         );
                         continue;
                     }
-                    if sender.try_send(frame).is_err() {
+                    if sender.try_send((frame, frame_bytes)).is_err() {
                         // 仅在通道满（背压超限）时记 overflowed 并通知子进程中止，
                         // 避免接收端已 drop 时误报背压。
                         queued_bytes.fetch_sub(frame_bytes, Ordering::SeqCst);
@@ -554,10 +595,13 @@ impl DaemonPool {
             reader_dead.store(true, Ordering::SeqCst);
             if let Ok(mut map) = reader_pending.lock() {
                 for (_, entry) in map.drain() {
-                    let _ = entry.tx.try_send(json!({
-                        "event": "error",
-                        "message": "ERR_PLUGIN_DAEMON_PROCESS_EXITED"
-                    }));
+                    let _ = entry.tx.try_send((
+                        json!({
+                            "event": "error",
+                            "message": "ERR_PLUGIN_DAEMON_PROCESS_EXITED"
+                        }),
+                        0,
+                    ));
                 }
             }
         });
@@ -610,7 +654,7 @@ impl DaemonPool {
 
 struct DaemonCall {
     id: String,
-    rx: mpsc::Receiver<Value>,
+    rx: mpsc::Receiver<(Value, usize)>,
     overflowed: Arc<AtomicBool>,
     queued_bytes: Arc<AtomicUsize>,
     process: Arc<DaemonProcess>,
@@ -624,15 +668,15 @@ impl DaemonCall {
             return Err("ERR_PLUGIN_DAEMON_BACKPRESSURE".to_string());
         }
         match tokio::time::timeout(timeout, self.rx.recv()).await {
-            Ok(Some(frame)) => {
-                // 粗略扣减已消费帧字节，使长流持续消费时不会误触发累计上限。
-                if let Ok(est) = serde_json::to_vec(&frame).map(|v| v.len()) {
+            Ok(Some((frame, frame_bytes))) => {
+                // 精确扣减入队时记录的原始字节数，避免 pretty-print 帧导致 queued_bytes 慢性泄漏。
+                if frame_bytes > 0 {
                     let mut cur = self.queued_bytes.load(Ordering::SeqCst);
                     while self
                         .queued_bytes
                         .compare_exchange_weak(
                             cur,
-                            cur.saturating_sub(est),
+                            cur.saturating_sub(frame_bytes),
                             Ordering::SeqCst,
                             Ordering::SeqCst,
                         )
@@ -969,101 +1013,11 @@ impl SubprocessPluginHost {
         &self,
         cred: &CredentialEnvelope,
     ) -> Result<Vec<UpstreamModelOption>, String> {
-        // Daemon 插件必须复用常驻进程，否则每次探测模型都会新起一个进程。
-        if self.entry.mode == PluginEntryMode::Daemon {
-            let value = self
-                .call_account_rpc("discover_models", json!({ "credential": cred }))
-                .await
-                .map_err(|e| e.message)?;
-            return serde_json::from_value(value)
-                .map_err(|e| format!("ERR_PLUGIN_MODEL_LIST_PARSE_FAILED|{e}"));
-        }
-        self.verify_integrity_async().await?;
-        let req_id = Uuid::new_v4().to_string();
-        let req = json!({
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "method": "discover_models",
-            "params": { "credential": cred }
-        });
-        let mut child = self
-            .spawn_command()
-            .spawn()
-            .map_err(|e| format!("ERR_PLUGIN_START_FAILED|{} / {e}", self.manifest.id))?;
-
-        let timeout = Duration::from_millis(
-            self.entry
-                .timeout_ms
-                .clamp(RPC_TIMEOUT_CLAMP.0, RPC_TIMEOUT_CLAMP.1),
-        );
-        let mut stdin = child.stdin.take();
-        let stdout = child.stdout.take();
-
-        let result = tokio::time::timeout(timeout, async {
-            if let Some(mut s) = stdin.take() {
-                let mut line = req.to_string().into_bytes();
-                line.push(b'\n');
-                tokio::spawn(async move {
-                    let _ = s.write_all(&line).await;
-                    let _ = s.shutdown().await;
-                });
-            }
-            let Some(out) = stdout else {
-                return Err("ERR_PLUGIN_NO_STDOUT".to_string());
-            };
-            let mut reader = BufReader::new(out);
-            while let Some(line) = read_bounded_line(&mut reader, MAX_SUBPROCESS_LINE_BYTES).await?
-            {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let parsed: Value = serde_json::from_str(trimmed)
-                    .map_err(|e| format!("ERR_PLUGIN_RESPONSE_PARSE_FAILED|{e}"))?;
-                if parsed.get("id").and_then(Value::as_str) != Some(req_id.as_str()) {
-                    continue;
-                }
-                if let Some(err) = parsed.get("error") {
-                    let msg = err
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("ERR_PLUGIN_RETURNED_ERROR");
-                    return Err(msg.to_string());
-                }
-                let models_val = parsed
-                    .get("result")
-                    .cloned()
-                    .unwrap_or(Value::Array(vec![]));
-                let models: Vec<UpstreamModelOption> = serde_json::from_value(models_val)
-                    .map_err(|e| format!("ERR_PLUGIN_MODEL_LIST_PARSE_FAILED|{e}"))?;
-                return Ok(models);
-            }
-            Err(format!(
-                "ERR_PLUGIN_DISCOVER_MODELS_NO_RESPONSE|{}",
-                self.manifest.id
-            ))
-        })
-        .await;
-
-        match result {
-            Ok(inner) => {
-                // 请求已返回；若插件未随响应退出（例如又拉起了继承管道的孙进程），
-                // 主动回收，避免下面的 wait() 在管道未关闭时永久挂起。
-                let _ = child.start_kill();
-                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-                inner
-            }
-            Err(_) => {
-                // 超时：必须先 start_kill 再 wait。旧实现先 wait 后 kill，
-                // 插件不退出时 wait 永久阻塞，kill 永远不会执行（请求挂死）。
-                let _ = child.start_kill();
-                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-                Err(format!(
-                    "ERR_PLUGIN_DISCOVER_MODELS_TIMEOUT|{}",
-                    self.manifest.id
-                ))
-            }
-        }
+        let value = self
+            .call_account_rpc("discover_models", json!({ "credential": cred }))
+            .await
+            .map_err(|e| e.message)?;
+        serde_json::from_value(value).map_err(|e| format!("ERR_PLUGIN_MODEL_LIST_PARSE_FAILED|{e}"))
     }
 
     /// 统一构造插件调用参数：协议、wire 模型、请求体与是否流式。
@@ -1198,6 +1152,9 @@ impl SubprocessPluginHost {
                 let Ok(ev) = serde_json::from_str::<Value>(trimmed) else {
                     continue;
                 };
+                if let Some(msg) = jsonrpc_error_message(&ev, "ERR_PLUGIN_INFERENCE_FAILED") {
+                    return Err(msg);
+                }
                 match ev.get("event").and_then(Value::as_str) {
                     Some("auth_refreshed") => {
                         if let Some(patch) = ev.get("authPatch").cloned() {
@@ -1243,8 +1200,13 @@ impl SubprocessPluginHost {
                             .unwrap_or("ERR_PLUGIN_INFERENCE_FAILED");
                         return Err(msg.to_string());
                     }
-                    // 插件可能直接以 done 收尾（例如空回复），此时没有 head，按默认 200 处理
-                    Some("done") => return Ok((status, headers, reader, pending, true)),
+                    // 与 daemon 模式语义对齐：收到 head 前就 done 视为协议错误
+                    Some("done") => {
+                        return Err(format!(
+                            "ERR_PLUGIN_DAEMON_ENDED_BEFORE_HEAD|{}",
+                            self.manifest.id
+                        ));
+                    }
                     _ => {}
                 }
             }
@@ -1328,6 +1290,11 @@ impl SubprocessPluginHost {
                         let Ok(ev) = serde_json::from_str::<Value>(trimmed) else {
                             continue;
                         };
+                        if let Some(msg) = jsonrpc_error_message(&ev, "ERR_PLUGIN_INFERENCE_FAILED")
+                        {
+                            let _ = tx.send(Err(std::io::Error::other(msg))).await;
+                            break;
+                        }
                         match ev.get("event").and_then(Value::as_str) {
                             Some("auth_refreshed") => {
                                 if let Some(patch) = ev.get("authPatch").cloned() {
@@ -1404,15 +1371,18 @@ impl SubprocessPluginHost {
             .unwrap_or(fallback_ct);
         let ct_header = http::HeaderValue::from_str(raw_ct)
             .unwrap_or_else(|_| http::HeaderValue::from_static(fallback_ct));
-        let http_resp = http::Response::builder()
-            .status(
-                reqwest::StatusCode::from_u16(status)
-                    .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR),
-            )
-            .header(http::header::CONTENT_TYPE, ct_header)
-            .header("cache-control", "no-cache")
-            .body(reqwest::Body::wrap_stream(body_stream))
-            .map_err(|e| format!("ERR_PLUGIN_BUILD_STREAM_RESPONSE_FAILED|{e}"))?;
+        let http_resp = forward_safe_response_headers(
+            http::Response::builder()
+                .status(
+                    reqwest::StatusCode::from_u16(status)
+                        .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR),
+                )
+                .header(http::header::CONTENT_TYPE, ct_header)
+                .header("cache-control", "no-cache"),
+            &headers,
+        )
+        .body(reqwest::Body::wrap_stream(body_stream))
+        .map_err(|e| format!("ERR_PLUGIN_BUILD_STREAM_RESPONSE_FAILED|{e}"))?;
         Ok((status, headers, reqwest::Response::from(http_resp)))
     }
 
@@ -1467,6 +1437,9 @@ impl SubprocessPluginHost {
                 let Ok(ev) = serde_json::from_str::<Value>(trimmed) else {
                     continue;
                 };
+                if let Some(msg) = jsonrpc_error_message(&ev, "ERR_PLUGIN_INFERENCE_FAILED") {
+                    return Err(msg);
+                }
                 match ev.get("event").and_then(Value::as_str) {
                     Some("head") => {
                         if let Some(valid_code) = ev
@@ -1764,15 +1737,18 @@ impl SubprocessPluginHost {
             .get("content-type")
             .and_then(|v| http::HeaderValue::from_str(v).ok())
             .unwrap_or_else(|| http::HeaderValue::from_static(fallback_ct));
-        let http_resp = http::Response::builder()
-            .status(
-                reqwest::StatusCode::from_u16(status)
-                    .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR),
-            )
-            .header("content-type", content_type)
-            .header("cache-control", "no-cache")
-            .body(reqwest::Body::wrap_stream(body_stream))
-            .map_err(|e| format!("ERR_PLUGIN_BUILD_DAEMON_STREAM_RESPONSE_FAILED|{e}"))?;
+        let http_resp = forward_safe_response_headers(
+            http::Response::builder()
+                .status(
+                    reqwest::StatusCode::from_u16(status)
+                        .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR),
+                )
+                .header("content-type", content_type)
+                .header("cache-control", "no-cache"),
+            &headers,
+        )
+        .body(reqwest::Body::wrap_stream(body_stream))
+        .map_err(|e| format!("ERR_PLUGIN_BUILD_DAEMON_STREAM_RESPONSE_FAILED|{e}"))?;
         Ok(reqwest::Response::from(http_resp))
     }
 
@@ -2205,13 +2181,17 @@ impl SubprocessPluginHost {
         cred: &CredentialEnvelope,
         force: bool,
     ) -> Result<Option<CredentialEnvelope>, AdapterError> {
-        let value = self
+        let value = match self
             .call_account_rpc(
                 "account.refresh",
                 json!({ "credential": cred, "force": force }),
             )
             .await
-            .map_err(PluginRpcError::into_adapter_error)?;
+        {
+            Ok(v) => v,
+            Err(e) if e.is_unsupported() => return Ok(None),
+            Err(e) => return Err(e.into_adapter_error()),
+        };
         if value.is_null() {
             return Ok(None);
         }
@@ -2753,6 +2733,127 @@ rl.on('line', (line) => {
         adapter.apply_session(&platform, &cred).await.unwrap();
         adapter.restore_session(&platform, &backup).await.unwrap();
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn jsonrpc_error_and_safe_header_forwarding_work() {
+        let frame = json!({
+            "jsonrpc": "2.0",
+            "id": "1",
+            "error": { "code": -32000, "message": "ERR_UPSTREAM_BOOM" }
+        });
+        assert_eq!(
+            jsonrpc_error_message(&frame, "fallback").as_deref(),
+            Some("ERR_UPSTREAM_BOOM")
+        );
+        assert!(jsonrpc_error_message(&json!({ "event": "done" }), "fallback").is_none());
+
+        let mut headers = HashMap::new();
+        headers.insert("retry-after".into(), "42".into());
+        headers.insert("x-request-id".into(), "req-1".into());
+        headers.insert("x-ratelimit-remaining".into(), "0".into());
+        headers.insert("set-cookie".into(), "secret=1".into());
+        let resp = forward_safe_response_headers(http::Response::builder().status(429), &headers)
+            .body(())
+            .unwrap();
+        assert_eq!(resp.headers().get("retry-after").unwrap(), "42");
+        assert_eq!(resp.headers().get("x-request-id").unwrap(), "req-1");
+        assert_eq!(resp.headers().get("x-ratelimit-remaining").unwrap(), "0");
+        assert!(resp.headers().get("set-cookie").is_none());
+    }
+
+    #[tokio::test]
+    async fn daemon_queued_bytes_subtracts_exact_pushed_frame_len() {
+        let (tx, rx) = mpsc::channel(4);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let overflowed = Arc::new(AtomicBool::new(false));
+        let mut child = tokio::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .spawn()
+            .unwrap();
+        let (stdin_tx, _stdin_rx) = mpsc::unbounded_channel();
+        let process = Arc::new(DaemonProcess {
+            stdin_tx,
+            pending: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            in_flight: Arc::new(AtomicUsize::new(1)),
+            last_used: Arc::new(std::sync::Mutex::new(Instant::now())),
+            dead: Arc::new(AtomicBool::new(true)),
+            child: Arc::new(AsyncMutex::new({
+                let _ = child.wait().await;
+                tokio::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+                    .spawn()
+                    .unwrap()
+            })),
+        });
+        let mut call = DaemonCall {
+            id: "1".into(),
+            rx,
+            overflowed,
+            queued_bytes: Arc::clone(&queued),
+            process,
+            permit: None,
+            finished: true,
+        };
+        // 模拟带大量缩进/空白的 pretty-print JSON 帧（原长度远大于 compact 序列化长度）
+        let raw_len = 512usize;
+        queued.store(raw_len, Ordering::SeqCst);
+        tx.send((json!({ "event": "chunk" }), raw_len))
+            .await
+            .unwrap();
+        let _ = call.next_frame(Duration::from_secs(1)).await.unwrap();
+        assert_eq!(queued.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn account_refresh_maps_unsupported_capability_to_ok_none() {
+        if !has_node() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("qwitch_refresh_unsup_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = r#"
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.once('line', (line) => {
+  const req = JSON.parse(line);
+  process.stdout.write(JSON.stringify({
+    jsonrpc: '2.0',
+    id: req.id,
+    error: { code: 'unsupported_capability', message: 'not supported' }
+  }) + '\n');
+});
+"#;
+        std::fs::write(dir.join("p.mjs"), script).unwrap();
+        let manifest = PluginManifest {
+            schema_version: 2,
+            min_qwitch_version: None,
+            reasoning_efforts: None,
+            id: "refresh_unsup_test".into(),
+            name: "Refresh Unsup".into(),
+            version: "1.0.0".into(),
+            kind: PluginKind::Egress,
+            transport: PluginTransport::Subprocess,
+            platforms: Vec::new(),
+            brand: PluginBrand::default(),
+            entry: Some(PluginEntry {
+                command: "node".into(),
+                args: vec!["p.mjs".into()],
+                mode: PluginEntryMode::Oneshot,
+                timeout_ms: 10_000,
+            }),
+            egress_profile: None,
+            ingress_profile: None,
+        };
+        std::fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        let hash = adapter_content_hash(&dir).unwrap();
+        let host = SubprocessPluginHost::new(manifest, dir.clone(), hash).unwrap();
+        let cred = dummy_cred("refresh_unsup_test");
+        let res = host.account_refresh(&cred, false).await.unwrap();
+        assert!(res.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

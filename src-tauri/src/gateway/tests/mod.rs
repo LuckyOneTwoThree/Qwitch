@@ -7564,3 +7564,73 @@ fn run_simulation_reports_unknown_member_latency_as_none() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn passive_quota_refresh_respects_enabled_flag_and_nonblocking_lock_order() {
+    struct TestSink {
+        db: Arc<QwitchDatabase>,
+        master_key: [u8; 32],
+        scheduler: Arc<crate::scheduler::AntiRiskScheduler>,
+        backup_rwlock: Arc<tokio::sync::RwLock<()>>,
+    }
+    impl cockpit::CockpitEventSink for TestSink {
+        fn schedule_snapshot_emit(&self) {}
+        fn emit_alert(&self, _alert: &cockpit::CockpitAlertDto) {}
+        fn send_os_notification(&self, _title: &str, _body: &str) {}
+        fn has_visible_consumer(&self) -> bool {
+            true
+        }
+        fn db(&self) -> Option<Arc<QwitchDatabase>> {
+            Some(Arc::clone(&self.db))
+        }
+        fn master_key(&self) -> Option<[u8; 32]> {
+            Some(self.master_key)
+        }
+        fn scheduler(&self) -> Option<Arc<crate::scheduler::AntiRiskScheduler>> {
+            Some(Arc::clone(&self.scheduler))
+        }
+        fn backup_rwlock(&self) -> Option<Arc<tokio::sync::RwLock<()>>> {
+            Some(Arc::clone(&self.backup_rwlock))
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("qwitch-passive-lock-{}", uuid::Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&root);
+    let db = Arc::new(QwitchDatabase::open(&root.join("qwitch.db")).unwrap());
+    let key = [7u8; 32];
+    let settings = crate::domain::AppSettingsDto {
+        quota_alert_enabled: true,
+        capsule_enabled: false,
+        ..crate::domain::AppSettingsDto::default()
+    };
+    db.set_setting(
+        crate::commands::SETTINGS_KEY,
+        &serde_json::to_string(&settings).unwrap(),
+    )
+    .unwrap();
+    let scheduler = Arc::new(crate::scheduler::AntiRiskScheduler::new());
+    let backup_rwlock = Arc::new(tokio::sync::RwLock::new(()));
+    let rt = Arc::new(GatewayRuntime::new());
+    rt.set_cockpit_sink(Arc::new(TestSink {
+        db: Arc::clone(&db),
+        master_key: key,
+        scheduler: Arc::clone(&scheduler),
+        backup_rwlock: Arc::clone(&backup_rwlock),
+    }));
+
+    // 默认关闭时直接跳过 spawn
+    rt.maybe_spawn_passive_quota_refresh("acc-1".into(), "trae_cn".into());
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert!(rt.inner.lock().unwrap().passive_refresh_last_ms.is_empty());
+
+    // 开启但 tool_guard 已被占用时必须非阻塞跳过，不得反序持有 backup_rwlock 或 refresh_lock
+    rt.set_passive_refresh_enabled(true);
+    let _held_tool = scheduler.acquire_tool_guard("trae_cn").await;
+    rt.maybe_spawn_passive_quota_refresh("acc-1".into(), "trae_cn".into());
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(rt.inner.lock().unwrap().passive_refresh_last_ms.is_empty());
+    assert!(backup_rwlock.try_write().is_ok());
+
+    drop(_held_tool);
+    let _ = std::fs::remove_dir_all(&root);
+}

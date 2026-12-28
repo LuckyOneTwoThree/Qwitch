@@ -164,6 +164,8 @@ struct GatewayInner {
     recent_model_by_pool: HashMap<String, String>,
     /// 各接入 Agent 最近活动记录
     recent_agent_activity: HashMap<String, cockpit::AgentActivityRecord>,
+    /// 是否启用被动查额（随 `quota_alert_enabled || capsule_enabled` 同步，避免关闭时仍 spawn 任务读 DB）
+    passive_refresh_enabled: bool,
     /// 各账号最近一次被动查额时间戳（ms）
     passive_refresh_last_ms: HashMap<String, i64>,
     /// 未关闭的驾驶舱预警（有界环形上限 `MAX_ACTIVE_ALERTS`）
@@ -384,6 +386,7 @@ impl GatewayRuntime {
                 recent_pool_traffic: HashMap::new(),
                 recent_model_by_pool: HashMap::new(),
                 recent_agent_activity: HashMap::new(),
+                passive_refresh_enabled: false,
                 passive_refresh_last_ms: HashMap::new(),
                 active_alerts: Vec::new(),
                 selected_pool_id: None,
@@ -406,6 +409,12 @@ impl GatewayRuntime {
 
     pub fn set_backup_rwlock(&self, lock: Arc<tokio::sync::RwLock<()>>) {
         let _ = self.backup_rwlock.set(lock);
+    }
+
+    /// 同步被动查额开关（`quota_alert_enabled || capsule_enabled`）。
+    pub fn set_passive_refresh_enabled(&self, enabled: bool) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.passive_refresh_enabled = enabled;
     }
 
     pub(crate) fn backup_rwlock(&self) -> Option<&Arc<tokio::sync::RwLock<()>>> {
@@ -1806,6 +1815,9 @@ impl GatewayRuntime {
         let now_ms = chrono::Utc::now().timestamp_millis();
         {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if !g.passive_refresh_enabled {
+                return;
+            }
             if let Some(last) = g.passive_refresh_last_ms.get(&account_id).copied() {
                 if now_ms.saturating_sub(last) < cockpit::PASSIVE_REFRESH_COOLDOWN_MS {
                     return;
@@ -1822,6 +1834,7 @@ impl GatewayRuntime {
                 return;
             };
             if !(settings.quota_alert_enabled || settings.capsule_enabled) {
+                rt.set_passive_refresh_enabled(false);
                 return;
             }
             let Ok(frozen) = db_call(&db, |db| {
@@ -1834,6 +1847,11 @@ impl GatewayRuntime {
             if frozen {
                 return;
             }
+            // 严格遵守全局锁序：backup_gate/tool_lock -> backup_rwlock -> refresh_lock，
+            // 且全部采用非阻塞 try_* 获取，避免与批量队列或备份导出/导入形成 AB-BA 死锁。
+            let Some(_tool_guard) = scheduler.try_acquire_tool_guard(&tool_id) else {
+                return;
+            };
             let Ok(backup_guard) = backup_rwlock.try_read() else {
                 return;
             };
@@ -1857,7 +1875,7 @@ impl GatewayRuntime {
                     }
                 }
             }
-            let Some(adapter) = crate::plugins::global_tool_adapter_handle(&tool_id) else {
+            let Some(adapter) = crate::plugins::global_tool_adapter(&tool_id) else {
                 return;
             };
             if !adapter.manifest().capabilities.supports_quota_query {
@@ -1867,7 +1885,6 @@ impl GatewayRuntime {
             let Ok(_single_flight) = _acct_lock.try_lock() else {
                 return;
             };
-            let _tool_guard = scheduler.acquire_tool_guard(&tool_id).await;
             // 冷却时间戳只在全部前置条件通过并拿到单飞锁后登记，避免关闭提醒 /
             // 迁移冻结 / 备份占用等提前返回也白吃 10 分钟冷却窗。
             let now_check = chrono::Utc::now().timestamp_millis();

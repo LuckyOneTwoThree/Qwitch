@@ -454,6 +454,9 @@ pub async fn apply_encrypted_backup(
     let _ = app.emit("qwitch://api-providers-updated", ());
     let settings = super::load_app_settings(&state.db);
     state
+        .gateway
+        .set_passive_refresh_enabled(settings.quota_alert_enabled || settings.capsule_enabled);
+    state
         .capsule_pinned
         .store(settings.capsule_pinned, Ordering::SeqCst);
     state

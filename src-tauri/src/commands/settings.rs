@@ -722,6 +722,9 @@ pub async fn save_app_settings(
             let prev_capsule_exclude = previous.capsule_exclude_from_capture;
             let _ = app_for_emit.emit("qwitch://settings-updated", &settings);
             let _ = app_for_emit.emit("qwitch://logs-updated", ());
+            gateway_for_cockpit.set_passive_refresh_enabled(
+                settings.quota_alert_enabled || settings.capsule_enabled,
+            );
             gateway_for_cockpit.notify_cockpit_changed();
             // 原生托盘菜单不在 WebView 内，语言切换后需主动重建（内部会调度到主线程）。
             if locale_changed {

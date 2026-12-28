@@ -624,6 +624,9 @@ pub fn run() {
             }));
             let _ = db.prune_quota_alert_dedup(30);
             let initial_settings = commands::load_app_settings(&db);
+            gateway.set_passive_refresh_enabled(
+                initial_settings.quota_alert_enabled || initial_settings.capsule_enabled,
+            );
             let initial_close_to_tray = initial_settings.close_to_tray;
             let initial_capsule_exclude_capture = initial_settings.capsule_exclude_from_capture;
             let initial_capsule_pinned = initial_settings.capsule_pinned;

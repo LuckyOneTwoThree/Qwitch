@@ -25,14 +25,11 @@ pub const MACOS_DRAWER_CLOSE_MS: f64 = 220.0;
 pub const MACOS_DRAWER_SLIDE_PT: f64 = 22.0;
 pub const MACOS_HANDLE_SNAP_MS: f64 = 220.0;
 
-pub const COLLAPSED_W: f64 = 284.0;
-pub const COLLAPSED_H: f64 = 44.0;
 pub const DOCKED_W: f64 = 28.0;
 pub const DOCKED_H: f64 = 88.0;
 pub const EXPANDED_W: f64 = 352.0;
 pub const EXPANDED_DEFAULT_H: f64 = 480.0;
 pub const EXPANDED_FIT_MIN_H: f64 = 120.0;
-pub const EXPANDED_MIN_H: f64 = 220.0;
 pub const EXPANDED_MAX_H: f64 = 520.0;
 
 pub const MODE_COLLAPSED: u8 = 0;
@@ -49,7 +46,6 @@ pub const DEFAULT_BOTTOM_MARGIN_LOGICAL: f64 = 24.0;
 pub const DEFAULT_RIGHT_MARGIN_LOGICAL: f64 = 20.0;
 pub const RESIZE_SUPPRESS_MS: u64 = 350;
 pub const POS_SAVE_DEBOUNCE_MS: u64 = 140;
-pub const EDGE_DOCK_THRESHOLD_LOGICAL: f64 = 12.0;
 
 /// 显示器工作区（物理像素坐标）。
 #[derive(Debug, Clone, PartialEq)]
@@ -172,50 +168,6 @@ pub fn clamp_or_reset_position(
         let w = win_w_logical * default_area.scale_factor;
         let h = win_h_logical * default_area.scale_factor;
         default_position_in_area(default_area, w, h)
-    }
-}
-
-/// 四象限锚定缩放计算：
-/// - 窗口中心在显示器右半边时，锚定右边缘（向左展开）；否则锚定左边缘（向右展开）；
-/// - 窗口中心在显示器下半边时，锚定底边缘（向上展开）；否则锚定顶边缘（向下展开）；
-/// - 最终结果钳制在显示器工作区 + 6px 边距内。
-pub fn compute_resized_position(
-    cur_x: f64,
-    cur_y: f64,
-    cur_w: f64,
-    cur_h: f64,
-    next_w: f64,
-    next_h: f64,
-    area: &WorkArea,
-) -> (i32, i32) {
-    let center_x = cur_x + cur_w / 2.0;
-    let center_y = cur_y + cur_h / 2.0;
-    let mon_mid_x = area.x + area.width / 2.0;
-    let mon_mid_y = area.y + area.height / 2.0;
-
-    let raw_x = if center_x >= mon_mid_x {
-        cur_x + cur_w - next_w
-    } else {
-        cur_x
-    };
-    let raw_y = if center_y >= mon_mid_y {
-        cur_y + cur_h - next_h
-    } else {
-        cur_y
-    };
-
-    clamp_position_in_area(area, raw_x, raw_y, next_w, next_h)
-}
-
-/// 判断折叠胶囊是否拖到显示器左右边缘阈值内，返回目标贴边模式。
-pub fn detect_edge_dock(x: f64, win_w: f64, area: &WorkArea) -> Option<&'static str> {
-    let thresh = EDGE_DOCK_THRESHOLD_LOGICAL * area.scale_factor;
-    if x <= area.x + thresh {
-        Some("docked_left")
-    } else if x + win_w >= area.x + area.width - thresh {
-        Some("docked_right")
-    } else {
-        None
     }
 }
 
@@ -559,6 +511,15 @@ fn macos_prepare_drawer_open(
         }
         let mut start_frame = end_frame;
         start_frame.origin.x += macos_drawer_slide_offset(side);
+        // 若上一轮收起动画仍在进行中，先用 0 秒动画组抢占 AppKit animator，
+        // 避免收起动画在展开过程中继续把窗口拖向屏幕外或压低透明度。
+        macos_run_window_animation(
+            win,
+            start_frame,
+            0.0,
+            0.0,
+            (0.0_f32, 0.0_f32, 1.0_f32, 1.0_f32),
+        );
         ns_win.setAlphaValue(0.0);
         ns_win.setFrame_display(start_frame, false);
         Some(end_frame)
@@ -1063,10 +1024,8 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
                 macos_reset_drawer_alpha(&drawer, 1.0);
                 show_capsule_window_nonactivating(&drawer);
                 if !is_capsule_pinned(app) {
-                    if let Some(state) = app.try_state::<AppState>() {
-                        let gen = state.capsule_close_gen.load(Ordering::SeqCst);
-                        start_macos_outside_click_watcher(app, gen);
-                    }
+                    let gen = bump_close_gen(app);
+                    start_macos_outside_click_watcher(app, gen);
                 }
             }
             #[cfg(not(target_os = "macos"))]
@@ -1548,11 +1507,32 @@ pub fn set_capsule_mode(
         if let Some(drawer) = existing_drawer {
             let gen = _close_gen;
             let pre_close_frame = macos_animate_drawer_close(&drawer, effective_side);
+            let monitor_name = area.as_ref().and_then(|a| a.name.clone());
+            // 立即把隐藏中的把手复位并无条件持久化贴边状态：
+            // 1) 防止收起动画期间重新展开时沿用旧把手坐标；
+            // 2) 保证从 pinned 自由坐标收起后 edge_docked 一定会写回 DB（即使把手坐标未变）。
+            if let Some((tx, ty)) = target_pos {
+                let cur_pos = handle.outer_position().ok().map(|p| (p.x, p.y));
+                if cur_pos != Some((tx, ty)) {
+                    suppress_capsule_blur_and_save(app, RESIZE_SUPPRESS_MS);
+                    let _ = handle.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
+                }
+                persist_capsule_dock_state(
+                    app,
+                    tx,
+                    ty,
+                    Some(if effective_side == DOCK_SIDE_LEFT {
+                        "left"
+                    } else {
+                        "right"
+                    }),
+                    monitor_name,
+                );
+            }
             let app_bg = app.clone();
             let close_gen_ref = app
                 .try_state::<AppState>()
                 .map(|s| std::sync::Arc::clone(&s.capsule_close_gen));
-            let monitor_name = area.as_ref().and_then(|a| a.name.clone());
             let mode_str = mode_str_from_code(effective_code).to_string();
             let mode_str_ret = mode_str.clone();
             tauri::async_runtime::spawn(async move {
@@ -1581,36 +1561,9 @@ pub fn set_capsule_mode(
                         macos_reset_drawer_state(&d, 0.0, pre_close_frame);
                     }
                     if let Some(h) = app_c.get_webview_window(CAPSULE_LABEL) {
-                        let mut moved = false;
-                        if let Some((tx, ty)) = target_pos {
-                            let cur_pos = h.outer_position().ok().map(|p| (p.x, p.y));
-                            if cur_pos != Some((tx, ty)) {
-                                // 复位把手坐标前刷新抑制窗，避免延迟回调里的 Moved 事件再次触发吸附持久化。
-                                suppress_capsule_blur_and_save(&app_c, RESIZE_SUPPRESS_MS);
-                                let _ = h.set_position(Position::Physical(PhysicalPosition::new(
-                                    tx, ty,
-                                )));
-                                moved = true;
-                            }
-                        }
                         #[cfg(not(target_os = "macos"))]
                         let _ = h.set_focusable(false);
                         show_capsule_window_nonactivating(&h);
-                        if moved {
-                            if let Some((tx, ty)) = target_pos {
-                                persist_capsule_dock_state(
-                                    &app_c,
-                                    tx,
-                                    ty,
-                                    Some(if effective_side == DOCK_SIDE_LEFT {
-                                        "left"
-                                    } else {
-                                        "right"
-                                    }),
-                                    monitor_name.clone(),
-                                );
-                            }
-                        }
                     }
                     let _ = app_c.emit("capsule://mode", &mode_str);
                 });
@@ -1712,6 +1665,24 @@ pub fn collapse_if_expanded(app: &AppHandle) {
     }
 }
 
+fn persist_capsule_position_async(
+    db: std::sync::Arc<crate::storage::QwitchDatabase>,
+    pos: CapsuleWindowPos,
+) {
+    tauri::async_runtime::spawn(async move {
+        let _ = crate::storage::db_call(&db, move |db| {
+            db.update_json_setting(SETTINGS_KEY, move |raw| {
+                let mut settings = raw
+                    .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
+                    .unwrap_or_default();
+                settings.capsule_position = Some(pos.clone());
+                Ok(Some(serde_json::to_string(&settings)?))
+            })
+        })
+        .await;
+    });
+}
+
 fn persist_capsule_dock_state(
     app: &AppHandle,
     x: i32,
@@ -1722,25 +1693,15 @@ fn persist_capsule_dock_state(
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
-    let db = std::sync::Arc::clone(&state.db);
-    let edge = edge_docked.map(str::to_string);
-    tauri::async_runtime::spawn(async move {
-        let _ = crate::storage::db_call(&db, move |db| {
-            db.update_json_setting(SETTINGS_KEY, move |raw| {
-                let mut settings = raw
-                    .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
-                    .unwrap_or_default();
-                settings.capsule_position = Some(CapsuleWindowPos {
-                    x,
-                    y,
-                    edge_docked: edge.clone(),
-                    monitor_name: monitor_name.clone(),
-                });
-                Ok(Some(serde_json::to_string(&settings)?))
-            })
-        })
-        .await;
-    });
+    persist_capsule_position_async(
+        std::sync::Arc::clone(&state.db),
+        CapsuleWindowPos {
+            x,
+            y,
+            edge_docked: edge_docked.map(str::to_string),
+            monitor_name,
+        },
+    );
 }
 
 /// 防抖吸附与持久化拖拽后的贴边把手位置（500ms）；忽略缩放抑制窗与展开态的临时位移。
@@ -1807,23 +1768,15 @@ pub fn schedule_persist_capsule_position(app: &AppHandle, x: i32, y: i32) {
                 }
                 .to_string(),
             );
-            tauri::async_runtime::spawn(async move {
-                let _ = crate::storage::db_call(&db_c, move |db| {
-                    db.update_json_setting(SETTINGS_KEY, move |raw| {
-                        let mut settings = raw
-                            .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
-                            .unwrap_or_default();
-                        settings.capsule_position = Some(CapsuleWindowPos {
-                            x,
-                            y,
-                            edge_docked: edge_docked.clone(),
-                            monitor_name: monitor_name_c.clone(),
-                        });
-                        Ok(Some(serde_json::to_string(&settings)?))
-                    })
-                })
-                .await;
-            });
+            persist_capsule_position_async(
+                db_c,
+                CapsuleWindowPos {
+                    x,
+                    y,
+                    edge_docked,
+                    monitor_name: monitor_name_c,
+                },
+            );
         });
     });
 }
@@ -1872,23 +1825,15 @@ pub fn schedule_persist_drawer_position(app: &AppHandle, x: i32, y: i32) {
                 .get_webview_window(CAPSULE_DRAWER_LABEL)
                 .and_then(|w| w.current_monitor().ok().flatten())
                 .and_then(|m| m.name().cloned());
-            tauri::async_runtime::spawn(async move {
-                let _ = crate::storage::db_call(&db_c, move |db| {
-                    db.update_json_setting(SETTINGS_KEY, move |raw| {
-                        let mut settings = raw
-                            .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
-                            .unwrap_or_default();
-                        settings.capsule_position = Some(CapsuleWindowPos {
-                            x,
-                            y,
-                            edge_docked: None,
-                            monitor_name: monitor_name.clone(),
-                        });
-                        Ok(Some(serde_json::to_string(&settings)?))
-                    })
-                })
-                .await;
-            });
+            persist_capsule_position_async(
+                db_c,
+                CapsuleWindowPos {
+                    x,
+                    y,
+                    edge_docked: None,
+                    monitor_name,
+                },
+            );
         });
     });
 }
@@ -1963,53 +1908,6 @@ mod tests {
         let margin = (WORK_AREA_MARGIN_LOGICAL * main.scale_factor).round() as i32;
         assert_eq!(x, 1440 - 544 - margin);
         assert_eq!(y, 900 - 88 - margin);
-    }
-
-    #[test]
-    fn compute_resized_position_anchors_bottom_right_quadrant() {
-        let main = area("Main", 0.0, 0.0, 1920.0, 1080.0, 1.0);
-        let (x, y) = compute_resized_position(1620.0, 1000.0, 272.0, 44.0, 344.0, 360.0, &main);
-        // Right edge 1892 - 344 = 1548; bottom edge 1044 - 360 = 684.
-        assert_eq!(x, 1548);
-        assert_eq!(y, 684);
-    }
-
-    #[test]
-    fn compute_resized_position_anchors_top_left_quadrant() {
-        let main = area("Main", 0.0, 0.0, 1920.0, 1080.0, 1.0);
-        let (x, y) = compute_resized_position(40.0, 40.0, 272.0, 44.0, 344.0, 300.0, &main);
-        assert_eq!(x, 40);
-        assert_eq!(y, 40);
-    }
-
-    #[test]
-    fn compute_resized_position_clamps_to_work_area_margin() {
-        let main = area("Main", 0.0, 0.0, 1920.0, 1080.0, 1.0);
-        let (x, y) = compute_resized_position(1910.0, 1070.0, 16.0, 60.0, 356.0, 460.0, &main);
-        // Should clamp inside [margin, 1920 - 356 - margin] and [margin, 1080 - 460 - margin]
-        let m = WORK_AREA_MARGIN_LOGICAL as i32;
-        assert!((m..=1920 - 356 - m).contains(&x));
-        assert!((m..=1080 - 460 - m).contains(&y));
-    }
-
-    #[test]
-    fn detect_edge_dock_left() {
-        let main = area("Main", 0.0, 0.0, 1920.0, 1080.0, 1.0);
-        assert_eq!(detect_edge_dock(10.0, 272.0, &main), Some("docked_left"));
-        assert_eq!(detect_edge_dock(0.0, 272.0, &main), Some("docked_left"));
-    }
-
-    #[test]
-    fn detect_edge_dock_right() {
-        let main = area("Main", 0.0, 0.0, 1440.0, 900.0, 2.0);
-        // thresh = 24px -> right edge trigger when x + win_w >= 1416
-        assert_eq!(detect_edge_dock(1145.0, 272.0, &main), Some("docked_right"));
-    }
-
-    #[test]
-    fn detect_edge_dock_middle_none() {
-        let main = area("Main", 0.0, 0.0, 1920.0, 1080.0, 1.0);
-        assert_eq!(detect_edge_dock(800.0, 272.0, &main), None);
     }
 
     #[test]

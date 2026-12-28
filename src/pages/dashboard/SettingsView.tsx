@@ -28,6 +28,7 @@ import { useSlidingIndicator } from "../../components/ui/useSlidingIndicator";
 import { useRovingTablist } from "../../components/ui/useRovingTablist";
 import { useSceneEnter, useSceneExit } from "../../components/ui/gsap";
 import { useI18n, type LocalePreference } from "../../i18n";
+import { DEFAULT_APP_SETTINGS } from "../../context/settingsUtils";
 
 export type SettingsTabId = "general" | "automation" | "clients" | "plugins" | "about";
 type SavingSectionKey = "jitter" | "logs" | "paths" | "plugins" | null;
@@ -374,7 +375,7 @@ export function SettingsView({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const tabListRef = useRef<HTMLDivElement | null>(null);
   const tabIndicator = useSlidingIndicator(tabListRef, activeTab, resolvedLocale);
-  const exitScene = useSceneExit(rootRef);
+  const { exit: exitScene, cancel: cancelSceneExit } = useSceneExit(rootRef);
   const switchTokenRef = useRef(0);
 
   // 进场：仅在切换子标签时触发淡入，首次挂载由外层主视图统一过渡，避免双重动画。
@@ -405,11 +406,13 @@ export function SettingsView({
   const [restartConfirmOpen, setRestartConfirmOpen] = useState(false);
   const [pendingRestartAgents, setPendingRestartAgents] = useState<string[]>([]);
   const jitterDirty =
-    jitterRangeMs[0] !== (appSettings.jitterMinMs ?? 1200) ||
-    jitterRangeMs[1] !== (appSettings.jitterMaxMs ?? 3500);
+    jitterRangeMs[0] !== (appSettings.jitterMinMs ?? DEFAULT_APP_SETTINGS.jitterMinMs) ||
+    jitterRangeMs[1] !== (appSettings.jitterMaxMs ?? DEFAULT_APP_SETTINGS.jitterMaxMs);
   const logsDirty =
-    logRetention.archiveAfterDays !== (appSettings.logArchiveAfterDays ?? 30) ||
-    logRetention.maxActiveCount !== (appSettings.logMaxActiveCount ?? 2000);
+    logRetention.archiveAfterDays !==
+      (appSettings.logArchiveAfterDays ?? DEFAULT_APP_SETTINGS.logArchiveAfterDays) ||
+    logRetention.maxActiveCount !==
+      (appSettings.logMaxActiveCount ?? DEFAULT_APP_SETTINGS.logMaxActiveCount);
   const pathsDirty = useMemo(() => {
     const saved = appSettings.customClientPaths ?? {};
     const draft = pathDrafts ?? {};
@@ -559,14 +562,17 @@ export function SettingsView({
     (next: string) => {
       const target = next as SettingsTabId;
       setActiveTab(target);
-      if (target === displayTab) return;
       const token = ++switchTokenRef.current;
+      if (target === displayTab) {
+        cancelSceneExit();
+        return;
+      }
       void exitScene().then(() => {
         if (token !== switchTokenRef.current) return;
         setDisplayTab(target);
       });
     },
-    [displayTab, exitScene]
+    [cancelSceneExit, displayTab, exitScene]
   );
 
   // 与 Agent 页共用同一套 roving tabindex 行为，避免两处实现分叉。

@@ -327,6 +327,16 @@ describe("i18n dictionaries & engine", () => {
       expect(localizeBackendError("ERR_OAUTH_INVALID_UID")).toContain("UID 无效");
     });
 
+    it("accepts Error instances and strips the Error: prefix from ERR codes", () => {
+      setGlobalLocale("en", false);
+      expect(localizeBackendError(new Error("ERR_APP_STATE_NOT_READY"))).toBe(
+        "App state is not ready, please try again shortly"
+      );
+      expect(localizeBackendError("Error: ERR_APP_STATE_NOT_READY")).toBe(
+        "App state is not ready, please try again shortly"
+      );
+    });
+
     it("passes through legacy Chinese text, unknown codes, and empty input", () => {
       setGlobalLocale("en", false);
       // 改造前的旧后端（或第三方插件自造文案）：必须原样透出，不能露出裸码

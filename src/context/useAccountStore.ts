@@ -686,11 +686,14 @@ export function useAccountStore({
         resultStatus: "success",
         messageSanitized: t(
           "log.msg.query.refreshed",
-          { label: target.label, uid: target.uidMasked },
+          { label: accountDisplayLabel(target, t), uid: target.uidMasked },
           "zh-CN"
         ),
         messageKey: "log.msg.query.refreshed",
-        messageParams: JSON.stringify({ label: target.label, uid: target.uidMasked }),
+        messageParams: JSON.stringify({
+          label: accountDisplayLabel(target, t),
+          uid: target.uidMasked,
+        }),
       });
       showToast(t("toast.accountQuotaRefreshed", { label: accountDisplayLabel(target, t) }), "success");
     },
@@ -1213,7 +1216,10 @@ export function useAccountStore({
             ? t("toast.accountNoteSuffix", { note: localizeBackendError(result.note) })
             : "";
           showToast(
-            t("toast.accountSwitchedUnconfirmed", { label: target.label, note }),
+            t("toast.accountSwitchedUnconfirmed", {
+              label: accountDisplayLabel(target, t),
+              note,
+            }),
             "warning"
           );
         } else {
@@ -1257,11 +1263,14 @@ export function useAccountStore({
         resultStatus: "success",
         messageSanitized: t(
           "log.msg.switch.done",
-          { label: target.label, uid: target.uidMasked },
+          { label: accountDisplayLabel(target, t), uid: target.uidMasked },
           "zh-CN"
         ),
         messageKey: "log.msg.switch.done",
-        messageParams: JSON.stringify({ label: target.label, uid: target.uidMasked }),
+        messageParams: JSON.stringify({
+          label: accountDisplayLabel(target, t),
+          uid: target.uidMasked,
+        }),
       });
       setSwitchDialog((prev) => ({ ...prev, account: target, phase: "done" }));
       if (coldSwitchDoneTimerRef.current !== null) {
@@ -1321,10 +1330,11 @@ export function useAccountStore({
             const devSuffix = device
               ? t("toast.accountDeviceSuffix", { device })
               : "";
+            const importedLabel = accountDisplayLabel(imported, t);
             if (imported.hasApiToken === false) {
               showToast(
                 t("toast.accountImportedSnapshot", {
-                  label: imported.label,
+                  label: importedLabel,
                   device: devSuffix,
                 }),
                 "warning"
@@ -1332,7 +1342,7 @@ export function useAccountStore({
             } else if (targetAccountId) {
               showToast(
                 t("toast.accountLinkedSnapshot", {
-                  label: imported.label,
+                  label: importedLabel,
                   device: devSuffix,
                 }),
                 "success"
@@ -1340,7 +1350,7 @@ export function useAccountStore({
             } else {
               showToast(
                 t("toast.accountImported", {
-                  label: imported.label,
+                  label: importedLabel,
                   device: devSuffix,
                 }),
                 "success"
@@ -1408,7 +1418,9 @@ export function useAccountStore({
               ? "log.msg.import.manualCredential"
               : "log.msg.import.oauthCredentialUpdated";
         const logParams = {
-          label: trimmedLabel || target?.label || targetAccountId,
+          label:
+            trimmedLabel ||
+            (target ? accountDisplayLabel(target, t) : targetAccountId),
           uid: target?.uidMasked ?? "",
         };
         appendLog({
@@ -1470,7 +1482,7 @@ export function useAccountStore({
           : method === "token_paste"
             ? "log.msg.import.manualCredential"
             : "log.msg.import.oauthImported";
-      const logParams = { label: newAcc.label, uid: newAcc.uidMasked };
+      const logParams = { label: accountDisplayLabel(newAcc, t), uid: newAcc.uidMasked };
       appendLog({
         accountId: id,
         toolId,
@@ -1584,8 +1596,8 @@ export function useAccountStore({
           await syncFromBackend();
           showToast(
             nextStatus === "disabled"
-              ? t("toast.accountDisabled", { label: target.label })
-              : t("toast.accountEnabled", { label: target.label }),
+              ? t("toast.accountDisabled", { label: accountDisplayLabel(target, t) })
+              : t("toast.accountEnabled", { label: accountDisplayLabel(target, t) }),
             "info"
           );
         } catch (err) {
@@ -1599,8 +1611,8 @@ export function useAccountStore({
       );
       showToast(
         nextStatus === "disabled"
-          ? t("toast.accountDisabled", { label: target.label })
-          : t("toast.accountEnabled", { label: target.label }),
+          ? t("toast.accountDisabled", { label: accountDisplayLabel(target, t) })
+          : t("toast.accountEnabled", { label: accountDisplayLabel(target, t) }),
         "info"
       );
     },
@@ -1758,11 +1770,11 @@ export function useAccountStore({
         resultStatus: "success",
         messageSanitized: t(
           "log.msg.account.revalidated",
-          { label: target.label },
+          { label: accountDisplayLabel(target, t) },
           "zh-CN"
         ),
         messageKey: "log.msg.account.revalidated",
-        messageParams: JSON.stringify({ label: target.label }),
+        messageParams: JSON.stringify({ label: accountDisplayLabel(target, t) }),
       });
       showToast(t("toast.accountRecovered", { label: accountDisplayLabel(target, t) }), "success");
     },
@@ -1795,11 +1807,14 @@ export function useAccountStore({
         resultStatus: "success",
         messageSanitized: t(
           "log.msg.import.accountDeleted",
-          { label: target.label, uid: target.uidMasked },
+          { label: accountDisplayLabel(target, t), uid: target.uidMasked },
           "zh-CN"
         ),
         messageKey: "log.msg.import.accountDeleted",
-        messageParams: JSON.stringify({ label: target.label, uid: target.uidMasked }),
+        messageParams: JSON.stringify({
+          label: accountDisplayLabel(target, t),
+          uid: target.uidMasked,
+        }),
       });
       showToast(t("toast.accountDeleted", { label: accountDisplayLabel(target, t) }), "success");
     },

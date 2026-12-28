@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { CapsuleWindow } from "./CapsuleWindow";
+import { formatTime } from "../i18n";
 import type { CockpitSnapshot } from "../types/qwitch";
 
 const apiMocks = vi.hoisted(() => ({
@@ -958,7 +959,7 @@ describe("CapsuleWindow", () => {
     const agentReset = "2026-12-22T09:44:00Z";
     const agentFetched = "2026-12-21T08:33:00Z";
     const fmt = (iso: string) =>
-      new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      formatTime(iso, { hour: "2-digit", minute: "2-digit" });
 
     const snap: CockpitSnapshot = {
       ...base,

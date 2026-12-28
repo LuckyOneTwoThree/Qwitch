@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { AlertTriangle, ArrowLeftRight, PauseCircle, RotateCcw, X } from "lucide-react";
-import { useI18n } from "../../i18n";
+import { formatTime, useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
 import { useToastActions } from "../../context/QwitchContext";
 import type { CockpitAlertDto, CockpitSnapshot } from "../../types/qwitch";
@@ -15,9 +15,7 @@ import {
 
 function formatShortTime(iso?: string | null): string | null {
   if (!iso) return null;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return formatTime(iso, { hour: "2-digit", minute: "2-digit" }) || null;
 }
 
 export function CockpitActionBanner({ initialSnapshot }: { initialSnapshot?: CockpitSnapshot | null }) {
@@ -178,11 +176,11 @@ export function CockpitActionBanner({ initialSnapshot }: { initialSnapshot?: Coc
           alert.kind === "recovery"
             ? alert.recoveryReason === "window_elapsed"
               ? t("cockpit.banner.alertRecoveryWindow", {
-                  account: alert.accountLabel,
+                  account: alert.previousAccountLabel || alert.accountLabel,
                   model: alert.modelId ?? "",
                 })
               : t("cockpit.banner.alertRecovery", {
-                  account: alert.accountLabel,
+                  account: alert.previousAccountLabel || alert.accountLabel,
                   model: alert.modelId ?? "",
                 })
             : alert.kind === "upstream_error"

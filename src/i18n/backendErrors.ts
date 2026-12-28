@@ -41,9 +41,10 @@ const EMBEDDED_CODE_START = /ERR_[A-Z][A-Z0-9_]*/;
  * 未命中任何码时原样返回。
  */
 export function localizeEmbeddedBackendError(
-  raw: string,
+  rawInput: unknown,
   locale?: ResolvedLocale
 ): string {
+  const raw = normalizeBackendErrorInput(rawInput);
   if (!raw) return raw;
   const direct = localizeBackendError(raw, 0, locale);
   if (direct !== raw) return direct;
@@ -55,11 +56,22 @@ export function localizeEmbeddedBackendError(
   return `${raw.slice(0, match.index)}${localized}`;
 }
 
+function normalizeBackendErrorInput(raw: unknown): string {
+  if (raw instanceof Error) return raw.message;
+  if (typeof raw === "string") {
+    if (raw.startsWith("Error: ERR_")) return raw.slice("Error: ".length);
+    return raw;
+  }
+  if (raw == null) return "";
+  return String(raw);
+}
+
 export function localizeBackendError(
-  raw: string,
+  rawInput: unknown,
   depth = 0,
   locale?: ResolvedLocale
 ): string {
+  const raw = normalizeBackendErrorInput(rawInput);
   if (!raw) return raw;
 
   const sep = raw.indexOf("|");

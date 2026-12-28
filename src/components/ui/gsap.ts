@@ -127,7 +127,9 @@ export function useSceneExit(
   scopeRef: React.RefObject<HTMLElement | null>,
   selector = "[data-scene-root]"
 ) {
-  return useCallback(() => {
+  const activeTweenRef = useRef<gsap.core.Tween | null>(null);
+
+  const exit = useCallback(() => {
     const scope = scopeRef.current;
     const el = scope?.querySelector<HTMLElement>(selector);
     if (!el) return Promise.resolve();
@@ -136,16 +138,39 @@ export function useSceneExit(
       return Promise.resolve();
     }
     return new Promise<void>((resolve) => {
-      gsap.to(el, {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      activeTweenRef.current?.kill();
+      activeTweenRef.current = gsap.to(el, {
         opacity: 0,
         y: -6,
         duration: MOTION.fast,
         ease: EASE.outFast,
         overwrite: "auto",
-        onComplete: () => resolve(),
+        onComplete: () => {
+          activeTweenRef.current = null;
+          finish();
+        },
+        onInterrupt: finish,
       });
     });
   }, [scopeRef, selector]);
+
+  const cancel = useCallback(() => {
+    const scope = scopeRef.current;
+    const el = scope?.querySelector<HTMLElement>(selector);
+    activeTweenRef.current?.kill();
+    activeTweenRef.current = null;
+    if (el) {
+      gsap.set(el, { opacity: 1, y: 0, clearProps: "transform,opacity" });
+    }
+  }, [scopeRef, selector]);
+
+  return { exit, cancel };
 }
 
 /**

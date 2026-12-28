@@ -22,7 +22,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { useI18n } from "../i18n";
+import { formatTime, useI18n } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
 import { getToolBrandMeta, getToolDisplayOrder } from "../domain/toolRegistry";
 import {
@@ -80,9 +80,7 @@ function isAgentLive(agent: ConnectedAgentSummary): boolean {
 
 function formatShortTime(iso?: string | null): string | null {
   if (!iso) return null;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return formatTime(iso, { hour: "2-digit", minute: "2-digit" }) || null;
 }
 
 function progressBarColor(pct: number): string {

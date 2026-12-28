@@ -1041,6 +1041,7 @@ pub async fn delete_account_pool(
             .list_pools(&master_key, &gateway.cooldown_snapshot())
             .map_err(|e| e.to_string())?;
 
+        let mut wiring_errors: Vec<String> = Vec::new();
         for b in stored {
             if b.mounted_pool_ids.contains(&pool_id) {
                 let next_mounted: Vec<String> = b
@@ -1048,7 +1049,7 @@ pub async fn delete_account_pool(
                     .into_iter()
                     .filter(|id| id != &pool_id)
                     .collect();
-                apply_agent_wiring_for(
+                if let Err(err) = apply_agent_wiring_for(
                     &db,
                     &master_key,
                     &b.agent_id,
@@ -1060,8 +1061,14 @@ pub async fn delete_account_pool(
                     gw.port,
                     gw.global_proxy_detected,
                     None,
-                )?;
+                ) {
+                    wiring_errors.push(format!("{}: {err}", b.agent_id.as_str()));
+                }
             }
+        }
+        gateway.invalidate_routing_snapshot();
+        if !wiring_errors.is_empty() {
+            return Err(wiring_errors.join("; "));
         }
         build_workspace_state(&db, &master_key, &gateway)
     })

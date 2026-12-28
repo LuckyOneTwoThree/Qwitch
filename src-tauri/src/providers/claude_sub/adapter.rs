@@ -269,6 +269,29 @@ fn extract_loopback_callback_port(auth_url: &str) -> Option<u16> {
     }
 }
 
+struct IsolatedDirGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl IsolatedDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for IsolatedDirGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            ClaudeSubAdapter::cleanup_isolated_dir(&self.path);
+        }
+    }
+}
+
 impl ClaudeSubAdapter {
     pub async fn start_cli_oauth_login() -> Result<ClaudeCliOAuthSession, AdapterError> {
         let cli = find_claude_cli_binary().ok_or_else(|| AdapterError::Unified {
@@ -281,6 +304,7 @@ impl ClaudeSubAdapter {
             code: UnifiedErrorCode::InternalError,
             message: format!("Failed to create temporary Claude config dir: {e}"),
         })?;
+        let mut dir_guard = IsolatedDirGuard::new(config_dir.clone());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -328,12 +352,9 @@ impl ClaudeSubAdapter {
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
 
-        let mut child = cmd.spawn().map_err(|e| {
-            Self::cleanup_isolated_dir(&config_dir);
-            AdapterError::Unified {
-                code: UnifiedErrorCode::InternalError,
-                message: format!("Failed to start claude auth login: {e}"),
-            }
+        let mut child = cmd.spawn().map_err(|e| AdapterError::Unified {
+            code: UnifiedErrorCode::InternalError,
+            message: format!("Failed to start claude auth login: {e}"),
         })?;
 
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
@@ -342,6 +363,7 @@ impl ClaudeSubAdapter {
                 let url = raw.trim().to_string();
                 if url.starts_with("https://") {
                     let callback_port = extract_loopback_callback_port(&url);
+                    dir_guard.disarm();
                     return Ok(ClaudeCliOAuthSession {
                         child,
                         config_dir,
@@ -351,7 +373,6 @@ impl ClaudeSubAdapter {
                 }
             }
             if let Ok(Some(status)) = child.try_wait() {
-                Self::cleanup_isolated_dir(&config_dir);
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::AuthExpired,
                     message: format!("claude auth login exited early (status: {status})"),
@@ -361,7 +382,6 @@ impl ClaudeSubAdapter {
         }
 
         let _ = child.start_kill();
-        Self::cleanup_isolated_dir(&config_dir);
         Err(AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
             message: "Timed out waiting for claude auth login URL".into(),

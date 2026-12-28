@@ -50,6 +50,31 @@ pub fn hide_console_std(cmd: &mut Command) -> &mut Command {
 /// 子进程退出后仍给读取线程一个**宽限期**：若孙进程继承了 stdout/stderr 管道并一直不关闭，
 /// `read_to_end` 永不返回，直接 `join()` 会把阻塞线程永久挂死（此时超时保护已失效）。
 /// 宽限期满即放弃该流（返回空），读取线程随管道关闭自然结束。
+/// 带超时的子进程退出码等待（不捕获 stdout/stderr，适合 `open -a` 等只看退出状态的命令）。
+#[cfg(target_os = "macos")]
+fn run_status_with_timeout(
+    mut cmd: Command,
+    timeout: Duration,
+) -> std::io::Result<std::process::ExitStatus> {
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = cmd.spawn()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "command timed out",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 pub fn run_command_with_timeout(
     mut cmd: Command,
     timeout: Duration,
@@ -2358,8 +2383,12 @@ impl NativePlatformHost {
         // 绝大多数情况下（客户端未启动）在此直接返回，避免为一次探测付出
         // `ps -axo` 的全进程遍历开销（实测 ps ≈25ms vs pgrep ≈13ms，
         // 而该函数在切号弹窗、窗口聚焦等路径上会被反复调用）。
+        let current_user = std::env::var("USER").ok().filter(|u| !u.trim().is_empty());
         let bundle_needle = format!("/{}/Contents/MacOS/", escape_pgrep_regex(app_name));
         let mut prefilter = Command::new("pgrep");
+        if let Some(ref user) = current_user {
+            prefilter.args(["-u", user]);
+        }
         prefilter
             .args(["-f", &bundle_needle])
             .stdout(Stdio::null())
@@ -2373,10 +2402,12 @@ impl NativePlatformHost {
         }
 
         let mut ps_cmd = Command::new("ps");
-        ps_cmd
-            .args(["-axo", "pid=,command="])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+        if let Some(ref user) = current_user {
+            ps_cmd.args(["-u", user, "-o", "pid=,command="]);
+        } else {
+            ps_cmd.args(["-axo", "pid=,command="]);
+        }
+        ps_cmd.stdout(Stdio::piped()).stderr(Stdio::null());
         let output = match run_command_with_timeout(ps_cmd, Duration::from_secs(5)) {
             Ok(out) if out.status.success() => out,
             // 受限环境（沙箱 / TCC 拒绝执行 ps 或 ps 非零退出）下退回 pgrep -fl。
@@ -2384,6 +2415,9 @@ impl NativePlatformHost {
             // 同构，可直接复用同一套主/辅助进程判定。
             _ => {
                 let mut fallback = Command::new("pgrep");
+                if let Some(ref user) = current_user {
+                    fallback.args(["-u", user]);
+                }
                 fallback.args(["-fl", &bundle_needle]);
                 return match run_command_with_timeout(fallback, Duration::from_secs(5)) {
                     Ok(pg) if pg.status.success() => {
@@ -3040,9 +3074,16 @@ impl PlatformHost for NativePlatformHost {
         #[cfg(target_os = "macos")]
         {
             let mut cmd = Command::new("ps");
-            cmd.args(["-axo", "pid=,command="])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
+            if let Ok(user) = std::env::var("USER") {
+                if !user.trim().is_empty() {
+                    cmd.args(["-u", &user, "-o", "pid=,command="]);
+                } else {
+                    cmd.args(["-axo", "pid=,command="]);
+                }
+            } else {
+                cmd.args(["-axo", "pid=,command="]);
+            }
+            cmd.stdout(Stdio::piped()).stderr(Stdio::null());
             // ps 可用：一次快照判定全部工具（快照里没有命中即「未运行」，
             // 这是确定结论，不需要退化成 Unknown）
             if let Ok(output) = run_command_with_timeout(cmd, Duration::from_secs(5)) {
@@ -3384,7 +3425,7 @@ impl PlatformHost for NativePlatformHost {
                 if !args.is_empty() {
                     cmd.arg("--args").args(args);
                 }
-                let status = cmd.status()?;
+                let status = run_status_with_timeout(cmd, Duration::from_secs(10))?;
                 if !status.success() {
                     return Err(HostError::OperationFailed(format!(
                         "ERR_PLATFORM_CLIENT_LAUNCH_FAILED|{status}: {}",
@@ -5521,9 +5562,34 @@ mod macos_process_detection_tests {
 /// 跨平台尽力投递原生 OS 系统通知（零新增 crate，参数严格走 argv/环境变量防止脚本注入）。
 #[allow(unused_variables)]
 pub fn send_os_notification(title: &str, body: &str) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const MAX_CONCURRENT_NOTIFICATIONS: usize = 4;
+    static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+    loop {
+        let cur = IN_FLIGHT.load(Ordering::Relaxed);
+        if cur >= MAX_CONCURRENT_NOTIFICATIONS {
+            return;
+        }
+        if IN_FLIGHT
+            .compare_exchange_weak(cur, cur + 1, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            break;
+        }
+    }
+
+    struct NotifyGuard;
+    impl Drop for NotifyGuard {
+        fn drop(&mut self) {
+            IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
     let title = title.to_string();
     let body = body.to_string();
     std::thread::spawn(move || {
+        let _guard = NotifyGuard;
         #[cfg(target_os = "macos")]
         {
             let mut cmd = Command::new("osascript");

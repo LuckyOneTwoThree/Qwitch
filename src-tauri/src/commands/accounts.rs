@@ -422,10 +422,30 @@ pub async fn capture_local_session(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<(), String> {
-    let (summary, cred) = state
-        .db
-        .get_account_credential(&state.master_key, &account_id)
-        .map_err(|e| e.to_string())?;
+    if super::is_migration_frozen(&state.db) {
+        return Err("ERR_MIGRATION_FROZEN".into());
+    }
+    let db_meta = Arc::clone(&state.db);
+    let aid_meta = account_id.clone();
+    let initial_summary = crate::storage::db_call(&db_meta, move |db| {
+        db.get_account_summary(&aid_meta).map_err(|e| e.to_string())
+    })
+    .await?;
+    let _queue_guard = state
+        .scheduler
+        .acquire_tool_guard(&initial_summary.tool_id)
+        .await;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let aid = account_id.clone();
+    let (summary, cred) = crate::storage::db_call(&db, move |db| {
+        if super::is_migration_frozen(db) {
+            return Err("ERR_MIGRATION_FROZEN".to_string());
+        }
+        db.get_account_credential(&master_key, &aid)
+            .map_err(|e| e.to_string())
+    })
+    .await?;
 
     if crate::providers::canonical_id(&summary.tool_id) != "qoder_cn" {
         return Err(format!(
@@ -450,27 +470,33 @@ pub async fn capture_local_session(
 
     // 合并进既有凭据：保留 Token（查额/签到用），补上 LocalSnapshot（切号用）
     let merged = cred.merge_from(&snapshot);
-    state
-        .db
-        .bind_account_credential(&state.master_key, &summary.id, None, &merged)
-        .map_err(|e| e.to_string())?;
-
-    let _ = state.db.append_action_log_keyed(
-        Some(&summary.id),
-        &summary.tool_id,
-        "import",
-        "success",
-        None,
-        &format!(
-            "ERR_ACCOUNT_SNAPSHOT_CAPTURED|{} / {}",
-            summary.label, summary.uid_masked
-        ),
-        Some("log.msg.import.snapshotCaptured"),
-        Some(&crate::storage::log_params(&[
-            ("label", &summary.label),
-            ("uid", &summary.uid_masked),
-        ])),
-    );
+    let summary_for_bind = summary.clone();
+    crate::storage::db_call(&db, move |db| {
+        if super::is_migration_frozen(db) {
+            return Err("ERR_MIGRATION_FROZEN".to_string());
+        }
+        db.bind_account_credential(&master_key, &summary_for_bind.id, None, &merged)
+            .map_err(|e| e.to_string())?;
+        let _ = db.append_action_log_keyed(
+            Some(&summary_for_bind.id),
+            &summary_for_bind.tool_id,
+            "import",
+            "success",
+            None,
+            &format!(
+                "ERR_ACCOUNT_SNAPSHOT_CAPTURED|{} / {}",
+                summary_for_bind.label, summary_for_bind.uid_masked
+            ),
+            Some("log.msg.import.snapshotCaptured"),
+            Some(&crate::storage::log_params(&[
+                ("label", &summary_for_bind.label),
+                ("uid", &summary_for_bind.uid_masked),
+            ])),
+        );
+        Ok::<(), String>(())
+    })
+    .await?;
+    state.gateway.invalidate_routing_snapshot();
     let _ = app.emit("qwitch://account-updated", &summary.id);
     let _ = app.emit("qwitch://logs-updated", ());
     Ok(())
@@ -757,15 +783,31 @@ pub async fn delete_account(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<(), String> {
+    if super::is_migration_frozen(&state.db) {
+        return Err("ERR_MIGRATION_FROZEN".into());
+    }
     reject_while_switching_in_progress(
         state
             .switching_in_progress
             .load(std::sync::atomic::Ordering::SeqCst),
     )?;
+    let db_meta = Arc::clone(&state.db);
+    let aid_meta = account_id.clone();
+    let initial_summary = crate::storage::db_call(&db_meta, move |db| {
+        db.get_account_summary(&aid_meta).map_err(|e| e.to_string())
+    })
+    .await?;
+    let _queue_guard = state
+        .scheduler
+        .acquire_tool_guard(&initial_summary.tool_id)
+        .await;
     let db = Arc::clone(&state.db);
     let gateway = Arc::clone(&state.gateway);
     let aid = account_id.clone();
-    tokio::task::spawn_blocking(move || {
+    crate::storage::db_call(&db, move |db| {
+        if super::is_migration_frozen(db) {
+            return Err("ERR_MIGRATION_FROZEN".to_string());
+        }
         let summary = db.get_account_summary(&aid).map_err(|e| e.to_string())?;
         db.delete_account(&aid).map_err(|e| e.to_string())?;
         gateway.forget_account(&aid);
@@ -787,8 +829,7 @@ pub async fn delete_account(
         );
         Ok::<(), String>(())
     })
-    .await
-    .map_err(|e| format!("ERR_ACCOUNT_DELETE_FAILED|{e}"))??;
+    .await?;
     let _ = app.emit("qwitch://account-updated", &account_id);
     let _ = app.emit("qwitch://logs-updated", ());
     Ok(())
@@ -1104,6 +1145,14 @@ pub async fn claim_daily_batch(
         let _guard = guard;
         let total_for_terminal = total;
 
+        // 一次批量拉取账号摘要建表，避免下面 panic 兜底与分组排序各自反复单行查库。
+        let summary_by_id: std::collections::HashMap<String, AccountSummary> = db
+            .list_accounts(None)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| (s.id.clone(), s))
+            .collect();
+
         // panic 兜底准备：批次中途 panic 会跳过 run_daily_claim_switch_batch_with_sink
         // 内部的恢复循环（用户被留在临停账号上）。这里在进入批次前独立记录各工具在
         // 登账号，catch_unwind 返回 Err 时尽力切回；正常结束路径不受影响。
@@ -1111,14 +1160,14 @@ pub async fn claim_daily_batch(
             let mut list = Vec::new();
             let mut seen = std::collections::HashSet::new();
             for id in &account_ids {
-                if let Ok(s) = db.get_account_summary(id) {
+                if let Some(s) = summary_by_id.get(id) {
                     let needs_switch = adapters
                         .get(&s.tool_id)
                         .map(|a| a.manifest().capabilities.claim_requires_client_switch)
                         .unwrap_or(false);
                     if needs_switch && seen.insert(s.tool_id.clone()) {
                         if let Ok(Some(active_id)) = db.get_active_account_id(&s.tool_id) {
-                            list.push((s.tool_id, active_id));
+                            list.push((s.tool_id.clone(), active_id));
                         }
                     }
                 }
@@ -1144,15 +1193,14 @@ pub async fn claim_daily_batch(
                 let mut switch_entries: Vec<(String, String)> = Vec::new();
                 let mut network_entries: Vec<(String, String)> = Vec::new();
                 for id in &account_ids {
-                    let (tool_id, needs_switch) = db
-                        .get_account_summary(id)
-                        .ok()
+                    let (tool_id, needs_switch) = summary_by_id
+                        .get(id)
                         .map(|s| {
                             let sw = adapters
                                 .get(&s.tool_id)
                                 .map(|a| a.manifest().capabilities.claim_requires_client_switch)
                                 .unwrap_or(false);
-                            (s.tool_id, sw)
+                            (s.tool_id.clone(), sw)
                         })
                         .unwrap_or_else(|| (String::new(), false));
                     if needs_switch {

@@ -551,6 +551,16 @@ pub(crate) async fn perform_switch_core(
         None
     };
 
+    if super::is_migration_frozen(db) {
+        drop(_refresh_guard);
+        if running {
+            if let Some(exe_path) = exe.as_ref() {
+                let _ = host.launch_client(exe_path, &[]);
+            }
+        }
+        return Err("ERR_MIGRATION_FROZEN".into());
+    }
+
     let _ = app.emit(
         "qwitch://switch-progress",
         SwitchProgressEvent {
@@ -645,7 +655,15 @@ pub(crate) async fn perform_switch_core(
 
         if let Err(e) = host.launch_client(exe_path, &[]) {
             let note = restore_session_note(adapter, host.as_ref(), &backup).await;
-            let msg = format!("ERR_SWITCH_LAUNCH_FAILED|{note} / {e}");
+            let relaunch_note = if running {
+                match host.launch_client(exe_path, &[]) {
+                    Ok(()) => format!(" / {}", "ERR_SWITCH_RELAUNCH_OK"),
+                    Err(re) => format!(" / ERR_SWITCH_RELAUNCH_FAILED|{re}"),
+                }
+            } else {
+                String::new()
+            };
+            let msg = format!("ERR_SWITCH_LAUNCH_FAILED|{note}{relaunch_note} / {e}");
             log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &msg);
             return Err(msg);
         }

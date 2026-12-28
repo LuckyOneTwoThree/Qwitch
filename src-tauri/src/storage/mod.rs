@@ -51,6 +51,60 @@ fn incoming_codearts_isolated(envelope: &CredentialEnvelope) -> bool {
     }
 }
 
+/// 把「独立授权」标记写入凭据：Token 形态写 extra，LocalSnapshot 形态补标记文件。
+fn inject_codearts_isolated_marker(envelope: &mut CredentialEnvelope, authorized_at: &str) {
+    if envelope.tool_id != "codearts" {
+        return;
+    }
+    match &mut envelope.payload {
+        CredentialPayload::Token { extra, .. } => {
+            extra.insert(
+                CODEARTS_MODE_EXTRA_KEY.to_string(),
+                "isolated_oauth".to_string(),
+            );
+        }
+        CredentialPayload::LocalSnapshot { files } => {
+            if !files.contains_key(ISOLATED_OAUTH_MARKER_FILE) {
+                use base64::Engine as _;
+                let marker = serde_json::json!({
+                    "mode": "isolated_oauth",
+                    "authorized_at": authorized_at,
+                });
+                if let Ok(bytes) = serde_json::to_vec(&marker) {
+                    files.insert(
+                        ISOLATED_OAUTH_MARKER_FILE.to_string(),
+                        base64::engine::general_purpose::STANDARD.encode(bytes),
+                    );
+                }
+            }
+        }
+        CredentialPayload::Cookies { .. } => {}
+    }
+}
+
+/// 把「同厂商成员在号池里的模型列表」按池合并：模型取并集，tier 取池内优先级最高的成员。
+///
+/// 输入按 `(pool_id, priority)` 升序，因此每个池的第一行就是该池最高优先级成员。
+pub(super) fn group_pool_member_rows(
+    rows: Vec<(String, String, String)>,
+) -> Vec<(String, Vec<String>, String)> {
+    let mut grouped: Vec<(String, Vec<String>, String)> = Vec::new();
+    for (pool_id, models_json, tier) in rows {
+        let models: Vec<String> = serde_json::from_str(&models_json).unwrap_or_default();
+        match grouped.last_mut() {
+            Some(last) if last.0 == pool_id => {
+                for model in models {
+                    if !last.1.contains(&model) {
+                        last.1.push(model);
+                    }
+                }
+            }
+            _ => grouped.push((pool_id, models, tier)),
+        }
+    }
+    grouped
+}
+
 /// 从凭据内容推导码道鉴权模式，写入 `accounts.codearts_mode` 缓存列。
 ///
 /// 非码道账号返回 `None`；码道账号返回 `isolated_oauth` 或 `client_readonly`。
@@ -720,21 +774,8 @@ impl QwitchDatabase {
                 // 码道：本机快照 + OAuth 授权重新导入时，合并会保留快照形态，
                 // 「独立授权」标记只存在于 incoming 的 extra 里；不补回来账号会一直是
                 // 只读凭据（不参与网关），用户会以为授权没生效。
-                if merged.tool_id == "codearts" && incoming_codearts_isolated(envelope) {
-                    if let CredentialPayload::LocalSnapshot { files } = &mut merged.payload {
-                        if !files.contains_key(ISOLATED_OAUTH_MARKER_FILE) {
-                            let marker = serde_json::json!({
-                                "mode": "isolated_oauth",
-                                "authorized_at": now,
-                            });
-                            if let Ok(bytes) = serde_json::to_vec(&marker) {
-                                files.insert(ISOLATED_OAUTH_MARKER_FILE.to_string(), {
-                                    use base64::Engine as _;
-                                    base64::engine::general_purpose::STANDARD.encode(bytes)
-                                });
-                            }
-                        }
-                    }
+                if incoming_codearts_isolated(envelope) {
+                    inject_codearts_isolated_marker(&mut merged, &now);
                 }
                 let uid_masked = crypto::mask_uid(&merged.uid);
                 let email_masked = merged.display_email.as_deref().map(crypto::mask_email);
@@ -882,22 +923,7 @@ impl QwitchDatabase {
                     .collect::<Result<Vec<_>, _>>()?;
                 drop(pool_stmt);
 
-                let mut grouped: Vec<(String, Vec<String>, String)> = Vec::new();
-                for (pool_id, models_json, tier) in pool_rows {
-                    let models: Vec<String> =
-                        serde_json::from_str(&models_json).unwrap_or_default();
-                    match grouped.last_mut() {
-                        Some(last) if last.0 == pool_id => {
-                            for model in models {
-                                if !last.1.contains(&model) {
-                                    last.1.push(model);
-                                }
-                            }
-                        }
-                        _ => grouped.push((pool_id, models, tier)),
-                    }
-                }
-                for (pool_id, models, tier) in grouped {
+                for (pool_id, models, tier) in group_pool_member_rows(pool_rows) {
                     let max_prio: i64 = tx.query_row(
                         "SELECT COALESCE(MAX(priority), 0) FROM pool_members WHERE pool_id = ?1",
                         params![pool_id],
@@ -1017,21 +1043,8 @@ impl QwitchDatabase {
 
         let incoming_isolated = incoming_codearts_isolated(incoming);
         let mut merged = old_env.merge_from(incoming);
-        if merged.tool_id == "codearts" && incoming_isolated {
-            if let CredentialPayload::LocalSnapshot { files } = &mut merged.payload {
-                if !files.contains_key(ISOLATED_OAUTH_MARKER_FILE) {
-                    let marker = serde_json::json!({
-                        "mode": "isolated_oauth",
-                        "authorized_at": now,
-                    });
-                    if let Ok(bytes) = serde_json::to_vec(&marker) {
-                        files.insert(ISOLATED_OAUTH_MARKER_FILE.to_string(), {
-                            use base64::Engine as _;
-                            base64::engine::general_purpose::STANDARD.encode(bytes)
-                        });
-                    }
-                }
-            }
+        if incoming_isolated {
+            inject_codearts_isolated_marker(&mut merged, &now);
         }
         let uid_hash = crypto::compute_uid_hash_hmac(master_key, &merged.tool_id, &merged.uid);
 

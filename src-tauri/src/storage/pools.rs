@@ -1,7 +1,5 @@
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{Datelike, Utc};
 use rusqlite::{params, OptionalExtension};
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -10,11 +8,12 @@ use crate::domain::{
     default_channel_for_tool, default_model_options_for_tool, format_scoped_model_id,
     normalize_canonical_model_id, split_scoped_model_id, sync_pool_model_policies, AccountPool,
     AccountStatus, AffinityMode, AgentBindingOptions, AgentBindingStatus, AgentId,
-    CodeArtsAuthMode, CreatePoolInput, CreatePoolMemberInput, CredentialPayload, MemberTier,
-    PoolMember, PoolModelPolicy, PoolStrategy, RoutingAttempt, RoutingTraceItem,
-    RoutingTraceStatus, TargetAgentId, UpdatePoolPatch, UpstreamAccountCandidate,
-    UpstreamModelOption, WireProtocolKind,
+    CodeArtsAuthMode, CreatePoolInput, MemberTier, PoolMember, PoolModelPolicy, PoolStrategy,
+    RoutingAttempt, RoutingTraceItem, RoutingTraceStatus, TargetAgentId, UpdatePoolPatch,
+    UpstreamAccountCandidate, UpstreamModelOption, WireProtocolKind,
 };
+#[cfg(test)]
+use crate::domain::{CreatePoolMemberInput, CredentialPayload};
 use crate::storage::model_discovery::load_magpie_provider_models;
 use crate::storage::{crypto, QwitchDatabase, StorageError};
 
@@ -54,12 +53,6 @@ pub struct RestoredStashFile {
     pub file_path: String,
     pub original_existed: bool,
     pub original_content: Option<Vec<u8>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct IsolatedOauthMarker {
-    mode: String,
-    authorized_at: String,
 }
 
 fn slugify_pool_name(name: &str) -> String {
@@ -142,22 +135,6 @@ pub fn binding_status_to_str(s: AgentBindingStatus) -> &'static str {
         AgentBindingStatus::NeedsRestart => "needs_restart",
         AgentBindingStatus::PausedEmptyPlan => "paused_empty_plan",
         AgentBindingStatus::Unbound => "unbound",
-    }
-}
-
-fn parse_protocol(raw: &str) -> WireProtocolKind {
-    match raw {
-        "anthropic_messages" => WireProtocolKind::AnthropicMessages,
-        "openai_responses" => WireProtocolKind::OpenaiResponses,
-        _ => WireProtocolKind::OpenaiChat,
-    }
-}
-
-fn protocol_to_str(p: WireProtocolKind) -> &'static str {
-    match p {
-        WireProtocolKind::OpenaiChat => "openai_chat",
-        WireProtocolKind::AnthropicMessages => "anthropic_messages",
-        WireProtocolKind::OpenaiResponses => "openai_responses",
     }
 }
 
@@ -265,23 +242,6 @@ pub(crate) fn attempts_json_for_storage(
 }
 
 impl QwitchDatabase {
-    pub fn detect_codearts_auth_mode(&self, account_id: &str) -> CodeArtsAuthMode {
-        let conn = self.conn();
-        let mode: Option<String> = conn
-            .query_row(
-                "SELECT codearts_mode FROM accounts WHERE id = ?1",
-                params![account_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten();
-        match mode.as_deref() {
-            Some("isolated_oauth") => CodeArtsAuthMode::IsolatedOauth,
-            _ => CodeArtsAuthMode::ClientReadonly,
-        }
-    }
-
     /// 一次性读取全部码道账号的鉴权模式缓存，避免逐账号查库/解密。
     fn codearts_auth_modes(&self) -> Result<HashMap<String, CodeArtsAuthMode>, StorageError> {
         let conn = self.conn();
@@ -302,47 +262,6 @@ impl QwitchDatabase {
             modes.insert(id, parsed);
         }
         Ok(modes)
-    }
-
-    pub fn authorize_codearts_isolated(
-        &self,
-        master_key: &[u8; 32],
-        account_id: &str,
-    ) -> Result<(), StorageError> {
-        let (summary, mut env) = self.get_account_credential(master_key, account_id)?;
-        if summary.tool_id != "codearts" {
-            return Err(StorageError::Validation(
-                "ERR_CODEARTS_OAUTH_ISOLATION_REQUIRED".into(),
-            ));
-        }
-        match &mut env.payload {
-            CredentialPayload::Token { extra, .. } => {
-                extra.insert("codearts_mode".into(), "isolated_oauth".into());
-            }
-            CredentialPayload::LocalSnapshot { files } => {
-                let marker = IsolatedOauthMarker {
-                    mode: "isolated_oauth".into(),
-                    authorized_at: Utc::now().to_rfc3339(),
-                };
-                let bytes = serde_json::to_vec(&marker)?;
-                files.insert("isolated_oauth.json".into(), BASE64.encode(bytes));
-            }
-            CredentialPayload::Cookies { .. } => {
-                return Err(StorageError::Validation(
-                    "ERR_COOKIE_CREDENTIAL_NO_OAUTH_ISOLATION".into(),
-                ));
-            }
-        }
-
-        let aad = crypto::credential_aad(&summary.tool_id, account_id);
-        let blob = crypto::encrypt_credential(master_key, &aad, &env)?;
-        let now = Utc::now().to_rfc3339();
-        let conn = self.conn();
-        conn.execute(
-            "UPDATE accounts SET encrypted_credential = ?1, is_active_on_client = 0, updated_at = ?2, codearts_mode = 'isolated_oauth' WHERE id = ?3",
-            params![blob, now, account_id],
-        )?;
-        Ok(())
     }
 
     /// 写入账号的**实时探测**模型缓存。
@@ -406,16 +325,6 @@ impl QwitchDatabase {
             params![account_id, tool_id, json, now],
         )?;
         Ok(models.len())
-    }
-
-    /// 清空某账号的模型缓存（实时或人工），回到工具级兜底目录。
-    pub fn clear_account_models(&self, account_id: &str) -> Result<(), StorageError> {
-        let conn = self.conn();
-        conn.execute(
-            "DELETE FROM account_discovered_models WHERE account_id = ?1",
-            params![account_id],
-        )?;
-        Ok(())
     }
 
     /// 启动/启网关预热：把库里持久化过的所有可用模型清单（含超 12h UI 缓存 TTL 的记录）
@@ -1673,84 +1582,6 @@ impl QwitchDatabase {
         Ok(())
     }
 
-    pub fn toggle_pool_enabled(&self, pool_id: &str) -> Result<bool, StorageError> {
-        let now = Utc::now().to_rfc3339();
-        let conn = self.conn();
-        let current: Option<i64> = conn
-            .query_row(
-                "SELECT enabled FROM account_pools WHERE id = ?1",
-                params![pool_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(curr) = current else {
-            return Err(StorageError::NotFound(pool_id.to_string()));
-        };
-        let next = curr == 0;
-        conn.execute(
-            "UPDATE account_pools SET enabled = ?1, updated_at = ?2 WHERE id = ?3",
-            params![next as i64, now, pool_id],
-        )?;
-        Ok(next)
-    }
-
-    pub fn reorder_pool_member(
-        &self,
-        pool_id: &str,
-        member_id: &str,
-        direction: &str,
-    ) -> Result<(), StorageError> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT id FROM pool_members WHERE pool_id = ?1 ORDER BY priority ASC, id ASC",
-        )?;
-        let mut ids: Vec<String> = stmt
-            .query_map(params![pool_id], |r| r.get(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        drop(stmt);
-        let Some(idx) = ids.iter().position(|id| id == member_id) else {
-            return Err(StorageError::NotFound(member_id.to_string()));
-        };
-        let target_idx = if direction == "up" {
-            idx.checked_sub(1)
-        } else if idx + 1 < ids.len() {
-            Some(idx + 1)
-        } else {
-            None
-        };
-        if let Some(tidx) = target_idx {
-            ids.swap(idx, tidx);
-            let tx = conn.unchecked_transaction()?;
-            for (i, id) in ids.iter().enumerate() {
-                tx.execute(
-                    "UPDATE pool_members SET priority = ?1 WHERE id = ?2",
-                    params![(i + 1) as i64, id],
-                )?;
-            }
-            tx.commit()?;
-        }
-        Ok(())
-    }
-
-    pub fn toggle_pool_member(&self, pool_id: &str, member_id: &str) -> Result<(), StorageError> {
-        let conn = self.conn();
-        let current: Option<i64> = conn
-            .query_row(
-                "SELECT enabled FROM pool_members WHERE id = ?1 AND pool_id = ?2",
-                params![member_id, pool_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(curr) = current else {
-            return Err(StorageError::NotFound(member_id.to_string()));
-        };
-        conn.execute(
-            "UPDATE pool_members SET enabled = ?1 WHERE id = ?2",
-            params![(curr == 0) as i64, member_id],
-        )?;
-        Ok(())
-    }
-
     fn resync_pool_policies_locked(
         conn: &rusqlite::Connection,
         pool_id: &str,
@@ -1817,168 +1648,7 @@ impl QwitchDatabase {
         Ok(())
     }
 
-    pub fn toggle_pool_member_model(
-        &self,
-        pool_id: &str,
-        member_id: &str,
-        model_id: &str,
-    ) -> Result<(), StorageError> {
-        let conn = self.conn();
-        let row: Option<(String, String)> = conn
-            .query_row(
-                "SELECT pm.supported_models_json, a.tool_id
-                 FROM pool_members pm
-                 JOIN accounts a ON a.id = pm.account_id
-                 WHERE pm.id = ?1 AND pm.pool_id = ?2",
-                params![member_id, pool_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let Some((raw_json, tool_id)) = row else {
-            return Err(StorageError::NotFound(member_id.to_string()));
-        };
-        let norm_id = normalize_canonical_model_id(&tool_id, model_id);
-        let mut seen = HashSet::new();
-        let mut models: Vec<String> = serde_json::from_str::<Vec<String>>(&raw_json)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|m| normalize_canonical_model_id(&tool_id, &m))
-            .filter(|m| seen.insert(m.clone()))
-            .collect();
-        if let Some(pos) = models.iter().position(|m| m == &norm_id) {
-            if models.len() <= 1 {
-                return Err(StorageError::Validation("ERR_MEMBER_NEEDS_MODEL".into()));
-            }
-            models.remove(pos);
-        } else {
-            models.push(norm_id);
-        }
-        let tx = conn.unchecked_transaction()?;
-        tx.execute(
-            "UPDATE pool_members SET supported_models_json = ?1 WHERE id = ?2",
-            params![serde_json::to_string(&models)?, member_id],
-        )?;
-        Self::resync_pool_policies_locked(&tx, pool_id)?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub fn update_pool_member_tier(
-        &self,
-        pool_id: &str,
-        member_id: &str,
-        tier: MemberTier,
-    ) -> Result<(), StorageError> {
-        let conn = self.conn();
-        let tool_id: Option<String> = conn
-            .query_row(
-                "SELECT a.tool_id FROM pool_members pm
-                 JOIN accounts a ON a.id = pm.account_id
-                 WHERE pm.id = ?1 AND pm.pool_id = ?2",
-                params![member_id, pool_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(tid) = tool_id else {
-            return Err(StorageError::NotFound(member_id.to_string()));
-        };
-        if tid == "custom_api_key" && tier != MemberTier::T3Fallback {
-            return Err(StorageError::Validation(
-                "ERR_API_MEMBER_TIER_LOCKED".into(),
-            ));
-        }
-        conn.execute(
-            "UPDATE pool_members SET tier = ?1 WHERE id = ?2",
-            params![tier.as_str(), member_id],
-        )?;
-        Ok(())
-    }
-
-    pub fn toggle_pool_model_enabled(
-        &self,
-        pool_id: &str,
-        model_id: &str,
-    ) -> Result<(), StorageError> {
-        let conn = self.conn();
-        let current: Option<i64> = conn
-            .query_row(
-                "SELECT enabled FROM pool_model_policies WHERE pool_id = ?1 AND model_id = ?2",
-                params![pool_id, model_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        match current {
-            Some(curr) => {
-                conn.execute(
-                    "UPDATE pool_model_policies SET enabled = ?1 WHERE pool_id = ?2 AND model_id = ?3",
-                    params![(curr == 0) as i64, pool_id, model_id],
-                )?;
-            }
-            None => {
-                // 该模型来自成员 supported_models 但尚无显式 policy 行（list_pools 内存合成、
-                // 默认视为开启）。首次切换时补一条 disabled 行落库，避免「可见不可切」。
-                conn.execute(
-                    "INSERT INTO pool_model_policies (pool_id, model_id, enabled, fallback_model_id, claude_alias_id)
-                     VALUES (?1, ?2, 0, NULL, NULL)",
-                    params![pool_id, model_id],
-                )?;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn set_pool_model_thinking(
-        &self,
-        pool_id: &str,
-        model_id: &str,
-        default_thinking: Option<&str>,
-    ) -> Result<(), StorageError> {
-        let conn = self.conn();
-        let affected = conn.execute(
-            "UPDATE pool_model_policies SET default_thinking = ?1 WHERE pool_id = ?2 AND model_id = ?3",
-            params![default_thinking, pool_id, model_id],
-        )?;
-        if affected == 0 {
-            // 影子 policy 尚未落库：插入一行（enabled=1）并写入默认思考档
-            conn.execute(
-                "INSERT INTO pool_model_policies (pool_id, model_id, enabled, fallback_model_id, claude_alias_id, default_thinking)
-                 VALUES (?1, ?2, 1, NULL, NULL, ?3)",
-                params![pool_id, model_id, default_thinking],
-            )?;
-        }
-        Ok(())
-    }
-
-    pub fn set_pool_model_fallback(
-        &self,
-        pool_id: &str,
-        model_id: &str,
-        fallback_model_id: Option<&str>,
-    ) -> Result<(), StorageError> {
-        let conn = self.conn();
-        let affected = conn.execute(
-            "UPDATE pool_model_policies SET fallback_model_id = ?1 WHERE pool_id = ?2 AND model_id = ?3",
-            params![fallback_model_id, pool_id, model_id],
-        )?;
-        if affected == 0 {
-            // 影子 policy 尚未落库：插入一行（enabled=1）并写入 fallback，避免 NotFound
-            conn.execute(
-                "INSERT INTO pool_model_policies (pool_id, model_id, enabled, fallback_model_id, claude_alias_id)
-                 VALUES (?1, ?2, 1, ?3, NULL)",
-                params![pool_id, model_id, fallback_model_id],
-            )?;
-        }
-        Ok(())
-    }
-
-    pub fn clear_agent_dedicated_pool_models(
-        &self,
-        agent_id: TargetAgentId,
-    ) -> Result<(), StorageError> {
-        self.clear_agent_dedicated_pool_models_for(&AgentId::from(agent_id))
-    }
-
-    pub fn clear_agent_dedicated_pool_models_for(
+    fn clear_agent_dedicated_pool_models_for(
         &self,
         agent_id: &AgentId,
     ) -> Result<(), StorageError> {
@@ -2006,20 +1676,6 @@ impl QwitchDatabase {
         self.ensure_agent_dedicated_pool_for(master_key, &AgentId::from(agent_id), agent_name)
     }
 
-    /// 仅确保 Agent 专属号池存在，不把未绑定的 Agent 静默标记为已绑定。
-    pub fn ensure_agent_dedicated_pool_without_binding(
-        &self,
-        master_key: &[u8; 32],
-        agent_id: TargetAgentId,
-    ) -> Result<(String, StoredAgentBinding), StorageError> {
-        let agent_name = Self::builtin_agent_display_name(agent_id);
-        self.ensure_agent_dedicated_pool_without_binding_for(
-            master_key,
-            &AgentId::from(agent_id),
-            agent_name,
-        )
-    }
-
     fn builtin_agent_display_name(agent_id: TargetAgentId) -> &'static str {
         match agent_id {
             TargetAgentId::ClaudeDesktop => "ERR_POOL_AGENT_CLAUDE_DESKTOP",
@@ -2034,23 +1690,13 @@ impl QwitchDatabase {
 
     /// 与 [`ensure_agent_dedicated_pool`] 相同，但接受开放 AgentId，
     /// 供外部 Ingress 插件复用专属号池与模型方案能力。
-    pub fn ensure_agent_dedicated_pool_for(
+    fn ensure_agent_dedicated_pool_for(
         &self,
         master_key: &[u8; 32],
         agent_id: &AgentId,
         agent_name: &str,
     ) -> Result<(String, StoredAgentBinding), StorageError> {
         self.ensure_agent_dedicated_pool_for_inner(master_key, agent_id, agent_name, true)
-    }
-
-    /// 与 [`ensure_agent_dedicated_pool_for`] 相同，但当 Agent 尚未绑定时不自动挂载/写入绑定记录。
-    pub fn ensure_agent_dedicated_pool_without_binding_for(
-        &self,
-        master_key: &[u8; 32],
-        agent_id: &AgentId,
-        agent_name: &str,
-    ) -> Result<(String, StoredAgentBinding), StorageError> {
-        self.ensure_agent_dedicated_pool_for_inner(master_key, agent_id, agent_name, false)
     }
 
     fn ensure_agent_dedicated_pool_for_inner(
@@ -2309,16 +1955,6 @@ impl QwitchDatabase {
         Ok((dedicated_id, binding))
     }
 
-    pub fn set_pool_tool_models(
-        &self,
-        master_key: &[u8; 32],
-        pool_id: &str,
-        tool_id: &str,
-        model_ids: &[String],
-    ) -> Result<(), StorageError> {
-        self.set_pool_tool_models_with_reenable(master_key, pool_id, tool_id, model_ids, false)
-    }
-
     pub fn set_pool_tool_models_with_reenable(
         &self,
         master_key: &[u8; 32],
@@ -2458,47 +2094,6 @@ impl QwitchDatabase {
                 "UPDATE account_pools SET updated_at = ?1 WHERE id = ?2",
                 params![now, pool_id],
             )?;
-        }
-
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// 清理「已解绑但仍残留旧模型」的 Agent 专属池，以及不可路由工具 `doubaowork` 的残留策略，
-    /// 避免重新为该 Agent 勾选 1 个工具的模型时，把休眠池里其他工具的旧模型一并带出。
-    pub fn cleanup_unbound_dedicated_pools(&self) -> Result<(), StorageError> {
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
-
-        let mut stmt = tx.prepare("SELECT id FROM account_pools WHERE id LIKE 'pool-agent-%'")?;
-        let pool_ids: Vec<String> = stmt
-            .query_map([], |r| r.get(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        drop(stmt);
-
-        for pool_id in pool_ids {
-            let agent_id = pool_id.trim_start_matches("pool-agent-");
-            let mounted_raw: Option<String> = tx
-                .query_row(
-                    "SELECT mounted_pool_ids_json FROM agent_bindings WHERE agent_id = ?1",
-                    params![agent_id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let is_unbound = mounted_raw
-                .as_deref()
-                .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
-                .is_none_or(|list| list.is_empty());
-            if is_unbound {
-                tx.execute(
-                    "UPDATE pool_members SET supported_models_json = '[]' WHERE pool_id = ?1",
-                    params![pool_id],
-                )?;
-                tx.execute(
-                    "DELETE FROM pool_model_policies WHERE pool_id = ?1",
-                    params![pool_id],
-                )?;
-            }
         }
 
         tx.commit()?;
@@ -2649,127 +2244,6 @@ impl QwitchDatabase {
                 }
             }
         }
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub fn add_members_to_pool(
-        &self,
-        master_key: &[u8; 32],
-        pool_id: &str,
-        items: &[CreatePoolMemberInput],
-    ) -> Result<(), StorageError> {
-        let candidates = self.list_upstream_candidates(master_key)?;
-        let candidate_map: HashMap<String, UpstreamAccountCandidate> = candidates
-            .into_iter()
-            .map(|c| (c.account_id.clone(), c))
-            .collect();
-
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
-        let max_prio: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(priority), 0) FROM pool_members WHERE pool_id = ?1",
-            params![pool_id],
-            |r| r.get(0),
-        )?;
-        let mut next_prio = max_prio + 1;
-
-        for item in items {
-            let Some(cand) = candidate_map.get(&item.account_id) else {
-                continue;
-            };
-            // 同上：只读凭据可入池，但不会被主动刷新
-            let incoming_models: Vec<String> = if item.supported_models.is_empty() {
-                cand.default_models.clone()
-            } else {
-                let mut seen = HashSet::new();
-                item.supported_models
-                    .iter()
-                    .map(|m| normalize_canonical_model_id(&cand.tool_id, m))
-                    .filter(|m| seen.insert(m.clone()))
-                    .collect()
-            };
-
-            let existing: Option<(String, String)> = tx
-                .query_row(
-                    "SELECT id, supported_models_json FROM pool_members WHERE pool_id = ?1 AND account_id = ?2",
-                    params![pool_id, item.account_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-
-            if let Some((mid, raw_json)) = existing {
-                let mut merged: Vec<String> = serde_json::from_str(&raw_json).unwrap_or_default();
-                for m in incoming_models {
-                    if !merged.contains(&m) {
-                        merged.push(m);
-                    }
-                }
-                tx.execute(
-                    "UPDATE pool_members SET supported_models_json = ?1 WHERE id = ?2",
-                    params![serde_json::to_string(&merged)?, mid],
-                )?;
-            } else {
-                let mid = format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]);
-                let tier = if cand.tool_id == "custom_api_key" {
-                    MemberTier::T3Fallback
-                } else {
-                    item.tier
-                };
-                tx.execute(
-                    "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
-                    params![
-                        mid,
-                        pool_id,
-                        item.account_id,
-                        serde_json::to_string(&incoming_models)?,
-                        tier.as_str(),
-                        next_prio
-                    ],
-                )?;
-                next_prio += 1;
-            }
-        }
-
-        Self::resync_pool_policies_locked(&tx, pool_id)?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub fn remove_pool_member(&self, pool_id: &str, member_id: &str) -> Result<(), StorageError> {
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
-        let affected = tx.execute(
-            "DELETE FROM pool_members WHERE id = ?1 AND pool_id = ?2",
-            params![member_id, pool_id],
-        )?;
-        if affected == 0 {
-            return Err(StorageError::NotFound(member_id.to_string()));
-        }
-        let remaining: Vec<String> = {
-            let mut stmt = tx.prepare(
-                "SELECT id FROM pool_members WHERE pool_id = ?1 ORDER BY priority ASC, id ASC",
-            )?;
-            let rows = stmt
-                .query_map(params![pool_id], |r| r.get(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            rows
-        };
-        for (i, id) in remaining.iter().enumerate() {
-            tx.execute(
-                "UPDATE pool_members SET priority = ?1 WHERE id = ?2",
-                params![(i + 1) as i64, id],
-            )?;
-        }
-        // 池内已无成员时自动禁用，避免 Agent 挂载一个永不可能成功的空池
-        if remaining.is_empty() {
-            tx.execute(
-                "UPDATE account_pools SET enabled = 0 WHERE id = ?1",
-                params![pool_id],
-            )?;
-        }
-        Self::resync_pool_policies_locked(&tx, pool_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -3016,8 +2490,8 @@ impl QwitchDatabase {
                 trace.agent_id.as_str(),
                 trace.pool_id,
                 trace.pool_name,
-                protocol_to_str(trace.incoming_protocol),
-                protocol_to_str(trace.upstream_protocol),
+                trace.incoming_protocol.as_str(),
+                trace.upstream_protocol.as_str(),
                 trace.requested_model,
                 trace.final_account_label,
                 trace.final_account_id,
@@ -3052,43 +2526,6 @@ impl QwitchDatabase {
                 [],
             );
         }
-        Ok(())
-    }
-
-    /// 流式请求的用量是「转发过程中才知道」的：trace 先落库（total_tokens=0），
-    /// 结束时再按上游给的 usage 回填一次。
-    pub fn update_trace_tokens(
-        &self,
-        trace_id: &str,
-        total_tokens: u64,
-    ) -> Result<(), StorageError> {
-        let conn = self.conn();
-        conn.execute(
-            "UPDATE gateway_request_logs SET total_tokens = ?1 WHERE trace_id = ?2",
-            params![total_tokens as i64, trace_id],
-        )?;
-        Ok(())
-    }
-
-    /// 流式请求的最终状态同样是「转发过程中才知道」的：trace 在首字节后按成功落库，
-    /// 若上游中途断开/超时/超限，必须在结束时改记失败并回填 attempts（否则观测页会把
-    /// 被截断的请求统计成成功）。
-    pub fn update_trace_status(
-        &self,
-        trace_id: &str,
-        status: RoutingTraceStatus,
-        attempts: &[RoutingAttempt],
-    ) -> Result<(), StorageError> {
-        let status_str = match status {
-            RoutingTraceStatus::Success => "success",
-            RoutingTraceStatus::FailoverSuccess => "failover_success",
-            RoutingTraceStatus::Failed => "failed",
-        };
-        let conn = self.conn();
-        conn.execute(
-            "UPDATE gateway_request_logs SET status = ?1, attempts_json = ?2 WHERE trace_id = ?3",
-            params![status_str, attempts_json_for_storage(attempts)?, trace_id],
-        )?;
         Ok(())
     }
 
@@ -3147,8 +2584,8 @@ impl QwitchDatabase {
                     agent_id,
                     pool_id: r.get(3)?,
                     pool_name: r.get(4)?,
-                    incoming_protocol: parse_protocol(&r.get::<_, String>(5)?),
-                    upstream_protocol: parse_protocol(&r.get::<_, String>(6)?),
+                    incoming_protocol: WireProtocolKind::from_str_lossy(&r.get::<_, String>(5)?),
+                    upstream_protocol: WireProtocolKind::from_str_lossy(&r.get::<_, String>(6)?),
                     requested_model: r.get(7)?,
                     final_account_label: r.get(8)?,
                     final_account_id: r.get(9)?,
@@ -3175,6 +2612,359 @@ impl QwitchDatabase {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+}
+
+#[cfg(test)]
+impl QwitchDatabase {
+    pub fn detect_codearts_auth_mode(&self, account_id: &str) -> CodeArtsAuthMode {
+        let conn = self.conn();
+        let mode: Option<String> = conn
+            .query_row(
+                "SELECT codearts_mode FROM accounts WHERE id = ?1",
+                params![account_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        match mode.as_deref() {
+            Some("isolated_oauth") => CodeArtsAuthMode::IsolatedOauth,
+            _ => CodeArtsAuthMode::ClientReadonly,
+        }
+    }
+
+    pub fn authorize_codearts_isolated(
+        &self,
+        master_key: &[u8; 32],
+        account_id: &str,
+    ) -> Result<(), StorageError> {
+        let (summary, mut env) = self.get_account_credential(master_key, account_id)?;
+        if summary.tool_id != "codearts" {
+            return Err(StorageError::Validation(
+                "ERR_CODEARTS_OAUTH_ISOLATION_REQUIRED".into(),
+            ));
+        }
+        if matches!(env.payload, CredentialPayload::Cookies { .. }) {
+            return Err(StorageError::Validation(
+                "ERR_COOKIE_CREDENTIAL_NO_OAUTH_ISOLATION".into(),
+            ));
+        }
+        let now = Utc::now().to_rfc3339();
+        super::inject_codearts_isolated_marker(&mut env, &now);
+
+        let aad = crypto::credential_aad(&summary.tool_id, account_id);
+        let blob = crypto::encrypt_credential(master_key, &aad, &env)?;
+        let conn = self.conn();
+        conn.execute(
+            "UPDATE accounts SET encrypted_credential = ?1, is_active_on_client = 0, updated_at = ?2, codearts_mode = 'isolated_oauth' WHERE id = ?3",
+            params![blob, now, account_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_pool_member_tier(
+        &self,
+        pool_id: &str,
+        member_id: &str,
+        tier: MemberTier,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn();
+        let tool_id: Option<String> = conn
+            .query_row(
+                "SELECT a.tool_id FROM pool_members pm
+                 JOIN accounts a ON a.id = pm.account_id
+                 WHERE pm.id = ?1 AND pm.pool_id = ?2",
+                params![member_id, pool_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(tid) = tool_id else {
+            return Err(StorageError::NotFound(member_id.to_string()));
+        };
+        if tid == "custom_api_key" && tier != MemberTier::T3Fallback {
+            return Err(StorageError::Validation(
+                "ERR_API_MEMBER_TIER_LOCKED".into(),
+            ));
+        }
+        conn.execute(
+            "UPDATE pool_members SET tier = ?1 WHERE id = ?2",
+            params![tier.as_str(), member_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn toggle_pool_model_enabled(
+        &self,
+        pool_id: &str,
+        model_id: &str,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn();
+        let current: Option<i64> = conn
+            .query_row(
+                "SELECT enabled FROM pool_model_policies WHERE pool_id = ?1 AND model_id = ?2",
+                params![pool_id, model_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match current {
+            Some(curr) => {
+                conn.execute(
+                    "UPDATE pool_model_policies SET enabled = ?1 WHERE pool_id = ?2 AND model_id = ?3",
+                    params![(curr == 0) as i64, pool_id, model_id],
+                )?;
+            }
+            None => {
+                // 该模型来自成员 supported_models 但尚无显式 policy 行（list_pools 内存合成、
+                // 默认视为开启）。首次切换时补一条 disabled 行落库，避免「可见不可切」。
+                conn.execute(
+                    "INSERT INTO pool_model_policies (pool_id, model_id, enabled, fallback_model_id, claude_alias_id)
+                     VALUES (?1, ?2, 0, NULL, NULL)",
+                    params![pool_id, model_id],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_pool_model_thinking(
+        &self,
+        pool_id: &str,
+        model_id: &str,
+        default_thinking: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn();
+        let affected = conn.execute(
+            "UPDATE pool_model_policies SET default_thinking = ?1 WHERE pool_id = ?2 AND model_id = ?3",
+            params![default_thinking, pool_id, model_id],
+        )?;
+        if affected == 0 {
+            // 影子 policy 尚未落库：插入一行（enabled=1）并写入默认思考档
+            conn.execute(
+                "INSERT INTO pool_model_policies (pool_id, model_id, enabled, fallback_model_id, claude_alias_id, default_thinking)
+                 VALUES (?1, ?2, 1, NULL, NULL, ?3)",
+                params![pool_id, model_id, default_thinking],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn set_pool_model_fallback(
+        &self,
+        pool_id: &str,
+        model_id: &str,
+        fallback_model_id: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn();
+        let affected = conn.execute(
+            "UPDATE pool_model_policies SET fallback_model_id = ?1 WHERE pool_id = ?2 AND model_id = ?3",
+            params![fallback_model_id, pool_id, model_id],
+        )?;
+        if affected == 0 {
+            // 影子 policy 尚未落库：插入一行（enabled=1）并写入 fallback，避免 NotFound
+            conn.execute(
+                "INSERT INTO pool_model_policies (pool_id, model_id, enabled, fallback_model_id, claude_alias_id)
+                 VALUES (?1, ?2, 1, ?3, NULL)",
+                params![pool_id, model_id, fallback_model_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// 仅确保 Agent 专属号池存在，不把未绑定的 Agent 静默标记为已绑定。
+    pub fn ensure_agent_dedicated_pool_without_binding(
+        &self,
+        master_key: &[u8; 32],
+        agent_id: TargetAgentId,
+    ) -> Result<(String, StoredAgentBinding), StorageError> {
+        let agent_name = Self::builtin_agent_display_name(agent_id);
+        self.ensure_agent_dedicated_pool_without_binding_for(
+            master_key,
+            &AgentId::from(agent_id),
+            agent_name,
+        )
+    }
+
+    /// 与 [`ensure_agent_dedicated_pool_for`] 相同，但当 Agent 尚未绑定时不自动挂载/写入绑定记录。
+    pub fn ensure_agent_dedicated_pool_without_binding_for(
+        &self,
+        master_key: &[u8; 32],
+        agent_id: &AgentId,
+        agent_name: &str,
+    ) -> Result<(String, StoredAgentBinding), StorageError> {
+        self.ensure_agent_dedicated_pool_for_inner(master_key, agent_id, agent_name, false)
+    }
+
+    /// 清理「已解绑但仍残留旧模型」的 Agent 专属池，以及不可路由工具 `doubaowork` 的残留策略，
+    /// 避免重新为该 Agent 勾选 1 个工具的模型时，把休眠池里其他工具的旧模型一并带出。
+    pub fn cleanup_unbound_dedicated_pools(&self) -> Result<(), StorageError> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+
+        let mut stmt = tx.prepare("SELECT id FROM account_pools WHERE id LIKE 'pool-agent-%'")?;
+        let pool_ids: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        for pool_id in pool_ids {
+            let agent_id = pool_id.trim_start_matches("pool-agent-");
+            let mounted_raw: Option<String> = tx
+                .query_row(
+                    "SELECT mounted_pool_ids_json FROM agent_bindings WHERE agent_id = ?1",
+                    params![agent_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let is_unbound = mounted_raw
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+                .is_none_or(|list| list.is_empty());
+            if is_unbound {
+                tx.execute(
+                    "UPDATE pool_members SET supported_models_json = '[]' WHERE pool_id = ?1",
+                    params![pool_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM pool_model_policies WHERE pool_id = ?1",
+                    params![pool_id],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn add_members_to_pool(
+        &self,
+        master_key: &[u8; 32],
+        pool_id: &str,
+        items: &[CreatePoolMemberInput],
+    ) -> Result<(), StorageError> {
+        let candidates = self.list_upstream_candidates(master_key)?;
+        let candidate_map: HashMap<String, UpstreamAccountCandidate> = candidates
+            .into_iter()
+            .map(|c| (c.account_id.clone(), c))
+            .collect();
+
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let max_prio: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(priority), 0) FROM pool_members WHERE pool_id = ?1",
+            params![pool_id],
+            |r| r.get(0),
+        )?;
+        let mut next_prio = max_prio + 1;
+
+        for item in items {
+            let Some(cand) = candidate_map.get(&item.account_id) else {
+                continue;
+            };
+            // 同上：只读凭据可入池，但不会被主动刷新
+            let incoming_models: Vec<String> = if item.supported_models.is_empty() {
+                cand.default_models.clone()
+            } else {
+                let mut seen = HashSet::new();
+                item.supported_models
+                    .iter()
+                    .map(|m| normalize_canonical_model_id(&cand.tool_id, m))
+                    .filter(|m| seen.insert(m.clone()))
+                    .collect()
+            };
+
+            let existing: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT id, supported_models_json FROM pool_members WHERE pool_id = ?1 AND account_id = ?2",
+                    params![pool_id, item.account_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+
+            if let Some((mid, raw_json)) = existing {
+                let mut merged: Vec<String> = serde_json::from_str(&raw_json).unwrap_or_default();
+                for m in incoming_models {
+                    if !merged.contains(&m) {
+                        merged.push(m);
+                    }
+                }
+                tx.execute(
+                    "UPDATE pool_members SET supported_models_json = ?1 WHERE id = ?2",
+                    params![serde_json::to_string(&merged)?, mid],
+                )?;
+            } else {
+                let mid = format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]);
+                let tier = if cand.tool_id == "custom_api_key" {
+                    MemberTier::T3Fallback
+                } else {
+                    item.tier
+                };
+                tx.execute(
+                    "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
+                    params![
+                        mid,
+                        pool_id,
+                        item.account_id,
+                        serde_json::to_string(&incoming_models)?,
+                        tier.as_str(),
+                        next_prio
+                    ],
+                )?;
+                next_prio += 1;
+            }
+        }
+
+        Self::resync_pool_policies_locked(&tx, pool_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_pool_tool_models(
+        &self,
+        master_key: &[u8; 32],
+        pool_id: &str,
+        tool_id: &str,
+        model_ids: &[String],
+    ) -> Result<(), StorageError> {
+        self.set_pool_tool_models_with_reenable(master_key, pool_id, tool_id, model_ids, false)
+    }
+
+    /// 流式请求的用量是「转发过程中才知道」的：trace 先落库（total_tokens=0），
+    /// 结束时再按上游给的 usage 回填一次。
+    pub fn update_trace_tokens(
+        &self,
+        trace_id: &str,
+        total_tokens: u64,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn();
+        conn.execute(
+            "UPDATE gateway_request_logs SET total_tokens = ?1 WHERE trace_id = ?2",
+            params![total_tokens as i64, trace_id],
+        )?;
+        Ok(())
+    }
+
+    /// 流式请求的最终状态同样是「转发过程中才知道」的：trace 在首字节后按成功落库，
+    /// 若上游中途断开/超时/超限，必须在结束时改记失败并回填 attempts（否则观测页会把
+    /// 被截断的请求统计成成功）。
+    pub fn update_trace_status(
+        &self,
+        trace_id: &str,
+        status: RoutingTraceStatus,
+        attempts: &[RoutingAttempt],
+    ) -> Result<(), StorageError> {
+        let status_str = match status {
+            RoutingTraceStatus::Success => "success",
+            RoutingTraceStatus::FailoverSuccess => "failover_success",
+            RoutingTraceStatus::Failed => "failed",
+        };
+        let conn = self.conn();
+        conn.execute(
+            "UPDATE gateway_request_logs SET status = ?1, attempts_json = ?2 WHERE trace_id = ?3",
+            params![status_str, attempts_json_for_storage(attempts)?, trace_id],
+        )?;
+        Ok(())
     }
 }
 

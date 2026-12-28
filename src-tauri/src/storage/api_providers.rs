@@ -3,6 +3,7 @@ use rusqlite::{params, OptionalExtension};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+use super::group_pool_member_rows;
 use crate::domain::{
     is_api_provider_tool_id, mask_api_key, normalize_api_provider_slug, AccountStatus,
     AccountSummary, AddApiProviderKeyInput, ApiAuthScheme, ApiManualModelEntry, ApiProviderRecord,
@@ -10,22 +11,6 @@ use crate::domain::{
     WireProtocolKind,
 };
 use crate::storage::{crypto, QwitchDatabase, StorageError};
-
-fn parse_wire_protocol(raw: &str) -> WireProtocolKind {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "anthropic_messages" => WireProtocolKind::AnthropicMessages,
-        "openai_responses" => WireProtocolKind::OpenaiResponses,
-        _ => WireProtocolKind::OpenaiChat,
-    }
-}
-
-fn wire_protocol_to_str(p: WireProtocolKind) -> &'static str {
-    match p {
-        WireProtocolKind::OpenaiChat => "openai_chat",
-        WireProtocolKind::AnthropicMessages => "anthropic_messages",
-        WireProtocolKind::OpenaiResponses => "openai_responses",
-    }
-}
 
 fn row_to_api_provider(row: &rusqlite::Row<'_>) -> Result<ApiProviderRecord, rusqlite::Error> {
     let extra_raw: String = row.get(7)?;
@@ -42,7 +27,7 @@ fn row_to_api_provider(row: &rusqlite::Row<'_>) -> Result<ApiProviderRecord, rus
         name: row.get(1)?,
         preset_id: row.get(2)?,
         base_url: row.get(3)?,
-        wire_protocol: parse_wire_protocol(&proto_raw),
+        wire_protocol: WireProtocolKind::from_str_lossy(&proto_raw),
         auth_scheme: ApiAuthScheme::from_str_lossy(&auth_raw),
         auth_header_name: row.get(6)?,
         extra_headers,
@@ -61,35 +46,12 @@ fn row_to_api_provider(row: &rusqlite::Row<'_>) -> Result<ApiProviderRecord, rus
     })
 }
 
-/// 把「同厂商成员在号池里的模型列表」按池合并：模型取并集，tier 取池内优先级最高的成员。
-///
-/// 输入按 `(pool_id, priority)` 升序，因此每个池的第一行就是该池最高优先级成员。
-fn group_pool_member_rows(
-    rows: Vec<(String, String, String)>,
-) -> Vec<(String, Vec<String>, String)> {
-    let mut grouped: Vec<(String, Vec<String>, String)> = Vec::new();
-    for (pool_id, models_json, tier) in rows {
-        let models: Vec<String> = serde_json::from_str(&models_json).unwrap_or_default();
-        match grouped.last_mut() {
-            Some(last) if last.0 == pool_id => {
-                for model in models {
-                    if !last.1.contains(&model) {
-                        last.1.push(model);
-                    }
-                }
-            }
-            _ => grouped.push((pool_id, models, tier)),
-        }
-    }
-    grouped
-}
-
 fn build_provider_extra(provider: &ApiProviderRecord) -> HashMap<String, String> {
     let mut extra = HashMap::new();
     extra.insert("base_url".into(), provider.base_url.trim().to_string());
     extra.insert(
         "wire_protocol".into(),
-        wire_protocol_to_str(provider.wire_protocol).to_string(),
+        provider.wire_protocol.as_str().to_string(),
     );
     extra.insert(
         "auth_scheme".into(),
@@ -282,7 +244,7 @@ impl QwitchDatabase {
                     name,
                     preset_id,
                     base_url,
-                    wire_protocol_to_str(input.wire_protocol),
+                    input.wire_protocol.as_str(),
                     input.auth_scheme.as_str(),
                     auth_header_name,
                     extra_headers_json,

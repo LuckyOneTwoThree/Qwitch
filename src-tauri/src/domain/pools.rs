@@ -317,6 +317,24 @@ pub enum WireProtocolKind {
     OpenaiResponses,
 }
 
+impl WireProtocolKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenaiChat => "openai_chat",
+            Self::AnthropicMessages => "anthropic_messages",
+            Self::OpenaiResponses => "openai_responses",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "anthropic_messages" => Self::AnthropicMessages,
+            "openai_responses" => Self::OpenaiResponses,
+            _ => Self::OpenaiChat,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CodeArtsAuthMode {

@@ -2394,16 +2394,11 @@ async fn try_probe_live_models(
             // 凭据 extra 由 build_provider_extra 写入 wire_protocol 字符串；
             // try_probe_live_models 无 db 句柄，直接从凭据解析
             let wire_protocol = match &cred.payload {
-                CredentialPayload::Token { extra, .. } => match extra
-                    .get("wire_protocol")
-                    .map(String::as_str)
-                {
-                    Some("anthropic_messages") => {
-                        crate::domain::WireProtocolKind::AnthropicMessages
-                    }
-                    Some("openai_responses") => crate::domain::WireProtocolKind::OpenaiResponses,
-                    _ => crate::domain::WireProtocolKind::OpenaiChat,
-                },
+                CredentialPayload::Token { extra, .. } => {
+                    crate::domain::WireProtocolKind::from_str_lossy(
+                        extra.get("wire_protocol").map(String::as_str).unwrap_or(""),
+                    )
+                }
                 _ => crate::domain::WireProtocolKind::OpenaiChat,
             };
             probe_standard_models_list(

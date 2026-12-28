@@ -40,8 +40,6 @@ export function usePoolPlans({
   pools,
   setPools,
   poolsRef,
-  selectedPoolIdRef,
-  setSelectedPoolId,
   rawBindingsRef,
   setRawBindings,
   candidates,
@@ -62,8 +60,6 @@ export function usePoolPlans({
   pools: AccountPool[];
   setPools: React.Dispatch<React.SetStateAction<AccountPool[]>>;
   poolsRef: React.MutableRefObject<AccountPool[]>;
-  selectedPoolIdRef: React.MutableRefObject<string>;
-  setSelectedPoolId: React.Dispatch<React.SetStateAction<string>>;
   rawBindingsRef: React.MutableRefObject<AgentBinding[]>;
   setRawBindings: React.Dispatch<React.SetStateAction<AgentBinding[]>>;
   candidates: UpstreamAccountCandidate[];
@@ -133,11 +129,6 @@ export function usePoolPlans({
       const target = currentPools.find((p) => p.id === poolId);
       const remainingPools = currentPools.filter((p) => p.id !== poolId);
       setPools(remainingPools);
-      if (selectedPoolIdRef.current === poolId) {
-        const nextSelected = remainingPools[0]?.id ?? "";
-        selectedPoolIdRef.current = nextSelected;
-        setSelectedPoolId(nextSelected);
-      }
       setRawBindings((prev) =>
         prev.map((b) => {
           if (!b.mountedPoolIds.includes(poolId)) return b;
@@ -169,10 +160,8 @@ export function usePoolPlans({
       cancelPendingModelWritesForPrefix,
       notify,
       poolsRef,
-      selectedPoolIdRef,
       setPools,
       setRawBindings,
-      setSelectedPoolId,
       syncWorkspaceCommand,
       waitForInflightFlush,
     ]

@@ -91,8 +91,6 @@ export function PoolPrototypeProvider({
     pools: workspace.pools,
     setPools: workspace.setPools,
     poolsRef: workspace.poolsRef,
-    selectedPoolIdRef: workspace.selectedPoolIdRef,
-    setSelectedPoolId: workspace.setSelectedPoolId,
     rawBindingsRef: workspace.rawBindingsRef,
     setRawBindings: workspace.setRawBindings,
     candidates: workspace.candidates,

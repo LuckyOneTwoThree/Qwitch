@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { AlertTriangle, ArrowLeftRight, PauseCircle, RotateCcw, X } from "lucide-react";
 import { formatTime, useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
+import { CockpitAlertText } from "./CockpitAlertText";
 import { useToastActions } from "../../context/QwitchContext";
 import type { CockpitAlertDto, CockpitSnapshot } from "../../types/qwitch";
 import {
@@ -167,30 +168,8 @@ export function CockpitActionBanner({ initialSnapshot }: { initialSnapshot?: Coc
       ))}
 
       {snapshot.activeAlerts.map((alert) => {
-        const bucketPart = alert.bucketLabel
-          ? ` [${localizeBackendError(alert.bucketLabel)}]`
-          : "";
         const fetchedTime = formatShortTime(alert.fetchedAt);
         const resetTime = formatShortTime(alert.resetAt);
-        const headline =
-          alert.kind === "recovery"
-            ? alert.recoveryReason === "window_elapsed"
-              ? t("cockpit.banner.alertRecoveryWindow", {
-                  account: alert.previousAccountLabel || alert.accountLabel,
-                  model: alert.modelId ?? "",
-                })
-              : t("cockpit.banner.alertRecovery", {
-                  account: alert.previousAccountLabel || alert.accountLabel,
-                  model: alert.modelId ?? "",
-                })
-            : alert.kind === "upstream_error"
-              ? t("cockpit.banner.alertUpstreamError", { account: alert.accountLabel })
-              : t("cockpit.banner.alertLowQuota", {
-                  account: alert.accountLabel,
-                  bucket: bucketPart,
-                  quota: localizeBackendError(alert.quotaText),
-                });
-
         return (
           <div
             key={alert.id}
@@ -198,7 +177,7 @@ export function CockpitActionBanner({ initialSnapshot }: { initialSnapshot?: Coc
           >
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="font-medium">{headline}</span>
+              <span className="font-medium"><CockpitAlertText alert={alert} /></span>
               {resetTime && (
                 <span className="text-[11px] opacity-80">
                   · {t("cockpit.banner.resetAt", { time: resetTime })}

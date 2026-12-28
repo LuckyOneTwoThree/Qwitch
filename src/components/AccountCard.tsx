@@ -24,6 +24,7 @@ import type { AccountSummary, AuthMethod } from "../types/qwitch";
 import { AccountStatusBadge, ClaimStatusBadge } from "./StatusBadge";
 import { ToolBrandIcon } from "./ToolBrandIcon";
 import { getToolBrandMeta } from "../domain/toolRegistry";
+import { accountDisplayLabel } from "../domain/accountLabel";
 import {
   getClaimReadiness,
   getEffectiveClaimStatus,
@@ -31,17 +32,12 @@ import {
 } from "../domain/selectors";
 import { formatRelativeSyncTime, isSnapshotStale } from "../domain/time";
 import { useFeedback, useQwitch } from "../context/QwitchContext";
-import { formatDateTime, formatNumber, useI18n } from "../i18n";
+import { formatDateTime, useI18n } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
-import { localizedQuotaUnit } from "../domain/quotaText";
+import { formatCompactQuota as formatQuotaNumber, localizedQuotaUnit } from "../domain/quotaText";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { DoubaoManualClaimModal } from "./DoubaoManualClaimModal";
 import { OverflowMenu } from "./ui/OverflowMenu";
-
-function formatQuotaNumber(value: number): string {
-  const rounded = Math.round(value * 100) / 100;
-  return formatNumber(rounded, { maximumFractionDigits: 2 });
-}
 
 export const AccountCard = React.memo(function AccountCard({
   account,
@@ -113,27 +109,7 @@ export const AccountCard = React.memo(function AccountCard({
 
   const adapter = adapters.find((a) => a.id === account.toolId);
   const toolMeta = getToolBrandMeta(account.toolId, adapters);
-  // 历史自动标签是「{tool_id} 账号」成品串；展示时按当前语种重渲染，自定义备注保持原文。
-  const displayLabel = (() => {
-    if (account.labelKey === "account.autoLabel") {
-      let toolId = account.toolId;
-      try {
-        const params = JSON.parse(account.labelParams ?? "{}") as { tool?: string };
-        if (params.tool) toolId = params.tool;
-      } catch {
-        /* keep toolId */
-      }
-      return t("account.autoLabel", {
-        tool: getToolBrandMeta(toolId, adapters).name,
-      });
-    }
-    const suffix = " 账号";
-    if (!account.label.endsWith(suffix)) return account.label;
-    const prefix = account.label.slice(0, -suffix.length);
-    return prefix === account.toolId
-      ? t("account.autoLabel", { tool: toolMeta.name })
-      : account.label;
-  })();
+  const displayLabel = accountDisplayLabel(account, t, adapters);
   const isHealthy = account.status === "active";
   const isDisabled = account.status === "disabled";
   const canClaim = isHealthy && Boolean(adapter?.capabilities.supportsDailyClaim);

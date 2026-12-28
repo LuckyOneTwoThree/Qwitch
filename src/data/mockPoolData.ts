@@ -1,7 +1,6 @@
 import type {
   AccountPool,
   PoolMember,
-  PoolSceneTemplate,
   RoutingTraceItem,
   UpstreamAccountCandidate,
 } from "../types/pool";
@@ -201,65 +200,7 @@ export const AVAILABLE_UPSTREAM_CANDIDATES: UpstreamAccountCandidate[] = import.
   },
 ] : [];
 
-export const POOL_SCENE_TEMPLATES: PoolSceneTemplate[] = import.meta.env.DEV ? [
-  {
-    id: "tpl-coding",
-    title: "全栈 Coding 多模型池",
-    sceneTag: "主力 Coding",
-    description:
-      "聚合多工具编程账号并显式暴露 DeepSeek-V4-Pro / GLM-5.3 / MiniMax-M3.1-Flash，严格按 T1→T2→T3 梯队 + 同工具水位调度",
-    defaultName: "主力全栈 Coding 池",
-    strategy: "quota_first",
-    affinityMode: "auto_cache",
-    skipActiveClientAccount: false,
-    cooldownSeconds: 60,
-    autoRefreshOn401: true,
-    fallbackApiKeyEnabled: true,
-    recommendedTools: ["workbuddy", "minimax_code_cn", "qoder_cn", "trae_cn", "custom_api_key"],
-  },
-  {
-    id: "tpl-free-harvest",
-    title: "每日签到免费收割池",
-    sceneTag: "零成本收割",
-    description: "串联多平台每日签到免费号，避开桌面活跃号，顺位耗尽免费积分",
-    defaultName: "每日签到免费池",
-    strategy: "order",
-    affinityMode: "auto_cache",
-    skipActiveClientAccount: true,
-    cooldownSeconds: 90,
-    autoRefreshOn401: true,
-    fallbackApiKeyEnabled: false,
-    recommendedTools: ["minimax_code_cn", "lobsterai", "trae_cn", "qoder_cn"],
-  },
-  {
-    id: "tpl-deep-reason",
-    title: "深度推理与架构设计池",
-    sceneTag: "深度推理",
-    description: "暴露 Opus / Thinking / Pro 推理模型，整会话绑定保护思维链与缓存不中断",
-    defaultName: "深度推理长文池",
-    strategy: "order",
-    affinityMode: "session",
-    skipActiveClientAccount: false,
-    cooldownSeconds: 60,
-    autoRefreshOn401: true,
-    fallbackApiKeyEnabled: true,
-    recommendedTools: ["doubaowork", "workbuddy", "qoder_cn"],
-  },
-  {
-    id: "tpl-blank",
-    title: "空白自定义号池",
-    sceneTag: "自定义",
-    description: "自由挑选账号梯队（T1/T2/T3）与多选对外模型",
-    defaultName: "自定义号池",
-    strategy: "quota_first",
-    affinityMode: "auto_cache",
-    skipActiveClientAccount: false,
-    cooldownSeconds: 60,
-    autoRefreshOn401: true,
-    fallbackApiKeyEnabled: false,
-    recommendedTools: [],
-  },
-] : [];
+
 
 
 

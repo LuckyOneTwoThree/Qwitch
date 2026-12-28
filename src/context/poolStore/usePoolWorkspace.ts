@@ -55,9 +55,6 @@ export function usePoolWorkspace({
   const [pools, setPools] = useState<AccountPool[]>(() =>
     showMock ? INITIAL_POOLS : []
   );
-  const [selectedPoolId, setSelectedPoolId] = useState<string>(() =>
-    showMock ? INITIAL_POOLS[0].id : ""
-  );
   const [candidates, setCandidates] = useState<UpstreamAccountCandidate[]>(() =>
     showMock ? AVAILABLE_UPSTREAM_CANDIDATES : []
   );
@@ -81,8 +78,6 @@ export function usePoolWorkspace({
   rawBindingsRef.current = rawBindings;
   const candidatesRef = useRef<UpstreamAccountCandidate[]>(candidates);
   candidatesRef.current = candidates;
-  const selectedPoolIdRef = useRef<string>(selectedPoolId);
-  selectedPoolIdRef.current = selectedPoolId;
   // 命令响应乱序保护：仅应用「不小于已应用序号」的快照，避免旧响应覆盖新状态。
   const opSeqRef = useRef(0);
   const appliedSeqRef = useRef(0);
@@ -113,12 +108,6 @@ export function usePoolWorkspace({
       setTraces((prev) => (deepEqual(prev, ws.traces) ? prev : ws.traces));
       setIsWorkspaceReady(true);
       setHasWorkspaceSnapshot(true);
-      const prevSelected = selectedPoolIdRef.current;
-      const nextSelected = ws.pools.some((p) => p.id === prevSelected)
-        ? prevSelected
-        : (ws.pools[0]?.id ?? "");
-      selectedPoolIdRef.current = nextSelected;
-      setSelectedPoolId(nextSelected);
     },
     [pendingModelWritesRef]
   );
@@ -390,9 +379,6 @@ export function usePoolWorkspace({
     pools,
     setPools,
     poolsRef,
-    selectedPoolId,
-    setSelectedPoolId,
-    selectedPoolIdRef,
     candidates,
     setCandidates,
     candidatesRef,

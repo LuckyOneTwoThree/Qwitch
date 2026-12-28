@@ -1,4 +1,4 @@
-import type { MessageKey } from "../i18n";
+import { formatNumber, type MessageKey } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
@@ -54,4 +54,9 @@ export function localizedQuotaUnit(unit: string, t: Translate): string {
     default:
       return unit;
   }
+}
+
+export function formatCompactQuota(value: number): string {
+  const rounded = Math.round(value * 100) / 100;
+  return formatNumber(rounded, { maximumFractionDigits: 2 });
 }

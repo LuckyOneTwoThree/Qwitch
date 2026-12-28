@@ -1,5 +1,6 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, lazy, memo, Suspense } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useWindowDrag } from "../components/ui/useWindowDrag";
 import {
   ArrowRight,
   CheckCircle2,
@@ -1301,48 +1302,7 @@ export function Dashboard({
   };
   const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-  // 手动触发窗口拖动（比 data-tauri-drag-region 更可靠，且可精确排除按钮区域）
-  // 仅在鼠标真正移动超过阈值后才进入系统拖拽，避免“按下即拖”吞掉单击/双击
-  const dragCleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => {
-    dragCleanupRef.current?.();
-  }, []);
-
-  const onTitleBarMouseDown = (e: {
-    button?: number;
-    clientX?: number;
-    clientY?: number;
-    target: EventTarget | null;
-  }) => {
-    if (e.button !== 0 || isInteractiveTarget(e.target) || !isTauri()) return;
-    dragCleanupRef.current?.();
-    const startX = e.clientX ?? 0;
-    const startY = e.clientY ?? 0;
-    let moved = false;
-    const cleanup = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", cleanup);
-      window.removeEventListener("blur", cleanup);
-      if (dragCleanupRef.current === cleanup) {
-        dragCleanupRef.current = null;
-      }
-    };
-    const onMove = (ev: MouseEvent) => {
-      if (moved) return;
-      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
-      moved = true;
-      cleanup();
-      try {
-        void getCurrentWindow().startDragging();
-      } catch {
-        /* ignore */
-      }
-    };
-    dragCleanupRef.current = cleanup;
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", cleanup);
-    window.addEventListener("blur", cleanup);
-  };
+  const { onMouseDown: onTitleBarMouseDown } = useWindowDrag({ isInteractiveTarget });
 
   const onTitleBarDoubleClick = (e?: { target: EventTarget | null }) => {
     if (isInteractiveTarget(e?.target ?? null) || !isTauri()) return;
@@ -2179,6 +2139,12 @@ export function Dashboard({
                   selectedLogIds={selectedLogIds}
                   setConfirmLogAction={setConfirmLogAction}
                   toggleSelectLog={toggleSelectLog}
+                  onResetFilters={() => {
+                    setLogSearch("");
+                    setLogToolFilter("all");
+                    setLogActionFilter("all");
+                    setLogResultFilter("all");
+                  }}
                 />
               </ErrorBoundary>
             </div>

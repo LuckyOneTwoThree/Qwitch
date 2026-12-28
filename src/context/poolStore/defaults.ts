@@ -14,7 +14,6 @@ import type {
   PoolModelRefreshState,
   PoolPoolsState,
   PoolPrototypeActions,
-  PoolPrototypeContextValue,
   PoolPrototypeGetters,
   PoolTracesState,
   PoolWorkspaceStatusState,
@@ -113,17 +112,3 @@ export const DEFAULT_TRACES_STATE: PoolTracesState = {
   traces: [],
 };
 
-export const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
-  isTauriRuntime: false,
-  ...DEFAULT_GATEWAY_STATE,
-  ...DEFAULT_GATEWAY_BUSY_STATE,
-  ...DEFAULT_POOLS_STATE,
-  ...DEFAULT_CANDIDATES_STATE,
-  ...DEFAULT_WORKSPACE_STATUS_STATE,
-  ...DEFAULT_MODEL_REFRESH_STATE,
-  ...DEFAULT_BINDINGS_STATE,
-  ...DEFAULT_AGENT_ACTIVITY_STATE,
-  ...DEFAULT_TRACES_STATE,
-  ...DEFAULT_ACTIONS,
-  ...DEFAULT_GETTERS,
-};

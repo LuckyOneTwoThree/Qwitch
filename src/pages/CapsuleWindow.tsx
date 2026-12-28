@@ -30,6 +30,8 @@ import {
   setCockpitTipDismissed,
 } from "../components/onboarding/quickstartState";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../components/AgentBrandIcon";
+import { CockpitAlertText } from "../components/cockpit/CockpitAlertText";
+import { usePointerWindowDrag } from "../components/ui/useWindowDrag";
 import {
   capsuleOpenMainTarget,
   capsuleSetExcludeCapture,
@@ -153,6 +155,140 @@ export interface CapsuleWindowProps {
   onOpenMainPreview?: (target?: { nav?: string; agentId?: string }) => void;
 }
 
+type Translate = ReturnType<typeof useI18n>["t"];
+
+type RunSnapshotAction = (
+  key: string,
+  fn: () => Promise<CockpitSnapshot>,
+  successMsg?: string | ((next: CockpitSnapshot) => string)
+) => Promise<void>;
+
+function expandedTargetHeight(
+  surfaceEl: HTMLElement,
+  bodyEl: HTMLElement,
+  bodyContentEl: HTMLElement
+): number {
+  const chromeH = Math.max(0, surfaceEl.offsetHeight - bodyEl.clientHeight);
+  const naturalCardH = chromeH + bodyContentEl.offsetHeight + 10;
+  return Math.max(120, Math.min(520, Math.ceil(naturalCardH) + 12));
+}
+
+function AgentPauseButton({
+  agent,
+  busyKeys,
+  runSnapshotAction,
+  t,
+  variant,
+}: {
+  agent: ConnectedAgentSummary;
+  busyKeys: Set<string>;
+  runSnapshotAction: RunSnapshotAction;
+  t: Translate;
+  variant: "compact" | "default" | "icon";
+}) {
+  const actionKey = `${agent.paused ? "resume" : "pause"}:${agent.agentId}`;
+  const label = agent.paused ? t("cockpit.banner.resume") : t("cockpit.capsule.pauseAgent");
+  const onToggle = () => {
+    void runSnapshotAction(
+      actionKey,
+      () =>
+        agent.paused
+          ? cockpitResumeAgent(agent.agentId)
+          : cockpitPauseAgent(agent.agentId),
+      agent.paused
+        ? t("cockpit.capsule.actionResumed", { agent: agent.agentName })
+        : t("cockpit.capsule.actionPaused", { agent: agent.agentName })
+    );
+  };
+  if (variant === "icon") {
+    return (
+      <button
+        type="button"
+        aria-label={label}
+        title={label}
+        disabled={busyKeys.has(actionKey)}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggle();
+        }}
+        className={`flex h-6 w-6 items-center justify-center rounded-md border transition-colors ${
+          agent.paused
+            ? "border-brand-300 bg-brand-50 text-brand-700 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/60 dark:text-brand-300 dark:hover:bg-brand-900/60"
+            : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+        }`}
+      >
+        {agent.paused ? (
+          <Play className="h-3 w-3" aria-hidden="true" />
+        ) : (
+          <PauseCircle className="h-3 w-3" aria-hidden="true" />
+        )}
+      </button>
+    );
+  }
+  const compact = variant === "compact";
+  return (
+    <button
+      type="button"
+      disabled={busyKeys.has(actionKey)}
+      onClick={onToggle}
+      className={`inline-flex shrink-0 items-center gap-1 rounded-lg border ${
+        compact ? "px-2 py-0.5" : "px-2 py-1"
+      } text-[11px] font-medium transition-colors disabled:opacity-60 ${
+        agent.paused
+          ? "border-brand-300 bg-brand-50 text-brand-700 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/60 dark:text-brand-300 dark:hover:bg-brand-900/60"
+          : compact
+            ? "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+            : "border-zinc-200/80 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+      }`}
+    >
+      {agent.paused ? (
+        <>
+          <Play className="h-3 w-3" aria-hidden="true" />
+          {t("cockpit.banner.resume")}
+        </>
+      ) : (
+        <>
+          <PauseCircle className="h-3 w-3" aria-hidden="true" />
+          {t("cockpit.capsule.pauseAgent")}
+        </>
+      )}
+    </button>
+  );
+}
+
+function SpeedValue({
+  tps,
+  ttftMs,
+  t,
+}: {
+  tps: number | null;
+  ttftMs?: number | null;
+  t: Translate;
+}) {
+  const ttftSec = formatTtftSec(ttftMs);
+  return (
+    <>
+      {tps !== null ? (
+        <>
+          <span className="font-semibold text-brand-700 dark:text-brand-300">
+            {t("cockpit.capsule.tpsUnit", { tps })}
+          </span>
+          {ttftSec && (
+            <span className="text-[10px] text-zinc-500 dark:text-zinc-400">
+              {" · "}
+              {t("cockpit.capsule.ttftLabel", { sec: ttftSec })}
+            </span>
+          )}
+        </>
+      ) : (
+        <span className="text-zinc-400 dark:text-zinc-500">
+          {t("cockpit.capsule.speedEmpty")}
+        </span>
+      )}
+    </>
+  );
+}
+
 export function CapsuleWindow({
   initialSnapshot,
   initialMode = "docked_right",
@@ -205,8 +341,9 @@ export function CapsuleWindow({
 
   const dockSideRef = useRef<"left" | "right">(resolvedInitialSide);
   const onModeChangeRef = useRef(onModeChange);
-  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
-  const headerDragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const applyModeRef = useRef<(nextMode: CapsuleMode, expandedHeight?: number) => Promise<void>>(
+    async () => {}
+  );
   const dragResetTimerRef = useRef<number | null>(null);
   const contextRetryCountRef = useRef(0);
   const contextRetryTimerRef = useRef<number | null>(null);
@@ -232,6 +369,44 @@ export function CapsuleWindow({
   const openAnimReadyRef = useRef<boolean>(false);
   const isTauri =
     !previewMode && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  const headerDrag = usePointerWindowDrag({ threshold: 8 });
+  const edgeDrag = usePointerWindowDrag({
+    threshold: 8,
+    onDragStart: () => {
+      setIsDraggingHandle(true);
+      if (dragResetTimerRef.current !== null) {
+        window.clearTimeout(dragResetTimerRef.current);
+      }
+      dragResetTimerRef.current = window.setTimeout(() => {
+        dragResetTimerRef.current = null;
+        setIsDraggingHandle(false);
+      }, 4000);
+    },
+    onDragEnd: () => {
+      if (dragResetTimerRef.current !== null) {
+        window.clearTimeout(dragResetTimerRef.current);
+        dragResetTimerRef.current = null;
+      }
+      setIsDraggingHandle(false);
+    },
+    onTap: () => {
+      void applyModeRef.current("expanded");
+    },
+  });
+  const cancelEdgeDrag = edgeDrag.cancel;
+
+  const syncExpandedHeight = useCallback(() => {
+    if (isClosingRef.current || !openAnimReadyRef.current) return;
+    const surfaceEl = surfaceRef.current;
+    const bodyEl = bodyScrollRef.current;
+    const bodyContentEl = bodyContentRef.current;
+    if (!surfaceEl || !bodyEl || !bodyContentEl) return;
+    const targetH = expandedTargetHeight(surfaceEl, bodyEl, bodyContentEl);
+    if (Math.abs(targetH - lastSentHeightRef.current) < 2) return;
+    lastSentHeightRef.current = targetH;
+    void capsuleSetMode("expanded", targetH).catch(() => {});
+  }, []);
 
   useEffect(() => {
     onModeChangeRef.current = onModeChange;
@@ -398,7 +573,7 @@ export function CapsuleWindow({
 
     void listen<CapsuleMode>("capsule://mode", (event) => {
       if (disposed) return;
-      dragStartRef.current = null;
+      cancelEdgeDrag();
       isClosingRef.current = false;
       setIsDraggingHandle(false);
       if (dragResetTimerRef.current !== null) {
@@ -550,7 +725,15 @@ export function CapsuleWindow({
       unlistenWorkspace?.();
       unlistenAccount?.();
     };
-  }, [applySnapshot, initialSnapshot, isTauri, nativeAnim, useNativeDrawerAnim, windowRole]);
+  }, [
+    applySnapshot,
+    cancelEdgeDrag,
+    initialSnapshot,
+    isTauri,
+    nativeAnim,
+    useNativeDrawerAnim,
+    windowRole,
+  ]);
 
   useEffect(() => {
     if (!isDrawerVisible || !drawerDirtyRef.current) return;
@@ -560,7 +743,7 @@ export function CapsuleWindow({
 
   const applyMode = useCallback(
     async (nextMode: CapsuleMode, expandedHeight?: number) => {
-      dragStartRef.current = null;
+      cancelEdgeDrag();
       if (!isTauri) {
         if (nextMode === "docked_left") {
           dockSideRef.current = "left";
@@ -615,8 +798,9 @@ export function CapsuleWindow({
         setErrorMsg(localizeBackendError(String(err)));
       }
     },
-    [isTauri, onModeChange, useNativeDrawerAnim, windowRole]
+    [cancelEdgeDrag, isTauri, onModeChange, useNativeDrawerAnim, windowRole]
   );
+  applyModeRef.current = applyMode;
 
   const collapseToEdge = useCallback(() => {
     const target: CapsuleMode =
@@ -864,124 +1048,6 @@ export function CapsuleWindow({
     }
   }, [flashFeedback, pinned, t]);
 
-  const capturePointer = (e: React.PointerEvent<HTMLElement>) => {
-    try {
-      e.currentTarget.setPointerCapture?.(e.pointerId);
-    } catch {
-      /* 某些环境（如 jsdom）不支持 pointer capture */
-    }
-  };
-
-  const releasePointer = (e: React.PointerEvent<HTMLElement>) => {
-    try {
-      e.currentTarget.releasePointerCapture?.(e.pointerId);
-    } catch {
-      /* ignore */
-    }
-  };
-
-  const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (
-      (typeof e.button === "number" && e.button !== 0) ||
-      !isTauri ||
-      (e.target as HTMLElement).closest("button, a, select, input")
-    ) {
-      return;
-    }
-    capturePointer(e);
-    headerDragStartRef.current = { x: e.screenX, y: e.screenY };
-  };
-
-  const handleHeaderPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const start = headerDragStartRef.current;
-    if (!start) return;
-    if ((e.buttons & 1) === 0) {
-      headerDragStartRef.current = null;
-      return;
-    }
-    const dx = Math.abs(e.screenX - start.x);
-    const dy = Math.abs(e.screenY - start.y);
-    if (dx > 8 || dy > 8) {
-      headerDragStartRef.current = null;
-      if (isTauri) {
-        void import("@tauri-apps/api/window")
-          .then(({ getCurrentWindow }) => getCurrentWindow().startDragging())
-          .catch(() => {});
-      }
-    }
-  };
-
-  const handleHeaderPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    releasePointer(e);
-    headerDragStartRef.current = null;
-  };
-
-  const handleHeaderPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
-    releasePointer(e);
-    headerDragStartRef.current = null;
-  };
-
-  const handleEdgePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (typeof e.button === "number" && e.button !== 0) return;
-    capturePointer(e);
-    dragStartRef.current = { x: e.screenX, y: e.screenY };
-  };
-
-  const handleEdgePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const start = dragStartRef.current;
-    if (!start) return;
-    if ((e.buttons & 1) === 0) {
-      dragStartRef.current = null;
-      return;
-    }
-    const dx = Math.abs(e.screenX - start.x);
-    const dy = Math.abs(e.screenY - start.y);
-    if (dx > 8 || dy > 8) {
-      // startDragging() 会接管并吞掉后续 pointerup，必须立即清空拖拽标记；
-      // 悬浮握柄态保持到 capsule://mode 吸附事件返回再恢复耳片形态。
-      dragStartRef.current = null;
-      setIsDraggingHandle(true);
-      // 极端情况下（startDragging 失败或窗口未产生 Moved 事件）不会有吸附事件回来，
-      // 用安全兜底定时器恢复形态，避免握柄长期停在拖拽态。
-      if (dragResetTimerRef.current !== null) {
-        window.clearTimeout(dragResetTimerRef.current);
-      }
-      dragResetTimerRef.current = window.setTimeout(() => {
-        dragResetTimerRef.current = null;
-        setIsDraggingHandle(false);
-      }, 4000);
-      if (isTauri) {
-        void import("@tauri-apps/api/window")
-          .then(({ getCurrentWindow }) => getCurrentWindow().startDragging())
-          .catch(() => {});
-      }
-    }
-  };
-
-  const handleEdgePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
-    releasePointer(e);
-    dragStartRef.current = null;
-    if (dragResetTimerRef.current !== null) {
-      window.clearTimeout(dragResetTimerRef.current);
-      dragResetTimerRef.current = null;
-    }
-    setIsDraggingHandle(false);
-  };
-
-  const handleEdgePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    releasePointer(e);
-    const start = dragStartRef.current;
-    dragStartRef.current = null;
-    if (dragResetTimerRef.current !== null) {
-      window.clearTimeout(dragResetTimerRef.current);
-      dragResetTimerRef.current = null;
-    }
-    setIsDraggingHandle(false);
-    if (start) {
-      void applyMode("expanded");
-    }
-  };
-
   const agentStatusLabel = (agent: ConnectedAgentSummary): string => {
     switch (agent.status) {
       case "in_flight":
@@ -1046,21 +1112,12 @@ export function CapsuleWindow({
     openAnimReadyRef.current = false;
     const timer = window.setTimeout(() => {
       openAnimReadyRef.current = true;
-      const surfaceEl = surfaceRef.current;
-      const bodyEl = bodyScrollRef.current;
-      const bodyContentEl = bodyContentRef.current;
-      if (isClosingRef.current || !surfaceEl || !bodyEl || !bodyContentEl) return;
-      const chromeH = Math.max(0, surfaceEl.offsetHeight - bodyEl.clientHeight);
-      const naturalCardH = chromeH + bodyContentEl.offsetHeight + 10;
-      const targetH = Math.max(120, Math.min(520, Math.ceil(naturalCardH) + 12));
-      if (Math.abs(targetH - lastSentHeightRef.current) < 2) return;
-      lastSentHeightRef.current = targetH;
-      void capsuleSetMode("expanded", targetH).catch(() => {});
+      syncExpandedHeight();
     }, 260);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [isDrawerVisible, isTauri, useNativeDrawerAnim]);
+  }, [isDrawerVisible, isTauri, syncExpandedHeight, useNativeDrawerAnim]);
 
   // 展开态实时按内容自然高度贴合抽屉窗口（锁住顶部、仅伸缩下边），避免卡片下方透明窗口遮挡桌面或拦截右键。
   useEffect(() => {
@@ -1070,24 +1127,10 @@ export function CapsuleWindow({
     }
     if (windowRole !== "drawer" || !isTauri) return;
 
-    const syncHeight = () => {
-      if (isClosingRef.current || !openAnimReadyRef.current) return;
-      const surfaceEl = surfaceRef.current;
-      const bodyEl = bodyScrollRef.current;
-      const bodyContentEl = bodyContentRef.current;
-      if (!surfaceEl || !bodyEl || !bodyContentEl) return;
-      const chromeH = Math.max(0, surfaceEl.offsetHeight - bodyEl.clientHeight);
-      const naturalCardH = chromeH + bodyContentEl.offsetHeight + 10;
-      const targetH = Math.max(120, Math.min(520, Math.ceil(naturalCardH) + 12));
-      if (Math.abs(targetH - lastSentHeightRef.current) < 2) return;
-      lastSentHeightRef.current = targetH;
-      void capsuleSetMode("expanded", targetH).catch(() => {});
-    };
-
-    const rafId = window.requestAnimationFrame(syncHeight);
+    const rafId = window.requestAnimationFrame(syncExpandedHeight);
     let ro: ResizeObserver | undefined;
     if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(syncHeight);
+      ro = new ResizeObserver(syncExpandedHeight);
       if (bodyContentRef.current) ro.observe(bodyContentRef.current);
     }
     return () => {
@@ -1097,6 +1140,7 @@ export function CapsuleWindow({
   }, [
     isDrawerVisible,
     isTauri,
+    syncExpandedHeight,
     windowRole,
     effectiveFocus,
     showAllAccounts,
@@ -1242,10 +1286,10 @@ export function CapsuleWindow({
         <div
           role="button"
           tabIndex={0}
-          onPointerDown={handleEdgePointerDown}
-          onPointerMove={handleEdgePointerMove}
-          onPointerUp={handleEdgePointerUp}
-          onPointerCancel={handleEdgePointerCancel}
+          onPointerDown={edgeDrag.onPointerDown}
+          onPointerMove={edgeDrag.onPointerMove}
+          onPointerUp={edgeDrag.onPointerUp}
+          onPointerCancel={edgeDrag.onPointerCancel}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
@@ -1329,10 +1373,10 @@ export function CapsuleWindow({
       >
         {/* Zone 1: Header (Gateway Status + Window Actions, draggable) */}
         <div
-          onPointerDown={handleHeaderPointerDown}
-          onPointerMove={handleHeaderPointerMove}
-          onPointerUp={handleHeaderPointerUp}
-          onPointerCancel={handleHeaderPointerCancel}
+          onPointerDown={headerDrag.onPointerDown}
+          onPointerMove={headerDrag.onPointerMove}
+          onPointerUp={headerDrag.onPointerUp}
+          onPointerCancel={headerDrag.onPointerCancel}
           style={{ backgroundColor: "var(--surface-sidebar)" }}
           className="flex shrink-0 cursor-grab select-none items-center justify-between gap-2 border-b border-zinc-200/70 px-3 py-2 active:cursor-grabbing dark:border-white/[0.08]"
         >
@@ -1637,47 +1681,13 @@ export function CapsuleWindow({
                     </span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  disabled={
-                    busyKeys.has(
-                    `${focusedAgent.paused ? "resume" : "pause"}:${focusedAgent.agentId}`
-                  )
-                  }
-                  onClick={() =>
-                    void runSnapshotAction(
-                      `${focusedAgent.paused ? "resume" : "pause"}:${focusedAgent.agentId}`,
-                      () =>
-                        focusedAgent.paused
-                          ? cockpitResumeAgent(focusedAgent.agentId)
-                          : cockpitPauseAgent(focusedAgent.agentId),
-                      focusedAgent.paused
-                        ? t("cockpit.capsule.actionResumed", {
-                            agent: focusedAgent.agentName,
-                          })
-                        : t("cockpit.capsule.actionPaused", {
-                            agent: focusedAgent.agentName,
-                          })
-                    )
-                  }
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-60 ${
-                    focusedAgent.paused
-                      ? "border-brand-300 bg-brand-50 text-brand-700 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/60 dark:text-brand-300 dark:hover:bg-brand-900/60"
-                      : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-                  }`}
-                >
-                  {focusedAgent.paused ? (
-                    <>
-                      <Play className="h-3 w-3" aria-hidden="true" />
-                      {t("cockpit.banner.resume")}
-                    </>
-                  ) : (
-                    <>
-                      <PauseCircle className="h-3 w-3" aria-hidden="true" />
-                      {t("cockpit.capsule.pauseAgent")}
-                    </>
-                  )}
-                </button>
+                <AgentPauseButton
+                  agent={focusedAgent}
+                  busyKeys={busyKeys}
+                  runSnapshotAction={runSnapshotAction}
+                  t={t}
+                  variant="compact"
+                />
               </div>
             ) : (
               <div className="flex items-center justify-between gap-2 px-0.5">
@@ -1703,47 +1713,13 @@ export function CapsuleWindow({
                     )}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={
-                    busyKeys.has(
-                    `${focusedAgent.paused ? "resume" : "pause"}:${focusedAgent.agentId}`
-                  )
-                  }
-                  onClick={() =>
-                    void runSnapshotAction(
-                      `${focusedAgent.paused ? "resume" : "pause"}:${focusedAgent.agentId}`,
-                      () =>
-                        focusedAgent.paused
-                          ? cockpitResumeAgent(focusedAgent.agentId)
-                          : cockpitPauseAgent(focusedAgent.agentId),
-                      focusedAgent.paused
-                        ? t("cockpit.capsule.actionResumed", {
-                            agent: focusedAgent.agentName,
-                          })
-                        : t("cockpit.capsule.actionPaused", {
-                            agent: focusedAgent.agentName,
-                          })
-                    )
-                  }
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-60 ${
-                    focusedAgent.paused
-                      ? "border-brand-300 bg-brand-50 text-brand-700 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/60 dark:text-brand-300 dark:hover:bg-brand-900/60"
-                      : "border-zinc-200/80 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
-                  }`}
-                >
-                  {focusedAgent.paused ? (
-                    <>
-                      <Play className="h-3 w-3" aria-hidden="true" />
-                      {t("cockpit.banner.resume")}
-                    </>
-                  ) : (
-                    <>
-                      <PauseCircle className="h-3 w-3" aria-hidden="true" />
-                      {t("cockpit.capsule.pauseAgent")}
-                    </>
-                  )}
-                </button>
+                <AgentPauseButton
+                  agent={focusedAgent}
+                  busyKeys={busyKeys}
+                  runSnapshotAction={runSnapshotAction}
+                  t={t}
+                  variant="default"
+                />
               </div>
             ))}
 
@@ -1751,26 +1727,6 @@ export function CapsuleWindow({
           {visibleAlerts.length > 0 && (
             <div className="space-y-1.5">
               {visibleAlerts.slice(0, 2).map((alert) => {
-                const text =
-                  alert.kind === "recovery"
-                    ? alert.recoveryReason === "window_elapsed"
-                      ? t("cockpit.banner.alertRecoveryWindow", {
-                          account: alert.previousAccountLabel || alert.accountLabel,
-                          model: alert.modelId || "",
-                        })
-                      : t("cockpit.banner.alertRecovery", {
-                          account: alert.previousAccountLabel || alert.accountLabel,
-                          model: alert.modelId || "",
-                        })
-                    : alert.kind === "upstream_error"
-                      ? t("cockpit.banner.alertUpstreamError", { account: alert.accountLabel })
-                      : t("cockpit.banner.alertLowQuota", {
-                          account: alert.accountLabel,
-                          bucket: alert.bucketLabel
-                            ? ` [${localizeBackendError(alert.bucketLabel)}]`
-                            : "",
-                          quota: localizeBackendError(alert.quotaText),
-                        });
                 return (
                   <div
                     key={alert.id}
@@ -1778,7 +1734,7 @@ export function CapsuleWindow({
                   >
                     <span className="flex min-w-0 items-start gap-1.5">
                       <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span className="min-w-0 leading-snug">{text}</span>
+                      <span className="min-w-0 leading-snug"><CockpitAlertText alert={alert} /></span>
                     </span>
                     <button
                       type="button"
@@ -1864,7 +1820,6 @@ export function CapsuleWindow({
             const primaryList = liveAgents.length > 0 ? liveAgents : connectedAgents;
             const collapsedList = liveAgents.length > 0 ? offlineAgents : [];
             const renderAgentRow = (agent: ConnectedAgentSummary) => {
-              const actionKey = `${agent.paused ? "resume" : "pause"}:${agent.agentId}`;
               return (
                 <div
                   key={agent.agentId}
@@ -1920,44 +1875,13 @@ export function CapsuleWindow({
                         </span>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      aria-label={
-                        agent.paused
-                          ? t("cockpit.banner.resume")
-                          : t("cockpit.capsule.pauseAgent")
-                      }
-                      title={
-                        agent.paused
-                          ? t("cockpit.banner.resume")
-                          : t("cockpit.capsule.pauseAgent")
-                      }
-                      disabled={busyKeys.has(actionKey)}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void runSnapshotAction(
-                          actionKey,
-                          () =>
-                            agent.paused
-                              ? cockpitResumeAgent(agent.agentId)
-                              : cockpitPauseAgent(agent.agentId),
-                          agent.paused
-                            ? t("cockpit.capsule.actionResumed", { agent: agent.agentName })
-                            : t("cockpit.capsule.actionPaused", { agent: agent.agentName })
-                        );
-                      }}
-                      className={`flex h-6 w-6 items-center justify-center rounded-md border transition-colors ${
-                        agent.paused
-                          ? "border-brand-300 bg-brand-50 text-brand-700 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/60 dark:text-brand-300 dark:hover:bg-brand-900/60"
-                          : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
-                      }`}
-                    >
-                      {agent.paused ? (
-                        <Play className="h-3 w-3" aria-hidden="true" />
-                      ) : (
-                        <PauseCircle className="h-3 w-3" aria-hidden="true" />
-                      )}
-                    </button>
+                    <AgentPauseButton
+                      agent={agent}
+                      busyKeys={busyKeys}
+                      runSnapshotAction={runSnapshotAction}
+                      t={t}
+                      variant="icon"
+                    />
                   </div>
                 </div>
               );
@@ -2100,7 +2024,6 @@ export function CapsuleWindow({
                         focusedAgent.lastOutputTps != null && focusedAgent.lastOutputTps > 0
                           ? focusedAgent.lastOutputTps
                           : null;
-                      const heroTtftSec = formatTtftSec(focusedAgent.lastTtftMs);
                       return (
                         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-zinc-200/60 pt-2 text-[11px] dark:border-white/[0.06]">
                           <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
@@ -2111,23 +2034,7 @@ export function CapsuleWindow({
                               />
                               {t("cockpit.capsule.speedLabel")}
                             </span>
-                            {heroTps !== null ? (
-                              <>
-                                <span className="font-semibold text-brand-700 dark:text-brand-300">
-                                  {t("cockpit.capsule.tpsUnit", { tps: heroTps })}
-                                </span>
-                                {heroTtftSec && (
-                                  <span className="text-[10px] text-zinc-500 dark:text-zinc-400">
-                                    {" · "}
-                                    {t("cockpit.capsule.ttftLabel", { sec: heroTtftSec })}
-                                  </span>
-                                )}
-                              </>
-                            ) : (
-                              <span className="text-zinc-400 dark:text-zinc-500">
-                                {t("cockpit.capsule.speedEmpty")}
-                              </span>
-                            )}
+                            <SpeedValue tps={heroTps} ttftMs={focusedAgent.lastTtftMs} t={t} />
                           </span>
                           {(fetchedShort || resetShort) && (
                             <span className="flex items-center gap-2 text-[10px] tabular-nums text-zinc-400 dark:text-zinc-500">
@@ -2262,7 +2169,6 @@ export function CapsuleWindow({
                         focusedAgent.lastOutputTps != null && focusedAgent.lastOutputTps > 0
                           ? focusedAgent.lastOutputTps
                           : null;
-                      const heroTtftSec = formatTtftSec(focusedAgent.lastTtftMs);
                       return (
                         <div className="flex items-center justify-between gap-2 border-t border-zinc-200/60 pt-2 text-[11px] dark:border-white/[0.06]">
                           <span className="inline-flex items-center gap-1 text-zinc-500 dark:text-zinc-400">
@@ -2273,23 +2179,7 @@ export function CapsuleWindow({
                             {t("cockpit.capsule.speedLabel")}
                           </span>
                           <span className="font-mono tabular-nums">
-                            {heroTps !== null ? (
-                              <>
-                                <span className="font-semibold text-brand-700 dark:text-brand-300">
-                                  {t("cockpit.capsule.tpsUnit", { tps: heroTps })}
-                                </span>
-                                {heroTtftSec && (
-                                  <span className="text-[10px] text-zinc-500 dark:text-zinc-400">
-                                    {" · "}
-                                    {t("cockpit.capsule.ttftLabel", { sec: heroTtftSec })}
-                                  </span>
-                                )}
-                              </>
-                            ) : (
-                              <span className="text-zinc-400 dark:text-zinc-500">
-                                {t("cockpit.capsule.speedEmpty")}
-                              </span>
-                            )}
+                            <SpeedValue tps={heroTps} ttftMs={focusedAgent.lastTtftMs} t={t} />
                           </span>
                         </div>
                       );

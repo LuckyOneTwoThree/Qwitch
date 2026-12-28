@@ -230,20 +230,6 @@ export interface UpstreamAccountCandidate {
   codeArtsMode?: CodeArtsAuthMode;
 }
 
-export interface PoolSceneTemplate {
-  id: string;
-  title: string;
-  sceneTag: string;
-  description: string;
-  defaultName: string;
-  strategy: PoolStrategy;
-  affinityMode: AffinityMode;
-  skipActiveClientAccount: boolean;
-  cooldownSeconds: number;
-  autoRefreshOn401: boolean;
-  fallbackApiKeyEnabled: boolean;
-  recommendedTools: string[];
-}
 
 export interface RunPoolSimulationInput {
   agentId: TargetAgentId;

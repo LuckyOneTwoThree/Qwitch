@@ -3,7 +3,6 @@ import type {
   AgentBinding,
   AgentBindingOptions,
   GatewayRuntimeState,
-  MemberTier,
   PoolMember,
   RoutingTraceItem,
   RunPoolSimulationInput,
@@ -15,27 +14,6 @@ import type { CatalogModelEntry } from "../../domain/poolDomain";
 
 /** 内置默认方案 ID，与后端 `storage::pools::DEFAULT_PLAN_ID` 保持一致 */
 export const DEFAULT_PLAN_ID = "pool-default";
-
-export interface CreatePoolMemberInput {
-  candidate: UpstreamAccountCandidate;
-  supportedModels: string[];
-  tier: MemberTier;
-}
-
-export interface CreatePoolInput {
-  id?: string;
-  name: string;
-  description: string;
-  sceneTag: string;
-  strategy: AccountPool["strategy"];
-  affinityMode: AccountPool["affinityMode"];
-  skipActiveClientAccount: boolean;
-  cooldownSeconds: number;
-  autoRefreshOn401: boolean;
-  fallbackApiKeyEnabled: boolean;
-  members: CreatePoolMemberInput[];
-  enabledModelIds?: string[];
-}
 
 export interface PoolPrototypeActions {
   refreshWorkspace: () => Promise<boolean>;

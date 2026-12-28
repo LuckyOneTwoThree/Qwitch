@@ -5,7 +5,7 @@ import {
   isAccountMissingLocalSnapshot,
 } from "../../domain/selectors";
 import { getToolBrandMeta } from "../../domain/toolRegistry";
-import { formatNumber, getResolvedLocale, t } from "../../i18n";
+import { getResolvedLocale, t } from "../../i18n";
 
 /**
  * 台账（Ledger）纯逻辑层。
@@ -45,11 +45,7 @@ export const EMPTY_QUOTA_VIEW: LedgerQuotaView = {
   bucketLabel: "",
 };
 
-export function formatQuotaNumber(value: number): string {
-  const rounded = Math.round(value * 100) / 100;
-  return formatNumber(rounded, { maximumFractionDigits: 2 });
-}
-
+export { formatCompactQuota as formatQuotaNumber } from "../../domain/quotaText";
 /**
  * 主桶 → 可渲染视图。判定顺序与 `AccountCard` 保持一致，
  * 避免同一个账号在卡片与台账里出现两种读数。

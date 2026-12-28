@@ -17,8 +17,6 @@ export {
 export { useCooldownNowMs, useCooldownBoundaryMs } from "./poolStore/cooldownClock";
 export { DEFAULT_PLAN_ID } from "./poolStore/types";
 export type {
-  CreatePoolInput,
-  CreatePoolMemberInput,
   PoolAgentActivityState,
   PoolBindingsState,
   PoolCandidatesState,

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import {
   Sparkles,
   ScrollText,
@@ -33,22 +33,6 @@ import {
 } from "./types";
 import { useI18n } from "../../i18n";
 import { useVirtualList } from "../../components/ui/useVirtualList";
-
-/**
- * 跨组件的「清除筛选」桥接。
- *
- * 筛选状态（搜索词 / 工具 / 操作类型 / 结果）由 Dashboard 持有：
- * LogsToolbar 拿到了 setter，LogsPanel 却拿不到——而 Dashboard.tsx
- * 不在本次改动的所有权范围内，不能为了一个按钮去动它的 props 契约。
- *
- * 这里用一条 window 事件把「列表面板里的清除筛选按钮」接回工具栏：
- * 事件只在同一个页面模块内部往返，不污染全局状态。
- */
-const LOGS_RESET_FILTERS_EVENT = "qwitch:logs:reset-filters";
-
-function requestLogsFilterReset() {
-  window.dispatchEvent(new CustomEvent(LOGS_RESET_FILTERS_EVENT));
-}
 
 /** 日志结果（级别）的语义映射：徽标色 + 状态点色，成对取用避免各写一套。 */
 const LOG_RESULT_META: Record<
@@ -123,12 +107,6 @@ export function LogsToolbar({
     setLogActionFilter("all");
     setLogResultFilter("all");
   }, [setLogSearch, setLogToolFilter, setLogActionFilter, setLogResultFilter]);
-
-  // 面板里的「清除筛选条件」按钮通过这条事件回到这里复位筛选。
-  useEffect(() => {
-    window.addEventListener(LOGS_RESET_FILTERS_EVENT, resetFilters);
-    return () => window.removeEventListener(LOGS_RESET_FILTERS_EVENT, resetFilters);
-  }, [resetFilters]);
 
   return (
     <div className="shrink-0 divide-y divide-zinc-900/[0.05] border-b border-zinc-200/60 bg-[var(--surface-canvas)] px-4 py-1.5 dark:divide-white/[0.05] dark:border-white/[0.06]">
@@ -469,6 +447,7 @@ export interface LogsPanelProps {
   selectedLogIds: number[];
   setConfirmLogAction: Dispatch<SetStateAction<ConfirmLogAction | null>>;
   toggleSelectLog: (id: number) => void;
+  onResetFilters?: () => void;
 }
 
 export function LogsPanel({
@@ -478,6 +457,7 @@ export function LogsPanel({
   selectedLogIds,
   setConfirmLogAction,
   toggleSelectLog,
+  onResetFilters,
 }: LogsPanelProps) {
   const { t, formatDateTime, formatTime, resolvedLocale } = useI18n();
   const { adapters } = useQwitch();
@@ -592,7 +572,7 @@ export function LogsPanel({
                   <p className="empty-state-title">{t("logs.emptyFiltered")}</p>
                   <button
                     type="button"
-                    onClick={requestLogsFilterReset}
+                    onClick={onResetFilters}
                     className="btn btn-sm btn-secondary mt-1"
                   >
                     {t("dashboard.clearFilters")}

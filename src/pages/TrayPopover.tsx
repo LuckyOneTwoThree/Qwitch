@@ -50,17 +50,12 @@ import { AgentBrandIcon } from "../components/AgentBrandIcon";
 import { SelectMenu } from "../components/ui/SelectMenu";
 import { useSlidingIndicator } from "../components/ui/useSlidingIndicator";
 import { useClientStatusPolling } from "./dashboard/useClientStatusPolling";
-import { formatNumber, useI18n } from "../i18n";
+import { useI18n } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
-import { localizedQuotaUnit } from "../domain/quotaText";
+import { formatCompactQuota, localizedQuotaUnit } from "../domain/quotaText";
 import { accountDisplayLabel } from "../domain/accountLabel";
 import type { ToolId } from "../types/qwitch";
 import type { AgentBinding, TrayNavigateTarget } from "../types/pool";
-
-function formatCompactQuota(value: number): string {
-  const rounded = Math.round(value * 100) / 100;
-  return formatNumber(rounded, { maximumFractionDigits: 2 });
-}
 
 export function TrayPopover({
   onOpenMain,

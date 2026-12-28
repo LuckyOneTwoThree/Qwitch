@@ -178,8 +178,21 @@ fn extract_zip_to(zip_path: &Path, dest: &Path) -> Result<(), String> {
             return Err("ERR_PROFILE_ZIP_TOTAL_TOO_LARGE".into());
         }
 
-        std::fs::write(&target_path, &buf)
-            .map_err(|e| format!("ERR_PROFILE_EXTRACT_WRITE_FAILED|{e}"))?;
+        {
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut out = opts
+                .open(&target_path)
+                .map_err(|e| format!("ERR_PROFILE_EXTRACT_WRITE_FAILED|{e}"))?;
+            out.write_all(&buf)
+                .map_err(|e| format!("ERR_PROFILE_EXTRACT_WRITE_FAILED|{e}"))?;
+        }
         set_private_file_perms(&target_path);
     }
 

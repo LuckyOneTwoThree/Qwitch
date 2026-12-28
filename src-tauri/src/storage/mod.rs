@@ -243,6 +243,20 @@ impl QwitchDatabase {
     pub fn open(db_path: &Path) -> Result<Self, StorageError> {
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| StorageError::Crypto(e.to_string()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        #[cfg(unix)]
+        if !db_path.exists() {
+            use std::os::unix::fs::OpenOptionsExt;
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .mode(0o600)
+                .open(db_path);
         }
         let conn = Connection::open(db_path)?;
         let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
@@ -1243,29 +1257,36 @@ impl QwitchDatabase {
         self.get_account_summary(account_id)
     }
 
+    pub(super) fn get_account_summary_locked(
+        conn: &Connection,
+        account_id: &str,
+    ) -> Result<AccountSummary, StorageError> {
+        let mut stmt = conn.prepare(
+            "SELECT a.id, a.tool_id, a.label, a.uid_masked, a.email_masked, a.status,
+                a.is_active_on_client, a.has_local_snapshot, a.has_api_token,
+                a.last_claimed_at, a.updated_at,
+                q.plan_name, q.claim_status, q.buckets_json, q.fetched_at, a.device_id_masked, a.device_type,
+                a.credential_expires_at, a.renewal_mode, a.account_name, a.label_key, a.label_params_json
+         FROM accounts a
+         LEFT JOIN quota_snapshots q ON q.id = (
+             SELECT q2.id FROM quota_snapshots q2
+             WHERE q2.account_id = a.id
+             ORDER BY q2.fetched_at DESC, q2.rowid DESC
+             LIMIT 1
+         )
+         WHERE a.id = ?1",
+        )?;
+
+        stmt.query_row(params![account_id], map_account_row)
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound(account_id.to_string()))
+    }
+
     pub fn get_account_summary(&self, account_id: &str) -> Result<AccountSummary, StorageError> {
         // 查询收敛在独立作用域（同 list_accounts，避免与 apply 阶段的自锁死）。
         let summary = {
             let conn = self.conn();
-            let mut stmt = conn.prepare(
-                "SELECT a.id, a.tool_id, a.label, a.uid_masked, a.email_masked, a.status,
-                    a.is_active_on_client, a.has_local_snapshot, a.has_api_token,
-                    a.last_claimed_at, a.updated_at,
-                    q.plan_name, q.claim_status, q.buckets_json, q.fetched_at, a.device_id_masked, a.device_type,
-                    a.credential_expires_at, a.renewal_mode, a.account_name, a.label_key, a.label_params_json
-             FROM accounts a
-             LEFT JOIN quota_snapshots q ON q.id = (
-                 SELECT q2.id FROM quota_snapshots q2
-                 WHERE q2.account_id = a.id
-                 ORDER BY q2.fetched_at DESC, q2.rowid DESC
-                 LIMIT 1
-             )
-             WHERE a.id = ?1",
-            )?;
-
-            stmt.query_row(params![account_id], map_account_row)
-                .optional()?
-                .ok_or_else(|| StorageError::NotFound(account_id.to_string()))?
+            Self::get_account_summary_locked(&conn, account_id)?
         };
         Ok(summary)
     }

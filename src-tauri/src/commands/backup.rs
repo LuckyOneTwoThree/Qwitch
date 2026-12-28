@@ -459,6 +459,11 @@ pub async fn apply_encrypted_backup(
         return Err(err);
     }
 
+    let bak = rollback_probe_dir.join("qwitch.db.pre-import.bak");
+    if bak.exists() {
+        let _ = std::fs::remove_file(&bak);
+    }
+
     Ok(result)
 }
 

@@ -59,7 +59,7 @@ pub(crate) use upstream_classify::{first_sse_error_frame, redact_secrets};
 pub(crate) use upstream_send::{
     send_codearts_stream, send_minimax_stream, send_standard_http_stream, StandardHttpOptions,
 };
-use urlguard::validate_custom_base_url;
+pub(crate) use urlguard::validate_custom_base_url;
 pub(crate) use urlguard::{is_denied_custom_header, is_lan_http_url, is_loopback_http_url};
 
 struct InFlightEntry {

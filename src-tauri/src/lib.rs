@@ -136,7 +136,12 @@ pub fn refresh_tray_locale(app: &tauri::AppHandle, locale_pref: &str) {
 }
 
 fn open_panic_log(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
+    const MAX_PANIC_LOG_BYTES: u64 = 1024 * 1024;
     let path = dir.join("panic.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() >= MAX_PANIC_LOG_BYTES) {
+        let backup = dir.join("panic.log.1");
+        let _ = std::fs::rename(&path, &backup);
+    }
     let mut opts = std::fs::OpenOptions::new();
     opts.create(true).append(true);
     #[cfg(unix)]
@@ -173,6 +178,7 @@ fn install_panic_hook() {
         } else {
             "<non-string panic payload>".to_string()
         };
+        let payload = crate::gateway::redact_secrets(&payload).replace(['\r', '\n'], " ");
         let line = format!(
             "[{}] panic thread={} at {}: {}\n",
             chrono::Utc::now().to_rfc3339(),

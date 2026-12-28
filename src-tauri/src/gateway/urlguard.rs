@@ -101,7 +101,7 @@ pub(super) fn validate_custom_base_url_with_lan(
     Ok(trimmed.to_string())
 }
 
-pub(super) fn validate_custom_base_url(
+pub(crate) fn validate_custom_base_url(
     label: &str,
     custom_base: Option<String>,
     default_base: String,

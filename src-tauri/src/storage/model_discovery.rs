@@ -1429,6 +1429,13 @@ pub(crate) async fn probe_lobsterai_models(
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| LOBSTERAI_SERVER_BASE.to_string());
+    if let Err(err) = crate::gateway::validate_custom_base_url(
+        "lobsterai",
+        Some(base.clone()),
+        LOBSTERAI_SERVER_BASE.to_string(),
+    ) {
+        return Err(format!("ERR_MODEL_DISCOVERY_BASE_URL_INVALID|{err}"));
+    }
     let resp = client
         .get(format!("{base}/api/models/available"))
         .bearer_auth(&token)
@@ -1454,10 +1461,12 @@ pub(crate) async fn probe_lobsterai_models(
             resp.status()
         ));
     }
-    let json: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("ERR_MODEL_CATALOG_PARSE_FAILED|lobsterai / {e}"))?;
+    let json: Value = resp.json().await.map_err(|e| {
+        format!(
+            "ERR_MODEL_CATALOG_PARSE_FAILED|lobsterai / {}",
+            e.without_url()
+        )
+    })?;
     let models = parse_lobsterai_models(&json);
     if models.is_empty() {
         Err("ERR_MODEL_CATALOG_EMPTY_LOBSTERAI".into())
@@ -1785,10 +1794,12 @@ pub(crate) async fn probe_doubao_work_live_models(
             resp.status()
         ));
     }
-    let json: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("ERR_MODEL_CATALOG_PARSE_FAILED|doubaowork / {e}"))?;
+    let json: Value = resp.json().await.map_err(|e| {
+        format!(
+            "ERR_MODEL_CATALOG_PARSE_FAILED|doubaowork / {}",
+            e.without_url()
+        )
+    })?;
     let models = parse_doubao_brief_list(&json);
     if models.is_empty() {
         Err("ERR_MODEL_CATALOG_EMPTY_DOUBAOWORK".into())
@@ -2042,10 +2053,12 @@ pub(crate) async fn probe_workbuddy_models(
             resp.status()
         ));
     }
-    let json: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("ERR_MODEL_CATALOG_PARSE_FAILED|{tool_id} / {e}"))?;
+    let json: Value = resp.json().await.map_err(|e| {
+        format!(
+            "ERR_MODEL_CATALOG_PARSE_FAILED|{tool_id} / {}",
+            e.without_url()
+        )
+    })?;
     let parsed = parse_workbuddy_v3_config_for(tool_id, &json);
     if parsed.is_empty() {
         Err("ERR_MODEL_CATALOG_EMPTY_WORKBUDDY".into())
@@ -2100,7 +2113,7 @@ pub(crate) async fn probe_qoder_cn_models(
     let json: Value = resp
         .json()
         .await
-        .map_err(|e| format!("ERR_MODEL_CATALOG_PARSE_FAILED|qoder / {e}"))?;
+        .map_err(|e| format!("ERR_MODEL_CATALOG_PARSE_FAILED|qoder / {}", e.without_url()))?;
     let parsed = parse_qoder_model_list(&json);
     if parsed.is_empty() {
         Err("ERR_MODEL_CATALOG_EMPTY_QODER".into())
@@ -2174,10 +2187,12 @@ pub(crate) async fn probe_trae_cn_models(
         })?;
     let batch_status = batch_resp.status();
     let mut parsed = if batch_status.is_success() {
-        let json: Value = batch_resp
-            .json()
-            .await
-            .map_err(|e| format!("ERR_MODEL_CATALOG_PARSE_FAILED|trae_cn / {e}"))?;
+        let json: Value = batch_resp.json().await.map_err(|e| {
+            format!(
+                "ERR_MODEL_CATALOG_PARSE_FAILED|trae_cn / {}",
+                e.without_url()
+            )
+        })?;
         parse_trae_detail_param(&json)
     } else {
         Vec::new()
@@ -2261,10 +2276,12 @@ pub(crate) async fn probe_minimax_code_cn_models(
     if !resp.status().is_success() {
         return Err(format!("ERR_MODEL_CATALOG_HTTP_MINIMAX|{}", resp.status()));
     }
-    let json: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("ERR_MODEL_CATALOG_PARSE_FAILED|minimax / {e}"))?;
+    let json: Value = resp.json().await.map_err(|e| {
+        format!(
+            "ERR_MODEL_CATALOG_PARSE_FAILED|minimax / {}",
+            e.without_url()
+        )
+    })?;
     let parsed = parse_minimax_models(&json);
     if parsed.is_empty() {
         Err("ERR_MODEL_CATALOG_EMPTY_MINIMAX".into())
@@ -2626,7 +2643,7 @@ async fn probe_standard_models_list_detailed(
                 }
                 return Err(ProbeModelsError {
                     http_status: None,
-                    message: format!("ERR_MODEL_CATALOG_PARSE_FAILED|{e}"),
+                    message: format!("ERR_MODEL_CATALOG_PARSE_FAILED|{}", e.without_url()),
                 });
             }
         };
@@ -2790,7 +2807,23 @@ pub async fn test_api_provider_connection(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("api_preview");
-    let client = discovery_http_client().unwrap_or_else(|_| reqwest::Client::new());
+    let client = match discovery_http_client() {
+        Ok(c) => c,
+        Err(err) => {
+            return crate::domain::ApiProviderTestResult {
+                ok: false,
+                latency_ms: 0,
+                discovered_models: Vec::new(),
+                model_count: 0,
+                endpoint_preview,
+                account_id: input.account_id.clone(),
+                inference_verified: false,
+                credential_rejected: false,
+                http_status: None,
+                error: Some(err),
+            };
+        }
+    };
     let started = std::time::Instant::now();
     let models_res = probe_standard_models_list_detailed(
         &client,
@@ -2836,7 +2869,23 @@ pub async fn test_api_provider_connection(
     );
 
     if !candidates.is_empty() {
-        let inference_client = inference_http_client().unwrap_or_else(|_| reqwest::Client::new());
+        let inference_client = match inference_http_client() {
+            Ok(c) => c,
+            Err(err) => {
+                return crate::domain::ApiProviderTestResult {
+                    ok: false,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    discovered_models,
+                    model_count,
+                    endpoint_preview,
+                    account_id: input.account_id.clone(),
+                    inference_verified: false,
+                    credential_rejected: false,
+                    http_status: None,
+                    error: Some(err),
+                };
+            }
+        };
         let mut last_err: Option<(Option<u16>, String)> = None;
         let mut verified = false;
         for model_id in candidates.iter().take(MAX_INFERENCE_PROBE_ATTEMPTS) {

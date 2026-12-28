@@ -2928,11 +2928,11 @@ impl PlatformHost for NativePlatformHost {
         let (dir, legacy_dir) = Self::resolve_data_dirs()?;
         if !dir.exists() {
             std::fs::create_dir_all(&dir)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
         }
         LEGACY_MIGRATED.call_once(|| {
             Self::migrate_legacy_data_dir(&legacy_dir, &dir);

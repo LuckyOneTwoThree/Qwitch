@@ -215,7 +215,7 @@ export function usePoolWorkspace({
     async (
       command: string,
       args?: Record<string, unknown>,
-      opts?: { onBeforeApply?: () => void; shouldApply?: () => boolean }
+      opts?: { onBeforeApply?: () => void; shouldApply?: () => boolean; silentOnError?: boolean }
     ): Promise<boolean> => {
       if (!isTauriRuntime) return true;
       const seq = ++opSeqRef.current;
@@ -234,13 +234,15 @@ export function usePoolWorkspace({
         }
         return true;
       } catch (err) {
-        notify(
-          t("pool.toast.syncFailed", {
-            err: localizeBackendError(err instanceof Error ? err.message : String(err)),
-          }),
-          "error"
-        );
-        void refreshWorkspace();
+        if (!opts?.silentOnError) {
+          notify(
+            t("pool.toast.syncFailed", {
+              err: localizeBackendError(err instanceof Error ? err.message : String(err)),
+            }),
+            "error"
+          );
+          void refreshWorkspace();
+        }
         return false;
       }
     },

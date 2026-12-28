@@ -23,7 +23,7 @@ import {
   Sun,
   UserRound,
 } from "lucide-react";
-import { useFeedback, useLogs, useQwitch } from "../context/QwitchContext";
+import { useAppStatus, useFeedback, useLogs, useQwitch, useToastActions } from "../context/QwitchContext";
 import { AccountDrawer } from "../components/ledger/AccountDrawer";
 import { CommandPalette, type CommandItem } from "../components/CommandPalette";
 import {
@@ -249,7 +249,13 @@ export function Dashboard({
     quitApp,
   } = useQwitch();
   const { logs, logScope, logStats } = useLogs();
-  const { batchProgress, updateInfo, showToast } = useFeedback();
+  const {
+    batchRunning,
+    batchActive,
+    updateAvailable: hasUpdate,
+    latestVersion: updateLatestVersion,
+  } = useAppStatus();
+  const { showToast } = useToastActions();
 
   // 更新动作统一走 hook（安装 / 打开下载页），避免三处入口各自实现导致分叉
   const {
@@ -257,7 +263,6 @@ export function Dashboard({
     runPrimaryAction: runUpdatePrimaryAction,
     primaryLabel: updatePrimaryLabel,
   } = useUpdateActions();
-  const hasUpdate = Boolean(updateInfo?.updateAvailable);
 
   const { gateway } = usePoolGateway();
   const { gatewayBusy } = usePoolGatewayBusy();
@@ -1048,7 +1053,7 @@ export function Dashboard({
   const activeToolSupportsClaim = activeToolFilter
     ? (adapters.find((a) => a.id === activeToolFilter)?.capabilities.supportsDailyClaim ?? false)
     : true;
-  const isBatchBusy = Boolean(batchProgress?.running);
+  const isBatchBusy = batchRunning;
 
   // ⌘K 面板：仅在打开时计算，避免平时每次账号/状态变更都全量排序与拼接字符串
   const paletteItems = useMemo<CommandItem[]>(() => {
@@ -1517,7 +1522,7 @@ export function Dashboard({
   }, [runUpdatePrimaryAction]);
 
   // 网关或批量任务仍在跑时直接退出会中断进行中的请求，先让用户确认。
-  const quitNeedsConfirm = gateway.running || Boolean(batchProgress?.running);
+  const quitNeedsConfirm = gateway.running || batchRunning;
   const handleRequestQuit = useCallback(() => {
     if (quitNeedsConfirm) {
       setConfirmQuitOpen(true);
@@ -1529,6 +1534,13 @@ export function Dashboard({
   // 保活分区用 memo 包裹，传给它们的回调必须是稳定引用，否则 memo 形同虚设。
   const handleDismissUpdateBanner = useCallback(() => setUpdateBannerDismissed(true), []);
   const handleOpenRestoreBackup = useCallback(() => setImportBackupOpen(true), []);
+  const handleResetLogFilters = useCallback(() => {
+    setLogSearch("");
+    setLogToolFilter("all");
+    setLogActionFilter("all");
+    setLogResultFilter("all");
+  }, [setLogActionFilter, setLogResultFilter, setLogSearch, setLogToolFilter]);
+
   const handleClearAccountFilters = useCallback(() => {
     setSearchQuery("");
     setStatusFilter("all");
@@ -1651,7 +1663,7 @@ export function Dashboard({
         gatewayBusy={gatewayBusy}
         onToggleGateway={handleToggleGateway}
         updateAvailable={hasUpdate}
-        updateVersion={updateInfo?.latestVersion ?? ""}
+        updateVersion={updateLatestVersion}
         updateInstalling={updateInstalling}
         updatePrimaryLabel={updatePrimaryLabel}
         onRunUpdatePrimaryAction={handleRunUpdatePrimaryAction}
@@ -1716,7 +1728,7 @@ export function Dashboard({
             {!isAccountSection && <BatchClaimBanner inline />}
             {isAccountSection && (
               <>
-                {batchProgress ? (
+                {batchActive ? (
                   <BatchClaimBanner inline />
                 ) : (
                   <>
@@ -1867,7 +1879,7 @@ export function Dashboard({
 
                 {!activeToolFilter && (
                   <>
-                    {(scopeAccounts.length > 0 || Boolean(batchProgress)) && (
+                    {(scopeAccounts.length > 0 || batchActive) && (
                       <span
                         aria-hidden="true"
                         className="mx-0.5 h-4 w-px shrink-0 bg-zinc-200/80 dark:bg-white/10"
@@ -2139,12 +2151,7 @@ export function Dashboard({
                   selectedLogIds={selectedLogIds}
                   setConfirmLogAction={setConfirmLogAction}
                   toggleSelectLog={toggleSelectLog}
-                  onResetFilters={() => {
-                    setLogSearch("");
-                    setLogToolFilter("all");
-                    setLogActionFilter("all");
-                    setLogResultFilter("all");
-                  }}
+                  onResetFilters={handleResetLogFilters}
                 />
               </ErrorBoundary>
             </div>
@@ -2239,7 +2246,7 @@ export function Dashboard({
         open={confirmQuitOpen}
         title={t("dashboard.quitTitle")}
         description={
-          gateway.running && batchProgress?.running
+          gateway.running && batchRunning
             ? t("dashboard.quitDescBoth")
             : gateway.running
               ? t("dashboard.quitDescGateway")

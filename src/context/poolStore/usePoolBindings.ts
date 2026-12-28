@@ -63,6 +63,7 @@ export function usePoolBindings({
   const detectingAgentsRef = useRef(false);
   const [restartingAgentId, setRestartingAgentId] = useState<TargetAgentId | null>(null);
   const restartingAgentIdRef = useRef<TargetAgentId | null>(null);
+  const lastRunningErrorToastAtRef = useRef(0);
 
   const gatewayRef = useRef(gateway);
   gatewayRef.current = gateway;
@@ -684,15 +685,19 @@ export function usePoolBindings({
           return changed ? next : prev;
         });
       } catch (err) {
-        // 运行态徽标是「要不要重启客户端」的判断依据，检测失败不能静默：
-        // 至少留日志并提示用户，避免徽标永久停在旧值。
+        // 运行态徽标是「要不要重启客户端」的判断依据，检测失败不能静默；
+        // 但托盘每 12s 轮询一次，对持续性错误做 60s 提示节流避免 Toast 刷屏。
         console.warn("[Qwitch] detect_agent_running_cmd failed:", err);
-        notify(
-          t("toast.agentRunningCheckFailed", {
-            err: localizeBackendError(err instanceof Error ? err.message : String(err)),
-          }),
-          "error"
-        );
+        const now = Date.now();
+        if (now - lastRunningErrorToastAtRef.current >= 60_000) {
+          lastRunningErrorToastAtRef.current = now;
+          notify(
+            t("toast.agentRunningCheckFailed", {
+              err: localizeBackendError(err instanceof Error ? err.message : String(err)),
+            }),
+            "error"
+          );
+        }
       }
     })();
   }, [isTauriRuntime, notify, setRawBindings]);

@@ -64,6 +64,8 @@ export function useModelWriteQueue({
           modelWriteRetryCountRef.current.delete(key);
           landed = true;
         };
+        const prevRetries = modelWriteRetryCountRef.current.get(key) ?? 0;
+        const silentOnError = prevRetries > 0;
         try {
           ok =
             write.kind === "plan" && write.poolId
@@ -75,7 +77,7 @@ export function useModelWriteQueue({
                     modelIds: write.modelIds,
                     enableListed: write.enableListed ?? true,
                   },
-                  { onBeforeApply }
+                  { onBeforeApply, silentOnError }
                 )
               : await syncWorkspaceCommand(
                   "set_agent_tool_models_cmd",
@@ -86,7 +88,7 @@ export function useModelWriteQueue({
                     defaultModelKey: write.defaultModelKey,
                     enableListed: write.enableListed ?? false,
                   },
-                  { onBeforeApply }
+                  { onBeforeApply, silentOnError }
                 );
         } catch (err) {
           console.error("[Qwitch] model write command failed:", err);

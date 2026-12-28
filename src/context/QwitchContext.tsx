@@ -176,8 +176,16 @@ export interface ToastActionsContextValue {
   resumeToast?: () => void;
 }
 
+export interface AppStatusContextValue {
+  batchRunning: boolean;
+  batchActive: boolean;
+  updateAvailable: boolean;
+  latestVersion: string;
+}
+
 const ToastActionsContext = createContext<ToastActionsContextValue | null>(null);
 const ToastContext = createContext<ToastContextValue | null>(null);
+const AppStatusContext = createContext<AppStatusContextValue | null>(null);
 const FeedbackContext = createContext<FeedbackContextValue | null>(null);
 
 const detectTauriRuntime = () =>
@@ -497,12 +505,23 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
     [showToast, dismissToast, pauseToast, resumeToast]
   );
 
+  const batchRunning = Boolean(batchProgress?.running);
+  const batchActive = Boolean(batchProgress);
+  const updateAvailable = Boolean(updateInfo?.updateAvailable);
+  const latestVersion = updateInfo?.latestVersion ?? "";
+  const appStatusValue = useMemo<AppStatusContextValue>(
+    () => ({ batchRunning, batchActive, updateAvailable, latestVersion }),
+    [batchRunning, batchActive, updateAvailable, latestVersion]
+  );
+
   return (
     <QwitchContext.Provider value={contextValue}>
       <LogContext.Provider value={logValue}>
         <ToastActionsContext.Provider value={toastActionsValue}>
           <ToastContext.Provider value={toastValue}>
-            <FeedbackContext.Provider value={feedbackValue}>{children}</FeedbackContext.Provider>
+            <AppStatusContext.Provider value={appStatusValue}>
+              <FeedbackContext.Provider value={feedbackValue}>{children}</FeedbackContext.Provider>
+            </AppStatusContext.Provider>
           </ToastContext.Provider>
         </ToastActionsContext.Provider>
       </LogContext.Provider>
@@ -541,6 +560,12 @@ export function useToastActions() {
 export function useToastState() {
   const ctx = useContext(ToastContext);
   if (!ctx) throw new Error("useToastState must be used within QwitchProvider");
+  return ctx;
+}
+
+export function useAppStatus() {
+  const ctx = useContext(AppStatusContext);
+  if (!ctx) throw new Error("useAppStatus must be used within QwitchProvider");
   return ctx;
 }
 

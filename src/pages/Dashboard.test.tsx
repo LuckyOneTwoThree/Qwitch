@@ -23,6 +23,18 @@ vi.mock("../context/QwitchContext", () => ({
   useLogs: () => ctxValue.current,
   useOptionalLogs: () => ctxValue.current,
   useFeedback: () => ctxValue.current,
+  useAppStatus: () => {
+    const c = ctxValue.current as {
+      batchProgress?: { running?: boolean } | null;
+      updateInfo?: { updateAvailable?: boolean; latestVersion?: string } | null;
+    } | null;
+    return {
+      batchRunning: Boolean(c?.batchProgress?.running),
+      batchActive: Boolean(c?.batchProgress),
+      updateAvailable: Boolean(c?.updateInfo?.updateAvailable),
+      latestVersion: c?.updateInfo?.latestVersion ?? "",
+    };
+  },
   useToastActions: () => ctxValue.current,
   useOptionalQwitch: () => ctxValue.current,
 }));

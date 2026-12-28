@@ -5,6 +5,7 @@ export function createInitialAgentBindings(
   pools: AccountPool[],
   gateway: GatewayRuntimeState
 ): AgentBinding[] {
+  if (!import.meta.env.DEV) return [];
   const raw: Omit<AgentBinding, "beforeSnippet" | "afterSnippet">[] = [
     {
       agentId: "dsh",

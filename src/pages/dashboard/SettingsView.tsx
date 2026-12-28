@@ -383,11 +383,13 @@ export function SettingsView({
 
   useEffect(() => {
     if (initialTab) {
+      switchTokenRef.current += 1;
+      cancelSceneExit();
       setActiveTab(initialTab);
       setDisplayTab(initialTab);
       onInitialTabConsumed?.();
     }
-  }, [initialTab, onInitialTabConsumed]);
+  }, [cancelSceneExit, initialTab, onInitialTabConsumed]);
   const { gateway } = usePoolGateway();
   const { agentBindings } = usePoolBindings();
   const { updateGatewayPort, checkGatewayPort, restartRunningDesktopAgents } = usePoolActions();

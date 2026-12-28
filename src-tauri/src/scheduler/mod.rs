@@ -259,9 +259,15 @@ fn switches_left_account(account_ids: &[String], restore_id: &str) -> bool {
 #[derive(Clone, Copy)]
 struct AsyncDb<'a> {
     db: &'a Arc<QwitchDatabase>,
+    refresh_gate: Option<&'a Arc<crate::gateway::GatewayRuntime>>,
 }
 
 impl<'a> AsyncDb<'a> {
+    fn invalidate_routing_snapshot(&self) {
+        if let Some(gate) = self.refresh_gate {
+            gate.invalidate_routing_snapshot();
+        }
+    }
     async fn get_account_credential(
         &self,
         master_key: &[u8; 32],
@@ -305,10 +311,14 @@ impl<'a> AsyncDb<'a> {
         let account_id = account_id.to_string();
         let label_override = label_override.map(str::to_string);
         let incoming = incoming.clone();
-        crate::storage::db_call(self.db, move |db| {
+        let res = crate::storage::db_call(self.db, move |db| {
             db.bind_account_credential(&key, &account_id, label_override.as_deref(), &incoming)
         })
-        .await
+        .await;
+        if res.is_ok() {
+            self.invalidate_routing_snapshot();
+        }
+        res
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -452,7 +462,7 @@ impl<'a> AsyncDb<'a> {
         let tool_id = tool_id.to_string();
         let label = label.to_string();
         let action_type = action_type.to_string();
-        crate::storage::db_call(self.db, move |db| {
+        let code = crate::storage::db_call(self.db, move |db| {
             Ok::<_, String>(handle_adapter_failure(
                 db,
                 &account_id,
@@ -463,7 +473,16 @@ impl<'a> AsyncDb<'a> {
             ))
         })
         .await
-        .unwrap_or(UnifiedErrorCode::InternalError)
+        .unwrap_or(UnifiedErrorCode::InternalError);
+        if matches!(
+            code,
+            UnifiedErrorCode::AuthExpired
+                | UnifiedErrorCode::RiskTriggered
+                | UnifiedErrorCode::RateLimited
+        ) {
+            self.invalidate_routing_snapshot();
+        }
+        code
     }
 }
 
@@ -539,7 +558,10 @@ impl AntiRiskScheduler {
         cred: &mut crate::domain::CredentialEnvelope,
         action_name: &str,
     ) -> Result<crate::domain::QuotaSnapshot, crate::adapter::AdapterError> {
-        let adb = AsyncDb { db };
+        let adb = AsyncDb {
+            db,
+            refresh_gate: self.refresh_gate.get(),
+        };
         match adapter.inspect_quota(cred).await {
             Err(
                 orig_err @ crate::adapter::AdapterError::Unified {
@@ -666,7 +688,10 @@ impl AntiRiskScheduler {
         jitter: JitterConfig,
         cross_device_cooldown_ms: (u64, u64),
     ) -> Result<(), String> {
-        let adb = AsyncDb { db };
+        let adb = AsyncDb {
+            db,
+            refresh_gate: self.refresh_gate.get(),
+        };
         let total = account_ids.len();
         if total == 0 {
             return Ok(());
@@ -697,6 +722,8 @@ impl AntiRiskScheduler {
         let mut consecutive_network_errors: HashMap<String, u32> = HashMap::new();
         // 设备级每日额度：收到成功回包或 9095 后，阻止本机对同设备继续发领取请求。
         let mut device_limit_reached: HashMap<String, ()> = HashMap::new();
+        let mut aborted_frozen = false;
+        let mut completed_count: usize = total;
 
         for (idx, account_id) in account_ids.iter().enumerate() {
             let (summary, cred) = match adb.get_account_credential(master_key, account_id).await {
@@ -792,6 +819,8 @@ impl AntiRiskScheduler {
             // 轮换型 refreshToken 被并发消费时后到者收 invalid_grant，账号会被误标过期。
             let mut cred = {
                 if adb.is_migration_frozen().await {
+                    aborted_frozen = true;
+                    completed_count = idx;
                     break;
                 }
                 let _tool_guard = self.tool_lock(&summary.tool_id).lock_owned().await;
@@ -814,6 +843,8 @@ impl AntiRiskScheduler {
                 // 拿到 backup_rwlock.read() 与 refresh_lock 后再复查一次冻结态：
                 // 等待锁期间若导出/导入已置位冻结，不得继续消费一次性 refresh_token。
                 if adb.is_migration_frozen().await {
+                    aborted_frozen = true;
+                    completed_count = idx;
                     break;
                 }
                 // 拿锁后重读最新凭据，防止等锁期间保活/网关刚轮换过 refresh_token
@@ -1247,12 +1278,26 @@ impl AntiRiskScheduler {
         } else {
             format!("{claimed_count} / {skipped_count} / {failed_count} {notes}")
         };
-        let summary_text = format!("ERR_SCHEDULER_CLAIM_DONE|{detail}");
+        let summary_text = if aborted_frozen {
+            format!("ERR_SCHEDULER_OPERATION_ABORTED|{detail}")
+        } else {
+            format!("ERR_SCHEDULER_CLAIM_DONE|{detail}")
+        };
+        let outcome = if aborted_frozen {
+            BatchOutcome::Failure
+        } else {
+            BatchOutcome::classify(
+                claimed_count,
+                skipped_count,
+                failed_count,
+                risk_broken_tools.len(),
+            )
+        };
         sink.emit_batch_progress(BatchProgressEvent {
             action: "claim".into(),
             running: false,
             total,
-            completed: total,
+            completed: completed_count,
             current_label: None,
             phase: "done".into(),
             jitter_seconds: None,
@@ -1267,12 +1312,7 @@ impl AntiRiskScheduler {
                 device_limit_skipped: device_limit_skipped_count as u32,
                 switch_failed: 0,
             }),
-            outcome: Some(BatchOutcome::classify(
-                claimed_count,
-                skipped_count,
-                failed_count,
-                risk_broken_tools.len(),
-            )),
+            outcome: Some(outcome),
         });
         sink.emit_logs_updated();
 
@@ -1305,7 +1345,10 @@ impl AntiRiskScheduler {
         S: SchedulerEventSink + ?Sized,
         W: ClientSwitcher + ?Sized,
     {
-        let adb = AsyncDb { db };
+        let adb = AsyncDb {
+            db,
+            refresh_gate: self.refresh_gate.get(),
+        };
         let total = account_ids.len();
         if total == 0 {
             return Ok(());
@@ -1344,8 +1387,15 @@ impl AntiRiskScheduler {
         let mut switch_failed: Vec<String> = Vec::new();
         let mut risk_broken_tools: HashMap<String, ()> = HashMap::new();
         let mut consecutive_network_errors: HashMap<String, u32> = HashMap::new();
+        let mut aborted_frozen = false;
+        let mut completed_count: usize = total;
 
         for (idx, account_id) in account_ids.iter().enumerate() {
+            if adb.is_migration_frozen().await {
+                aborted_frozen = true;
+                completed_count = idx;
+                break;
+            }
             let (summary, cred) = match adb.get_account_credential(master_key, account_id).await {
                 Ok(pair) => pair,
                 Err(e) => {
@@ -1664,6 +1714,29 @@ impl AntiRiskScheduler {
                     }
                     sink.emit_account_updated(&summary.id);
                 }
+                Err(crate::adapter::AdapterError::Unified {
+                    code: UnifiedErrorCode::DeviceDailyLimitReached,
+                    message,
+                }) => {
+                    skipped_count += 1;
+                    device_limit_skipped_count += 1;
+                    if let Some(key) = device_marker_key.as_deref() {
+                        adb.remember_device_claim_limit(key).await;
+                    }
+                    let _ = adb
+                        .append_action_log_keyed(
+                            Some(&summary.id),
+                            &summary.tool_id,
+                            "claim",
+                            "skipped",
+                            Some(&UnifiedErrorCode::DeviceDailyLimitReached),
+                            &format!("{}：{message}", summary.label),
+                            Some("log.msg.claim.skippedDeviceDaily"),
+                            Some(&crate::storage::log_params(&[("label", &summary.label)])),
+                        )
+                        .await;
+                    sink.emit_account_updated(&summary.id);
+                }
                 Err(err) => {
                     failed_count += 1;
                     let crate::adapter::AdapterError::Unified { code, .. } = &err;
@@ -1737,7 +1810,24 @@ impl AntiRiskScheduler {
                     });
                 }
                 let _tool_guard = self.tool_lock(tool_id).lock_owned().await;
-                let _ = switcher.switch_to(restore_id).await;
+                if let Err(e) = switcher.switch_to(restore_id).await {
+                    switch_failed.push(format!("{tool_id}:{restore_id}"));
+                    let _ = adb
+                        .append_action_log_keyed(
+                            Some(restore_id),
+                            tool_id,
+                            "claim",
+                            "failed",
+                            Some(&UnifiedErrorCode::InternalError),
+                            &format!("ERR_SCHEDULER_COLD_SWITCH_FAILED|{restore_id} / {e}"),
+                            Some("log.msg.claim.coldSwitchFailed"),
+                            Some(&crate::storage::log_params(&[
+                                ("label", restore_id),
+                                ("detail", &e.to_string()),
+                            ])),
+                        )
+                        .await;
+                }
             }
         }
 
@@ -1761,12 +1851,26 @@ impl AntiRiskScheduler {
         } else {
             format!("{claimed_count} / {skipped_count} / {failed_count} {notes}")
         };
-        let summary_text = format!("ERR_SCHEDULER_COLD_SWITCH_CLAIM_DONE|{detail}");
+        let summary_text = if aborted_frozen {
+            format!("ERR_SCHEDULER_OPERATION_ABORTED|{detail}")
+        } else {
+            format!("ERR_SCHEDULER_COLD_SWITCH_CLAIM_DONE|{detail}")
+        };
+        let outcome = if aborted_frozen {
+            BatchOutcome::Failure
+        } else {
+            BatchOutcome::classify(
+                claimed_count,
+                skipped_count,
+                failed_count,
+                switch_failed.len(),
+            )
+        };
         sink.emit_batch_progress(BatchProgressEvent {
             action: "claim".into(),
             running: false,
             total,
-            completed: total,
+            completed: completed_count,
             current_label: None,
             phase: "done".into(),
             jitter_seconds: None,
@@ -1782,12 +1886,7 @@ impl AntiRiskScheduler {
                 switch_failed: switch_failed.len() as u32,
             }),
             // 冷切失败（切不过去 / 切不回）与异常一样，都意味着有账号没跑成
-            outcome: Some(BatchOutcome::classify(
-                claimed_count,
-                skipped_count,
-                failed_count,
-                switch_failed.len(),
-            )),
+            outcome: Some(outcome),
         });
         sink.emit_logs_updated();
         Ok(())
@@ -1817,7 +1916,10 @@ impl AntiRiskScheduler {
         account_ids: Vec<String>,
         jitter: JitterConfig,
     ) -> Result<(), String> {
-        let adb = AsyncDb { db };
+        let adb = AsyncDb {
+            db,
+            refresh_gate: self.refresh_gate.get(),
+        };
         let total = account_ids.len();
         if total == 0 {
             return Ok(());
@@ -1841,6 +1943,8 @@ impl AntiRiskScheduler {
         let mut failed_count: usize = 0;
         let mut risk_broken_tools: HashMap<String, ()> = HashMap::new();
         let mut consecutive_network_errors: HashMap<String, u32> = HashMap::new();
+        let mut aborted_frozen = false;
+        let mut completed_count: usize = total;
 
         for (idx, account_id) in account_ids.iter().enumerate() {
             let (summary, cred) = match adb.get_account_credential(master_key, account_id).await {
@@ -1918,6 +2022,8 @@ impl AntiRiskScheduler {
             let _tool_guard = self.tool_lock(&summary.tool_id).lock_owned().await;
             let mut cred = {
                 if adb.is_migration_frozen().await {
+                    aborted_frozen = true;
+                    completed_count = idx;
                     break;
                 }
                 let _backup_read_guard = match self
@@ -1939,6 +2045,8 @@ impl AntiRiskScheduler {
                 // 拿到 backup_rwlock.read() 与 refresh_lock 后再复查一次冻结态：
                 // 等待锁期间若导出/导入已置位冻结，不得继续消费一次性 refresh_token。
                 if adb.is_migration_frozen().await {
+                    aborted_frozen = true;
+                    completed_count = idx;
                     break;
                 }
                 // 拿锁后重读最新凭据，防止等锁期间保活/网关刚轮换过 refresh_token
@@ -2110,12 +2218,26 @@ impl AntiRiskScheduler {
         } else {
             format!("{refreshed_count} / {skipped_count} / {failed_count} {breaker_note}")
         };
-        let summary_text = format!("ERR_SCHEDULER_REFRESH_DONE|{detail}");
+        let summary_text = if aborted_frozen {
+            format!("ERR_SCHEDULER_OPERATION_ABORTED|{detail}")
+        } else {
+            format!("ERR_SCHEDULER_REFRESH_DONE|{detail}")
+        };
+        let outcome = if aborted_frozen {
+            BatchOutcome::Failure
+        } else {
+            BatchOutcome::classify(
+                refreshed_count,
+                skipped_count,
+                failed_count,
+                risk_broken_tools.len(),
+            )
+        };
         sink.emit_batch_progress(BatchProgressEvent {
             action: "refresh".into(),
             running: false,
             total,
-            completed: total,
+            completed: completed_count,
             current_label: None,
             phase: "done".into(),
             jitter_seconds: None,
@@ -2130,12 +2252,7 @@ impl AntiRiskScheduler {
                 device_limit_skipped: 0,
                 switch_failed: 0,
             }),
-            outcome: Some(BatchOutcome::classify(
-                refreshed_count,
-                skipped_count,
-                failed_count,
-                risk_broken_tools.len(),
-            )),
+            outcome: Some(outcome),
         });
         sink.emit_logs_updated();
 
@@ -3670,5 +3787,108 @@ mod tests {
             during >= 30,
             "等锁期间运行时被冻住：心跳只走了 {during} 次（同步重读凭据会让它停在 0）"
         );
+    }
+
+    #[tokio::test]
+    async fn frozen_claim_batch_reports_partial_completed_and_failure_outcome() {
+        let (db_path, db, key) = open_test_db();
+        let a1 = db
+            .upsert_account(&key, Some("a1"), &token_env("tool_f", "u1", "t1"))
+            .unwrap()
+            .id;
+        let a2 = db
+            .upsert_account(&key, Some("a2"), &token_env("tool_f", "u2", "t2"))
+            .unwrap()
+            .id;
+        db.set_setting(crate::commands::MIGRATION_FREEZE_KEY, "true")
+            .unwrap();
+
+        let adapter = MockAdapter::new("tool_f");
+        let mut adapters: HashMap<String, Arc<dyn ToolAdapter>> = HashMap::new();
+        adapters.insert("tool_f".to_string(), Arc::new(adapter));
+
+        let scheduler = AntiRiskScheduler::new();
+        let sink = MockEventSink::default();
+        scheduler
+            .run_daily_claim_batch_with_sink(
+                &sink,
+                &db,
+                &key,
+                &adapters,
+                vec![a1, a2],
+                JitterConfig {
+                    min_ms: 0,
+                    max_ms: 0,
+                },
+                (0, 0),
+            )
+            .await
+            .unwrap();
+        let _ = std::fs::remove_file(&db_path);
+
+        let events = sink.progress.lock().unwrap();
+        let done = events.last().expect("done event");
+        assert_eq!(done.total, 2);
+        assert_eq!(done.completed, 0);
+        assert_eq!(done.outcome, Some(BatchOutcome::Failure));
+        assert!(done
+            .summary_text
+            .as_deref()
+            .unwrap()
+            .starts_with("ERR_SCHEDULER_OPERATION_ABORTED|"));
+    }
+
+    #[tokio::test]
+    async fn switch_batch_counts_restore_failure_in_switch_failed() {
+        let (db_path, db, key) = open_test_db();
+        let a_orig = db
+            .upsert_account(&key, Some("orig"), &doubao_snapshot_env("u0", "t0"))
+            .unwrap()
+            .id;
+        let a1 = db
+            .upsert_account(&key, Some("acc1"), &doubao_snapshot_env("u1", "t1"))
+            .unwrap()
+            .id;
+        db.set_active_on_client("doubaowork", &a_orig).unwrap();
+
+        let mut adapter = MockAdapter::new("doubaowork");
+        adapter.claim_fn = StdMutex::new(Box::new(|_cred, _pre| {
+            Ok(ClaimResult {
+                claimed: true,
+                follow_up: crate::adapter::ClaimFollowUp::None,
+                reward_summary: "ok".into(),
+                reward: None,
+                updated_quota: Some(snapshot(ClaimStatus::Claimed)),
+            })
+        }));
+        let mut adapters: HashMap<String, Arc<dyn ToolAdapter>> = HashMap::new();
+        adapters.insert("doubaowork".to_string(), Arc::new(adapter));
+
+        let switcher = MockSwitcher::default();
+        *switcher.fail_for.lock().unwrap() = vec![a_orig.clone()];
+
+        let scheduler = AntiRiskScheduler::new();
+        let sink = MockEventSink::default();
+        scheduler
+            .run_daily_claim_switch_batch_with_sink(
+                &sink,
+                &switcher,
+                &db,
+                &key,
+                &adapters,
+                vec![a1],
+                JitterConfig {
+                    min_ms: 0,
+                    max_ms: 0,
+                },
+            )
+            .await
+            .unwrap();
+        let _ = std::fs::remove_file(&db_path);
+
+        let events = sink.progress.lock().unwrap();
+        let done = events.last().expect("done event");
+        assert_eq!(done.outcome, Some(BatchOutcome::Failure));
+        assert_eq!(done.summary.as_ref().unwrap().switch_failed, 1);
     }
 }

@@ -1210,7 +1210,7 @@ pub async fn claim_daily_batch(
             if !network_ids.is_empty() {
                 if !switch_ids.is_empty() {
                     let sink = ChainedClaimSink(&app);
-                    let _ = scheduler
+                    scheduler
                         .run_daily_claim_batch_with_sink(
                             &sink,
                             &db,
@@ -1220,9 +1220,9 @@ pub async fn claim_daily_batch(
                             jitter.clone(),
                             (1200, 2600),
                         )
-                        .await;
+                        .await?;
                 } else {
-                    let _ = scheduler
+                    scheduler
                         .run_daily_claim_batch(
                             &app,
                             &db,
@@ -1231,7 +1231,7 @@ pub async fn claim_daily_batch(
                             network_ids,
                             jitter.clone(),
                         )
-                        .await;
+                        .await?;
                 }
             }
 
@@ -1250,7 +1250,7 @@ pub async fn claim_daily_batch(
                 // 内部的恢复循环（用户被留在临停账号上）。这里在进入批次前独立记录各
                 // 工具在登账号，catch_unwind 返回 Err 时尽力切回。
                 // （记录已提前到 catch_unwind 外：panic_backup_active_by_tool）
-                let _ = scheduler
+                scheduler
                     .run_daily_claim_switch_batch_with_sink(
                         &app,
                         &switcher,
@@ -1260,27 +1260,34 @@ pub async fn claim_daily_batch(
                         switch_ids,
                         jitter,
                     )
-                    .await;
+                    .await?;
             }
+            Ok::<(), String>(())
         }))
         .await;
-        // 领取路径由网络批与冷切批各发一次带计数的终态，命令层只兜 panic：
-        // 每条 `run_*_batch` 自己负责在正常/失败结束时发出终态。
-        if outcome.is_err() {
-            // 尽力恢复：批次前记录的在登账号逐一切回（失败不影响终态事件）。
-            for (_tool_id, restore_id) in &panic_backup_active_by_tool {
-                let _ = crate::scheduler::ClientSwitcher::switch_to(
-                    &switcher_for_panic_restore,
-                    restore_id,
-                )
-                .await;
+        // 领取路径由网络批与冷切批各发一次带计数的终态，命令层兜 panic 与调度器提前 Err：
+        // 每条 `run_*_batch` 自己负责在正常结束时发出终态。
+        match outcome {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                emit_batch_terminal(&app, "claim", total_for_terminal, &err);
             }
-            emit_batch_terminal(
-                &app,
-                "claim",
-                total_for_terminal,
-                "ERR_ACCOUNT_BATCH_ABORTED",
-            );
+            Err(_) => {
+                // 尽力恢复：批次前记录的在登账号逐一切回（失败不影响终态事件）。
+                for (_tool_id, restore_id) in &panic_backup_active_by_tool {
+                    let _ = crate::scheduler::ClientSwitcher::switch_to(
+                        &switcher_for_panic_restore,
+                        restore_id,
+                    )
+                    .await;
+                }
+                emit_batch_terminal(
+                    &app,
+                    "claim",
+                    total_for_terminal,
+                    "ERR_ACCOUNT_BATCH_ABORTED",
+                );
+            }
         }
     });
 

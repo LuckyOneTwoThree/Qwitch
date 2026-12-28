@@ -564,6 +564,21 @@ fn member_has_active_model(m: &PoolMember, disabled_models: &HashSet<&str>) -> b
             .any(|mid| !disabled_models.contains(mid.as_str()))
 }
 
+fn max_account_any_cooldown(
+    cooldowns: &HashMap<String, i64>,
+    account_id: &str,
+    member_cool: Option<i64>,
+) -> Option<i64> {
+    let model_prefix = format!("{account_id}::model::");
+    cooldowns
+        .iter()
+        .filter(|(k, _)| k.starts_with(&model_prefix))
+        .map(|(_, v)| *v)
+        .chain(cooldowns.get(account_id).copied())
+        .chain(member_cool)
+        .max()
+}
+
 fn pool_urgency_rank(
     pool: &AccountPool,
     accounts_by_id: &HashMap<&str, &AccountSummary>,
@@ -586,7 +601,14 @@ fn pool_urgency_rank(
         let acc = accounts_by_id.get(m.account_id.as_str()).copied();
         let bucket = pick_account_bottleneck_bucket(acc.and_then(|a| a.latest_quota.as_ref()));
         let fails = effective_failure_count(rt.consecutive_failures, &m.account_id, now_ms);
-        let cool = account_cooldown_until(rt.cooldowns, &m.account_id, None, m.cooldown_until_ms);
+        let cool = m
+            .supported_models
+            .iter()
+            .filter(|mid| !disabled_models.contains(mid.as_str()))
+            .filter_map(|mid| {
+                account_cooldown_until(rt.cooldowns, &m.account_id, Some(mid), m.cooldown_until_ms)
+            })
+            .max();
         let lvl = account_health_level(&bucket, fails, cool, now_ms, threshold_pct);
         if lvl > worst {
             worst = lvl;
@@ -903,20 +925,9 @@ fn compute_pool_bottleneck(
             .into_iter()
             .map(|m| score_member(m, effective_model_id.as_deref()))
             .max_by(|a, b| {
-                // 全部候选被硬过滤阻塞时的诊断兜底：优先最严重健康等级；
-                // 同等级内**同工具**才按剩余百分比更低 / 重置更早排序。
+                // 全部候选被硬过滤阻塞时的诊断兜底：保证严格弱序（避免跨工具Equal破坏传递性）。
+                // 依次按：最严重健康等级 -> 重置更早 -> 工具 ID -> 同工具内剩余百分比更低 -> 优先级更高。
                 a.5.cmp(&b.5)
-                    .then_with(|| {
-                        if a.0.tool_id != b.0.tool_id {
-                            return std::cmp::Ordering::Equal;
-                        }
-                        match (a.2.remaining_percent, b.2.remaining_percent) {
-                            (Some(pa), Some(pb)) => pb.cmp(&pa),
-                            (Some(_), None) => std::cmp::Ordering::Greater,
-                            (None, Some(_)) => std::cmp::Ordering::Less,
-                            (None, None) => std::cmp::Ordering::Equal,
-                        }
-                    })
                     .then_with(
                         || match (a.2.reset_at.as_deref(), b.2.reset_at.as_deref()) {
                             (Some(ra), Some(rb)) => rb.cmp(ra),
@@ -925,6 +936,13 @@ fn compute_pool_bottleneck(
                             (None, None) => std::cmp::Ordering::Equal,
                         },
                     )
+                    .then_with(|| a.0.tool_id.cmp(&b.0.tool_id))
+                    .then_with(|| match (a.2.remaining_percent, b.2.remaining_percent) {
+                        (Some(pa), Some(pb)) => pb.cmp(&pa),
+                        (Some(_), None) => std::cmp::Ordering::Greater,
+                        (None, Some(_)) => std::cmp::Ordering::Less,
+                        (None, None) => std::cmp::Ordering::Equal,
+                    })
                     .then_with(|| b.0.priority.cmp(&a.0.priority))
             })
     });
@@ -1078,7 +1096,7 @@ pub fn compute_cockpit_snapshot(
             .map(|a| {
                 let bucket = pick_account_bottleneck_bucket(a.latest_quota.as_ref());
                 let fails = effective_failure_count(rt.consecutive_failures, &a.id, now_ms);
-                let cool = account_cooldown_until(rt.cooldowns, &a.id, None, None);
+                let cool = max_account_any_cooldown(rt.cooldowns, &a.id, None);
                 let lvl = account_health_level(&bucket, fails, cool, now_ms, threshold_pct);
                 (a, bucket, fails, cool, lvl)
             })
@@ -1490,19 +1508,15 @@ pub fn has_quota_recovered(
     let Some(snap) = quota else {
         return false;
     };
-    let target_bucket = ov
-        .previous_bucket_key
-        .as_deref()
-        .and_then(|key| snap.buckets.iter().find(|b| b.key == key));
-    let bucket = match target_bucket {
-        Some(b) => b,
-        None => {
-            if let Some(first) = snap.buckets.iter().find(|b| b.has_total && b.total > 0.0) {
-                first
-            } else {
-                return false;
-            }
-        }
+    let bucket = if let Some(key) = ov.previous_bucket_key.as_deref() {
+        let Some(found) = snap.buckets.iter().find(|b| b.key == key) else {
+            return false;
+        };
+        found
+    } else if let Some(first) = snap.buckets.iter().find(|b| b.has_total && b.total > 0.0) {
+        first
+    } else {
+        return false;
     };
     if let (Some(old_reset), Some(new_reset)) = (
         ov.previous_reset_at_at_switch.as_deref(),
@@ -2135,6 +2149,101 @@ mod tests {
             Some(&snap_at("2026-12-22T00:00:00Z", 90.0)),
             20
         ));
+
+        // 显式记录的 previous_bucket_key 在新快照里缺失 → 不回退到其它桶误判恢复
+        let other_bucket_snap = QuotaSnapshot {
+            plan_name: None,
+            claim_status: ClaimStatus::Unknown,
+            buckets: vec![make_bucket(
+                "monthly",
+                100.0,
+                100.0,
+                Some("2026-12-29T00:00:00Z"),
+                true,
+            )],
+            fetched_at: "2026-12-21T03:00:00Z".into(),
+        };
+        assert!(!has_quota_recovered(&ov_low, Some(&other_bucket_snap), 20));
+    }
+
+    #[test]
+    fn pool_urgency_rank_detects_model_scoped_cooldown() {
+        let now_ms = 1_766_300_000_000_i64;
+        let mut cooldowns = HashMap::new();
+        cooldowns.insert(
+            crate::gateway::scheduler::model_cooldown_key("a1", "gpt-5"),
+            now_ms + 60_000,
+        );
+        let overrides = HashMap::new();
+        let paused = HashSet::new();
+        let failures = HashMap::new();
+        let traffic = HashMap::new();
+        let models = HashMap::new();
+        let activity = HashMap::new();
+        let rt = CockpitRuntimeView {
+            gateway_running: true,
+            gateway_port: 8187,
+            cooldowns: &cooldowns,
+            manual_overrides: &overrides,
+            in_flight: &[],
+            paused_agents: &paused,
+            consecutive_failures: &failures,
+            recent_pool_traffic: &traffic,
+            recent_model_by_pool: &models,
+            recent_agent_activity: &activity,
+            session_affinity: None,
+            active_alerts: &[],
+            selected_pool_id: None,
+            selected_agent_id: None,
+            running_clients: None,
+            running_agents: None,
+            fallback_agent_speeds: None,
+        };
+        let member = PoolMember {
+            id: "m1".into(),
+            account_id: "a1".into(),
+            tool_id: "codex_sub".into(),
+            label: "A1".into(),
+            uid_masked: "u***".into(),
+            supported_models: vec!["gpt-5".into()],
+            tier: MemberTier::T1Primary,
+            channel: crate::domain::UpstreamChannel::RustNative,
+            enabled: true,
+            priority: 100,
+            quota_percent: 80,
+            quota_text: "80%".into(),
+            quota_sort_value: 80.0,
+            cooldown_until_ms: None,
+            is_active_on_client: Some(false),
+            account_status: Some("active".into()),
+            code_arts_mode: None,
+            last_latency_ms: None,
+        };
+        let pool = AccountPool {
+            id: "p1".into(),
+            slug: "primary".into(),
+            name: "Primary".into(),
+            description: String::new(),
+            scene_tag: "coding".into(),
+            enabled: true,
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::Session,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: true,
+            fallback_api_key_enabled: false,
+            model_policies: Vec::new(),
+            members: vec![member],
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: String::new(),
+        };
+        let accounts_by_id = HashMap::new();
+        assert_eq!(
+            pool_urgency_rank(&pool, &accounts_by_id, &rt, now_ms, 20),
+            CockpitHealthLevel::Critical
+        );
     }
 
     #[test]

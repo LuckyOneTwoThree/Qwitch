@@ -172,32 +172,15 @@ pub(crate) fn encrypt_safe_storage(
 
 /// PBKDF2-HMAC-SHA1（Chromium safeStorage 的密钥派生）。
 fn pbkdf2_hmac_sha1(password: &[u8], salt: &[u8], iterations: u32, out: &mut [u8]) {
-    use hmac::{Hmac, Mac};
-    use sha1::Sha1;
-
-    let mut block_index: u32 = 1;
-    let mut filled = 0usize;
-    while filled < out.len() {
-        let mut mac =
-            <Hmac<Sha1> as Mac>::new_from_slice(password).expect("HMAC accepts keys of any length");
-        mac.update(salt);
-        mac.update(&block_index.to_be_bytes());
-        let mut u = mac.finalize().into_bytes();
-        let mut acc = u;
-        for _ in 1..iterations {
-            let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(password)
-                .expect("HMAC accepts keys of any length");
-            mac.update(&u);
-            u = mac.finalize().into_bytes();
-            for (a, b) in acc.iter_mut().zip(u.iter()) {
-                *a ^= b;
-            }
-        }
-        let take = (out.len() - filled).min(acc.len());
-        out[filled..filled + take].copy_from_slice(&acc[..take]);
-        filled += take;
-        block_index += 1;
-    }
+    let iterations =
+        std::num::NonZeroU32::new(iterations).expect("PBKDF2 iterations must be non-zero");
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA1,
+        iterations,
+        salt,
+        password,
+        out,
+    );
 }
 
 #[cfg(test)]

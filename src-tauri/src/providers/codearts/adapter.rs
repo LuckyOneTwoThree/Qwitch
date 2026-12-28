@@ -517,7 +517,6 @@ impl CodeArtsAdapter {
         extra_headers: &[(&str, &str)],
         body: &[u8],
     ) -> Vec<(String, String)> {
-        use hmac::{Hmac, Mac};
         use sha2::{Digest, Sha256};
 
         let canonical_uri = {
@@ -594,10 +593,8 @@ impl CodeArtsAdapter {
         );
         let canonical_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
         let string_to_sign = format!("{SIGN_ALGORITHM}\n{sdk_date}\n{canonical_hash}");
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(creds.secret_key.as_bytes())
-            .expect("HMAC accepts any key length");
-        mac.update(string_to_sign.as_bytes());
-        let signature = hex::encode(mac.finalize().into_bytes());
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, creds.secret_key.as_bytes());
+        let signature = hex::encode(ring::hmac::sign(&key, string_to_sign.as_bytes()).as_ref());
 
         headers.push((
             "Authorization".to_string(),

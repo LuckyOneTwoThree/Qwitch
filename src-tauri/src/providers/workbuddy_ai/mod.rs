@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
+pub mod adapter;
 pub mod discoverer;
-pub mod egress;
 pub mod manifest;
-pub mod paths;
 
 use super::{catalog_option, Provider};
 use crate::domain::{UpstreamChannel, UpstreamModelOption};
@@ -12,8 +11,8 @@ pub const PROVIDER: Provider = Provider {
     id: "workbuddy_ai",
     manifest: manifest::manifest,
     adapter,
-    egress: egress::egress,
-    paths: paths::PATH,
+    egress: || crate::providers::workbuddy::egress::egress_for("workbuddy_ai"),
+    paths: crate::providers::workbuddy::paths::PATH,
     aliases: &[],
     display_name: "WorkBuddy AI",
     short_name: "WorkBuddy AI",

@@ -270,7 +270,7 @@ pub async fn test_api_provider_cmd(
         });
     }
 
-    let mut result = crate::storage::model_discovery::test_api_provider_connection(
+    let mut result = crate::providers::probe::test_api_provider_connection(
         &input,
         fallback_key.as_deref(),
         &fallback_models,

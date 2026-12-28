@@ -2,7 +2,6 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
-use hmac::{Hmac, Mac};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 
@@ -209,12 +208,12 @@ pub fn compute_uid_hash(tool_id: &str, uid: &str) -> String {
 /// 不知道 `master_key` 的情况下离线枚举/彩虹表反查 UID。旧库通过
 /// `QwitchDatabase::migrate_uid_hash` 一次性平滑迁移到该算法。
 pub fn compute_uid_hash_hmac(master_key: &[u8; 32], tool_id: &str, uid: &str) -> String {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(master_key)
-        .expect("HMAC-SHA256 accepts keys of any length");
-    mac.update(tool_id.as_bytes());
-    mac.update(b":");
-    mac.update(uid.as_bytes());
-    hex::encode(mac.finalize().into_bytes())
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, master_key);
+    let mut ctx = ring::hmac::Context::with_key(&key);
+    ctx.update(tool_id.as_bytes());
+    ctx.update(b":");
+    ctx.update(uid.as_bytes());
+    hex::encode(ctx.sign().as_ref())
 }
 
 pub fn mask_uid(uid: &str) -> String {

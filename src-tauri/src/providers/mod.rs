@@ -10,6 +10,7 @@ pub mod doubaowork;
 pub mod github_copilot;
 pub mod lobsterai;
 pub mod minimax_code_cn;
+pub mod probe;
 pub mod qoder_cn;
 pub mod trae_cn;
 pub mod workbuddy;

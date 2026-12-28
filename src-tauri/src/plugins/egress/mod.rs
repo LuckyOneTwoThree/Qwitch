@@ -209,7 +209,6 @@ pub use crate::providers::minimax_code_cn::egress::MiniMaxEgress;
 pub use crate::providers::qoder_cn::egress::QoderEgress;
 pub use crate::providers::trae_cn::egress::TraeEgress;
 pub use crate::providers::workbuddy::egress::WorkBuddyEgress;
-pub use crate::providers::workbuddy_ai::egress::WorkBuddyAiEgress;
 
 pub fn create_builtin_egress_transports() -> HashMap<String, Arc<dyn EgressTransport>> {
     crate::providers::all()

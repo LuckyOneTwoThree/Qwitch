@@ -310,11 +310,13 @@ fn assert_fixture_sanitized(path: &Path, text: &str) {
 
 #[test]
 fn protocol_fixture_catalog_parsers_match_golden() {
-    use crate::storage::model_discovery::{
-        parse_doubao_brief_list, parse_lobsterai_models, parse_minimax_models,
-        parse_openai_models_list, parse_qoder_model_list, parse_trae_detail_param,
-        parse_workbuddy_v3_config_for,
-    };
+    use crate::providers::doubaowork::discoverer::parse_doubao_brief_list;
+    use crate::providers::lobsterai::discoverer::parse_lobsterai_models;
+    use crate::providers::minimax_code_cn::discoverer::parse_minimax_models;
+    use crate::providers::probe::parse_openai_models_list;
+    use crate::providers::qoder_cn::discoverer::parse_qoder_model_list;
+    use crate::providers::trae_cn::discoverer::parse_trae_detail_param;
+    use crate::providers::workbuddy::discoverer::parse_workbuddy_v3_config_for;
 
     let vendors = [
         "workbuddy",

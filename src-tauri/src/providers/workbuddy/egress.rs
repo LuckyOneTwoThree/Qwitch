@@ -5,16 +5,28 @@ use crate::domain::{CredentialEnvelope, PoolMember};
 use crate::gateway::ir::IrRequest;
 use crate::plugins::egress::EgressTransport;
 
-pub struct WorkBuddyEgress;
+pub struct WorkBuddyEgress {
+    tool_id: &'static str,
+}
+
+impl WorkBuddyEgress {
+    pub fn new(tool_id: &'static str) -> Self {
+        Self { tool_id }
+    }
+}
 
 pub fn egress() -> Arc<dyn EgressTransport> {
-    Arc::new(WorkBuddyEgress)
+    egress_for("workbuddy")
+}
+
+pub fn egress_for(tool_id: &'static str) -> Arc<dyn EgressTransport> {
+    Arc::new(WorkBuddyEgress::new(tool_id))
 }
 
 #[async_trait]
 impl EgressTransport for WorkBuddyEgress {
     fn id(&self) -> &str {
-        "workbuddy"
+        self.tool_id
     }
 
     async fn send_stream(

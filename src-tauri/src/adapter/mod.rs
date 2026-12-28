@@ -1,26 +1,18 @@
 pub use crate::providers::claude_sub::adapter as claude_sub;
-#[path = "../providers/codearts/adapter.rs"]
-pub mod codearts;
+pub use crate::providers::codearts::adapter as codearts;
 pub use crate::providers::codex_sub::adapter as codex_sub;
 pub mod common;
-#[path = "../providers/doubaowork/adapter.rs"]
-pub mod doubaowork;
+pub use crate::providers::doubaowork::adapter as doubaowork;
 pub mod external;
 pub use crate::providers::github_copilot::adapter as github_copilot;
-#[path = "../providers/lobsterai/adapter.rs"]
-pub mod lobsterai;
-#[path = "../providers/minimax_code_cn/adapter.rs"]
-pub mod minimax;
-#[path = "../providers/qoder_cn/adapter.rs"]
-pub mod qoder;
+pub use crate::providers::lobsterai::adapter as lobsterai;
+pub use crate::providers::minimax_code_cn::adapter as minimax;
+pub use crate::providers::qoder_cn::adapter as qoder;
 pub mod qoder_cosy;
 pub mod safe_storage;
-#[path = "../providers/trae_cn/adapter.rs"]
-pub mod trae;
-#[path = "../providers/workbuddy/adapter.rs"]
-pub mod workbuddy;
-#[path = "../providers/workbuddy_ai/adapter.rs"]
-pub mod workbuddy_ai;
+pub use crate::providers::trae_cn::adapter as trae;
+pub use crate::providers::workbuddy::adapter as workbuddy;
+pub use crate::providers::workbuddy_ai::adapter as workbuddy_ai;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};

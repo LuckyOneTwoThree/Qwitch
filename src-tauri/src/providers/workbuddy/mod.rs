@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+pub mod adapter;
 pub mod discoverer;
 pub mod edition;
 pub mod egress;

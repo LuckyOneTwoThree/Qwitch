@@ -1,9 +1,8 @@
 //! 插件注册表的原子只读快照（Phase 0）。
 //!
-//! `registry.rs` 现在通过单一的 `GlobalRegistryView` 一次性发布 profile/transport/
-//! disabled/display-name，读侧不会再看到「新 profile + 旧 transport」的混合状态。
-//! 本模块保留带单调代次的不可变快照，承载 ToolAdapter / ModelDiscoverer /
-//! IngressPlugin 等句柄，并继续作为高频读路径的权威来源。
+//! `registry.rs` 通过本模块的不可变快照一次性发布 profile/transport/disabled/
+//! display-name 与 ToolAdapter / ModelDiscoverer / IngressPlugin 句柄，读侧不会
+//! 再看到「新 profile + 旧 transport」的混合状态。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -196,7 +195,7 @@ fn builtin_capabilities() -> &'static HashMap<String, EgressAccountCapabilities>
 /// 取某工具声明的账号能力：优先当前注册表快照（含外部插件），
 /// 测试或快照未建立时回退到内置清单。未知工具返回 `None`。
 ///
-/// 已停用 / 未加入的插件不暴露能力声明：与 `GlobalRegistryView` 对停用的处理保持一致，
+/// 已停用 / 未加入的插件不暴露能力声明：与 `RegistrySnapshot::is_enabled` 对停用的处理保持一致，
 /// 避免停用插件的账号仍被当作具备切换/令牌能力。
 fn declared_capabilities(tool_id: &str) -> Option<EgressAccountCapabilities> {
     let key = canonical_id(tool_id);

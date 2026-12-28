@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use super::snapshot::{ModelDiscoverer, RegistrySnapshot};
 use crate::adapter::ToolAdapter;
@@ -14,6 +14,7 @@ use crate::plugins::manifest::{
     IngressProfile, IngressQuirks, IngressRequires, ModelIdPolicy, PluginBrand, PluginKind,
     PluginManifest, PluginSource, PluginTransport,
 };
+use crate::providers::standard_egress_provides;
 use crate::storage::plugins::StoredPluginState;
 
 /// 为 v1 外部适配器生成最小但诚实的 v2 manifest。
@@ -94,21 +95,6 @@ pub struct PluginRegistry {
     ingress_plugins: HashMap<String, Arc<dyn IngressPlugin>>,
 }
 
-/// 全局读表的单一不可变视图。
-///
-/// 四类信息必须一次性替换，读侧才不会看到「新 profile + 旧 transport」这种
-/// 半代混合状态。
-struct GlobalRegistryView {
-    egress_profiles: HashMap<String, EgressProfile>,
-    egress_transports: HashMap<String, Arc<dyn EgressTransport>>,
-    disabled_plugins: HashSet<String>,
-    /// 当前注册表中存在且处于启用态的插件 ID（已规范化）；不在集合中的 ID 视为不可用。
-    enabled_plugins: HashSet<String>,
-    display_names: HashMap<String, String>,
-}
-
-static GLOBAL_REGISTRY_VIEW: RwLock<Option<Arc<GlobalRegistryView>>> = RwLock::new(None);
-
 /// 测试用：串行化会发布全局注册表快照的用例，避免并发测试读到临时状态。
 #[cfg(test)]
 pub(crate) static GLOBAL_REGISTRY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -122,7 +108,6 @@ pub(crate) static GLOBAL_REGISTRY_TEST_LOCK: std::sync::Mutex<()> = std::sync::M
 #[cfg(test)]
 pub(crate) struct GlobalRegistryTestGuard {
     _lock: std::sync::MutexGuard<'static, ()>,
-    previous_view: Option<Arc<GlobalRegistryView>>,
     previous_snapshot: Option<Arc<super::snapshot::RegistrySnapshot>>,
 }
 
@@ -132,15 +117,10 @@ impl GlobalRegistryTestGuard {
         let lock = GLOBAL_REGISTRY_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let previous_view = GLOBAL_REGISTRY_VIEW
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
         let previous_snapshot = super::snapshot::swap_global_snapshot(None);
         sync_global_registry_snapshot(registry);
         Self {
             _lock: lock,
-            previous_view,
             previous_snapshot,
         }
     }
@@ -149,18 +129,8 @@ impl GlobalRegistryTestGuard {
 #[cfg(test)]
 impl Drop for GlobalRegistryTestGuard {
     fn drop(&mut self) {
-        *GLOBAL_REGISTRY_VIEW
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = self.previous_view.clone();
         let _ = super::snapshot::swap_global_snapshot(self.previous_snapshot.clone());
     }
-}
-
-fn global_registry_view() -> Option<Arc<GlobalRegistryView>> {
-    GLOBAL_REGISTRY_VIEW
-        .read()
-        .ok()
-        .and_then(|guard| guard.as_ref().cloned())
 }
 
 fn ingress_manifest(
@@ -189,20 +159,6 @@ fn ingress_manifest(
         entry: None,
         egress_profile: None,
         ingress_profile: Some(profile),
-    }
-}
-
-fn standard_egress_provides() -> EgressProvides {
-    EgressProvides {
-        streaming: true,
-        tools: true,
-        tool_choice: true,
-        vision: false,
-        thinking: true,
-        encrypted_reasoning: false,
-        json_schema: true,
-        count_tokens: false,
-        compact: false,
     }
 }
 
@@ -1042,60 +998,23 @@ fn canonical_tool_lookup_key(tool_id: &str) -> &str {
     crate::providers::canonical_id(tool_id)
 }
 
-/// 将运行期可变 `PluginRegistry` 的 Egress Profile 与 Transport 快照同步至全局读表，
+/// 将运行期可变 `PluginRegistry` 的不可变快照发布到全局读表，
 /// 供 `split_scoped_model_id`、`scheduler` 与 `gateway` 高频路径零锁阻塞读取。
 ///
-/// Phase 1（T1.2）起，本函数同时发布一份带单调代次的 [`RegistrySnapshot`]；
 /// 启动、安装、启停、卸载与 API Provider 同步都经由这里，保证新增/移除的
-/// `ToolAdapter` / `ModelDiscoverer` 句柄不会遗漏。旧静态表暂时保留，供 T1.3 前的
-/// 生产读路径继续使用。
+/// `ToolAdapter` / `ModelDiscoverer` / `IngressPlugin` 句柄不会遗漏。
 pub fn sync_global_registry_snapshot(registry: &PluginRegistry) {
-    let mut view = GlobalRegistryView {
-        egress_profiles: HashMap::new(),
-        egress_transports: HashMap::new(),
-        disabled_plugins: HashSet::new(),
-        enabled_plugins: HashSet::new(),
-        display_names: HashMap::new(),
-    };
-    for rec in registry.records.values() {
-        view.display_names
-            .insert(rec.manifest.id.clone(), rec.manifest.name.clone());
-        if !rec.enabled || !rec.added {
-            view.disabled_plugins.insert(rec.manifest.id.clone());
-            continue;
-        }
-        view.enabled_plugins.insert(rec.manifest.id.clone());
-        if matches!(rec.manifest.kind, PluginKind::Egress | PluginKind::Hybrid) {
-            if let Some(profile) = &rec.manifest.egress_profile {
-                view.egress_profiles
-                    .insert(rec.manifest.id.clone(), profile.clone());
-            }
-            if let Some(tr) = registry.egress_transports.get(&rec.manifest.id) {
-                view.egress_transports
-                    .insert(rec.manifest.id.clone(), Arc::clone(tr));
-            }
-        }
-    }
-    {
-        // 持锁期间一并发布不可变快照，消除新旧视图/快照并发分裂窗口。
-        let mut guard = GLOBAL_REGISTRY_VIEW
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        *guard = Some(Arc::new(view));
-        super::snapshot::publish_registry_snapshot(registry);
-    }
+    super::snapshot::publish_registry_snapshot(registry);
 }
 
 pub fn global_plugin_display_name(tool_id: &str) -> Option<String> {
     let key = canonical_tool_lookup_key(tool_id);
-    if let Some(view) = global_registry_view() {
-        return view
-            .display_names
-            .get(tool_id)
-            .or_else(|| view.display_names.get(key))
-            .cloned();
-    }
-    None
+    let snapshot = crate::plugins::snapshot::global_registry_snapshot()?;
+    snapshot
+        .display_names
+        .get(tool_id)
+        .or_else(|| snapshot.display_names.get(key))
+        .cloned()
 }
 
 /// 是否为内置入口插件（含 `claude_code` / `minimax_code` 这类直接实现 `IngressPlugin`
@@ -1105,13 +1024,10 @@ pub fn is_builtin_ingress_plugin(plugin_id: &str) -> bool {
 }
 
 pub fn global_is_plugin_enabled(plugin_id: &str) -> bool {
-    let key = canonical_tool_lookup_key(plugin_id);
-    if let Some(view) = global_registry_view() {
+    if let Some(snapshot) = crate::plugins::snapshot::global_registry_snapshot() {
         // 只认「注册表里存在且启用」的插件；已卸载/从未注册的 ID 不得被视为启用，
         // 否则孤立账号与候选会继续进入调度与工作区，请求时才发现无可用 transport。
-        return (view.enabled_plugins.contains(plugin_id) || view.enabled_plugins.contains(key))
-            && !view.disabled_plugins.contains(plugin_id)
-            && !view.disabled_plugins.contains(key);
+        return snapshot.is_enabled(plugin_id);
     }
     true
 }
@@ -1186,11 +1102,11 @@ fn builtin_egress_transports() -> &'static HashMap<String, Arc<dyn EgressTranspo
 
 pub fn global_egress_transport(tool_id: &str) -> Option<Arc<dyn EgressTransport>> {
     let key = canonical_tool_lookup_key(tool_id);
-    if let Some(view) = global_registry_view() {
-        return view
+    if let Some(snapshot) = crate::plugins::snapshot::global_registry_snapshot() {
+        return snapshot
             .egress_transports
             .get(tool_id)
-            .or_else(|| view.egress_transports.get(key))
+            .or_else(|| snapshot.egress_transports.get(key))
             .cloned();
     }
     builtin_egress_transports().get(key).cloned()
@@ -1239,20 +1155,17 @@ pub fn is_registered_egress_id(id: &str) -> bool {
             return true;
         }
     }
-    if let Some(view) = global_registry_view() {
-        return view.egress_profiles.contains_key(key) || view.egress_profiles.contains_key(id);
-    }
     // 厂商集合来自 provider 表（含历史别名），不再在注册表里重复维护 7 个字面量。
     crate::providers::find(key).is_some() || is_api_provider_tool_id(id)
 }
 
 pub fn global_egress_profile(tool_id: &str) -> Option<EgressProfile> {
     let key = canonical_tool_lookup_key(tool_id);
-    if let Some(view) = global_registry_view() {
-        return view
+    if let Some(snapshot) = crate::plugins::snapshot::global_registry_snapshot() {
+        return snapshot
             .egress_profiles
             .get(tool_id)
-            .or_else(|| view.egress_profiles.get(key))
+            .or_else(|| snapshot.egress_profiles.get(key))
             .cloned();
     }
     builtin_egress_fallback_map().get(key).cloned()

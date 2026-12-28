@@ -12,7 +12,6 @@ use super::hermes_config::{
     write_hermes_config,
 };
 use super::paths::{default_hermes_root, display_path, resolve_hermes_paths};
-use super::IngressPlugin;
 
 #[cfg(target_os = "macos")]
 use super::common::restart_macos_app;
@@ -416,165 +415,10 @@ impl BuiltinAgentLogic for HermesPlugin {
     }
 }
 
-impl IngressPlugin for HermesPlugin {
-    fn id(&self) -> &str {
-        self.agent().as_str()
-    }
-
-    fn display_name(&self) -> &str {
-        <Self as BuiltinAgentLogic>::display_name(self)
-    }
-
-    fn subtitle(&self) -> &str {
-        <Self as BuiltinAgentLogic>::subtitle(self)
-    }
-
-    fn protocol(&self) -> WireProtocolKind {
-        <Self as BuiltinAgentLogic>::protocol(self)
-    }
-
-    fn default_options(&self) -> AgentBindingOptions {
-        <Self as BuiltinAgentLogic>::default_options(self)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn build_snippets(
-        &self,
-        mounted_pool_ids: &[String],
-        default_model_key: Option<&str>,
-        all_pools: &[crate::domain::AccountPool],
-        host: &str,
-        port: u16,
-        options: &AgentBindingOptions,
-        is_drifted: bool,
-    ) -> (String, String) {
-        crate::plugins::ingress::common::build_agent_config_snippets(
-            self.agent(),
-            mounted_pool_ids,
-            default_model_key,
-            all_pools,
-            host,
-            port,
-            options,
-            is_drifted,
-        )
-    }
-
-    fn is_running_in_snapshot(&self, snapshot: &str) -> bool {
-        crate::plugins::ingress::common::agent_running_in_snapshot(self.agent(), snapshot)
-    }
-
-    fn pids_in_snapshot(&self, snapshot: &str) -> Vec<u32> {
-        crate::plugins::ingress::common::agent_pids_in_snapshot(self.agent(), snapshot)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn binding_dto(
-        &self,
-        stored: &crate::storage::pools::StoredAgentBinding,
-        all_pools: &[crate::domain::AccountPool],
-        host: &str,
-        port: u16,
-        global_proxy_detected: bool,
-        base_dir_override: Option<&Path>,
-    ) -> crate::domain::AgentBinding {
-        crate::plugins::ingress::common::build_agent_binding_dto(
-            self.agent(),
-            stored,
-            all_pools,
-            host,
-            port,
-            global_proxy_detected,
-            base_dir_override,
-            None,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn apply_wiring(
-        &self,
-        db: &crate::storage::QwitchDatabase,
-        master_key: &[u8; 32],
-        mounted_pool_ids: &[String],
-        default_model_key: Option<&str>,
-        options: &AgentBindingOptions,
-        all_pools: &[crate::domain::AccountPool],
-        host: &str,
-        port: u16,
-        global_proxy_detected: bool,
-        base_dir_override: Option<&Path>,
-    ) -> Result<crate::domain::AgentBinding, String> {
-        crate::plugins::ingress::common::apply_agent_wiring(
-            db,
-            master_key,
-            self.agent(),
-            mounted_pool_ids,
-            default_model_key,
-            options,
-            all_pools,
-            host,
-            port,
-            global_proxy_detected,
-            base_dir_override,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn clear_wiring(
-        &self,
-        db: &crate::storage::QwitchDatabase,
-        master_key: &[u8; 32],
-        mode: &str,
-        all_pools: &[crate::domain::AccountPool],
-        host: &str,
-        port: u16,
-        global_proxy_detected: bool,
-        base_dir_override: Option<&Path>,
-    ) -> Result<crate::domain::AgentBinding, String> {
-        crate::plugins::ingress::common::clear_agent_wiring(
-            db,
-            master_key,
-            self.agent(),
-            all_pools,
-            host,
-            port,
-            global_proxy_detected,
-            base_dir_override,
-            mode,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn unbind_and_restore(
-        &self,
-        db: &crate::storage::QwitchDatabase,
-        master_key: &[u8; 32],
-        all_pools: &[crate::domain::AccountPool],
-        host: &str,
-        port: u16,
-        global_proxy_detected: bool,
-        base_dir_override: Option<&Path>,
-    ) -> Result<crate::domain::AgentBinding, String> {
-        crate::plugins::ingress::common::unbind_and_restore_agent(
-            db,
-            master_key,
-            self.agent(),
-            all_pools,
-            host,
-            port,
-            global_proxy_detected,
-            base_dir_override,
-        )
-    }
-
-    fn restart_client(&self, options: &AgentBindingOptions) -> Result<String, String> {
-        self.restart_process(options)?;
-        Ok("hermes".into())
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::common::BuiltinIngress;
+    use super::super::IngressPlugin;
     use super::*;
     use crate::domain::{
         AffinityMode, AgentBindingStatus, MemberTier, PoolMember, PoolModelPolicy, PoolStrategy,
@@ -687,7 +531,7 @@ mod tests {
         std::fs::write(&primary_cfg, primary_initial).expect("write primary");
         std::fs::write(&profile_cfg, profile_initial).expect("write profile");
 
-        let plugin = HermesPlugin;
+        let plugin = BuiltinIngress(HermesPlugin);
         let pools = vec![test_pool()];
         let mounted = vec!["pool-1".to_string()];
         let binding = plugin
@@ -761,7 +605,7 @@ mod tests {
     fn restore_keeps_user_switched_model_provider_and_removes_created_file() {
         let (dir, db, master) = test_db();
         let hermes_root = dir.path().join("hermes");
-        let plugin = HermesPlugin;
+        let plugin = BuiltinIngress(HermesPlugin);
         let pools = vec![test_pool()];
         let mounted = vec!["pool-1".to_string()];
 
@@ -847,7 +691,7 @@ mod tests {
     #[test]
     fn force_clear_on_missing_config_is_noop_and_snippet_has_hermes_shape() {
         let (dir, db, master) = test_db();
-        let plugin = HermesPlugin;
+        let plugin = BuiltinIngress(HermesPlugin);
         plugin
             .clear_wiring(
                 &db,

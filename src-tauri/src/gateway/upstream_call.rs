@@ -35,9 +35,7 @@ use super::urlguard::is_denied_custom_header_for;
 use super::FollowUpTracker;
 use super::{anthropic_tool_input_seed, merge_tool_arguments};
 use super::{textcalls, textguard};
-use crate::adapter::common::{
-    limited_redirect_long_running_http_client, long_running_http_client, streaming_http_client,
-};
+use crate::adapter::common::{long_running_http_client, streaming_http_client};
 use crate::domain::{
     resolve_vendor_wire_model_id, upstream_model_protocol_for_incoming, CredentialEnvelope,
     PoolMember, WireProtocolKind,
@@ -278,7 +276,7 @@ pub(crate) async fn call_standard_http_buffered(
     upstream_model: &str,
     opts: StandardHttpOptions<'_>,
 ) -> Result<(u16, String), String> {
-    let client = limited_redirect_long_running_http_client();
+    let client = long_running_http_client();
     let (base_url, token, extra_headers, cred_extra_headers) =
         resolve_standard_http_auth(member, cred, &opts)?;
     let (_, bare_upstream_model) = crate::domain::split_scoped_model_id(upstream_model);

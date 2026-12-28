@@ -464,6 +464,174 @@ pub(crate) trait BuiltinAgentLogic: Send + Sync {
     fn restart_process(&self, options: &AgentBindingOptions) -> Result<(), String>;
 }
 
+/// 内置入口插件的通用 `IngressPlugin` 包装：把 7 个 Agent 共用的编排样板收口到一处。
+pub(crate) struct BuiltinIngress<T: BuiltinAgentLogic>(pub(crate) T);
+
+impl<T: BuiltinAgentLogic> std::ops::Deref for BuiltinIngress<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T: BuiltinAgentLogic> IngressPlugin for BuiltinIngress<T> {
+    fn id(&self) -> &str {
+        self.0.agent().as_str()
+    }
+
+    fn display_name(&self) -> &str {
+        self.0.display_name()
+    }
+
+    fn subtitle(&self) -> &str {
+        self.0.subtitle()
+    }
+
+    fn protocol(&self) -> WireProtocolKind {
+        self.0.protocol()
+    }
+
+    fn default_options(&self) -> AgentBindingOptions {
+        self.0.default_options()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_snippets(
+        &self,
+        mounted_pool_ids: &[String],
+        default_model_key: Option<&str>,
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+        options: &AgentBindingOptions,
+        is_drifted: bool,
+    ) -> (String, String) {
+        build_agent_config_snippets(
+            self.0.agent(),
+            mounted_pool_ids,
+            default_model_key,
+            all_pools,
+            host,
+            port,
+            options,
+            is_drifted,
+        )
+    }
+
+    fn is_running_in_snapshot(&self, snapshot: &str) -> bool {
+        agent_running_in_snapshot(self.0.agent(), snapshot)
+    }
+
+    fn pids_in_snapshot(&self, snapshot: &str) -> Vec<u32> {
+        agent_pids_in_snapshot(self.0.agent(), snapshot)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn binding_dto(
+        &self,
+        stored: &StoredAgentBinding,
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+        global_proxy_detected: bool,
+        base_dir_override: Option<&Path>,
+    ) -> AgentBinding {
+        build_agent_binding_dto(
+            self.0.agent(),
+            stored,
+            all_pools,
+            host,
+            port,
+            global_proxy_detected,
+            base_dir_override,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_wiring(
+        &self,
+        db: &QwitchDatabase,
+        master_key: &[u8; 32],
+        mounted_pool_ids: &[String],
+        default_model_key: Option<&str>,
+        options: &AgentBindingOptions,
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+        global_proxy_detected: bool,
+        base_dir_override: Option<&Path>,
+    ) -> Result<AgentBinding, String> {
+        apply_agent_wiring(
+            db,
+            master_key,
+            self.0.agent(),
+            mounted_pool_ids,
+            default_model_key,
+            options,
+            all_pools,
+            host,
+            port,
+            global_proxy_detected,
+            base_dir_override,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn clear_wiring(
+        &self,
+        db: &QwitchDatabase,
+        master_key: &[u8; 32],
+        mode: &str,
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+        global_proxy_detected: bool,
+        base_dir_override: Option<&Path>,
+    ) -> Result<AgentBinding, String> {
+        clear_agent_wiring(
+            db,
+            master_key,
+            self.0.agent(),
+            all_pools,
+            host,
+            port,
+            global_proxy_detected,
+            base_dir_override,
+            mode,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn unbind_and_restore(
+        &self,
+        db: &QwitchDatabase,
+        master_key: &[u8; 32],
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+        global_proxy_detected: bool,
+        base_dir_override: Option<&Path>,
+    ) -> Result<AgentBinding, String> {
+        unbind_and_restore_agent(
+            db,
+            master_key,
+            self.0.agent(),
+            all_pools,
+            host,
+            port,
+            global_proxy_detected,
+            base_dir_override,
+        )
+    }
+
+    fn restart_client(&self, options: &AgentBindingOptions) -> Result<String, String> {
+        self.0.restart_process(options)?;
+        Ok(self.id().to_string())
+    }
+}
+
 fn builtin(agent_id: TargetAgentId) -> &'static dyn BuiltinAgentLogic {
     static CLAUDE: ClaudeDesktopPlugin = ClaudeDesktopPlugin;
     static CODEX: CodexDesktopPlugin = CodexDesktopPlugin;
@@ -1082,52 +1250,6 @@ pub(crate) fn extract_toml_section_block(content: &str, section_header: &str) ->
     }
 }
 
-fn strip_jsonc_comments(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let chars: Vec<char> = raw.chars().collect();
-    let mut i = 0;
-    let mut in_str = false;
-    let mut escaped = false;
-    while i < chars.len() {
-        let c = chars[i];
-        if in_str {
-            out.push(c);
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_str = false;
-            }
-            i += 1;
-            continue;
-        }
-        if c == '"' {
-            in_str = true;
-            out.push(c);
-            i += 1;
-            continue;
-        }
-        if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if c == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
-            i += 2;
-            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
-                i += 1;
-            }
-            i += 2;
-            continue;
-        }
-        out.push(c);
-        i += 1;
-    }
-    out
-}
-
 /// 去除 JSONC 中位于 `}` / `]` 之前的尾随逗号（字符状态机，尊重字符串）。
 fn strip_trailing_commas(raw: &str) -> String {
     let chars: Vec<char> = raw.chars().collect();
@@ -1174,7 +1296,7 @@ fn strip_trailing_commas(raw: &str) -> String {
 
 /// 宽松解析 JSONC（去注释 + 去尾随逗号）。解析失败返回错误而**绝不**回退为空文档。
 pub(crate) fn parse_jsonc_lenient(raw: &str) -> Result<Value, String> {
-    let cleaned = strip_jsonc_comments(raw);
+    let cleaned = crate::plugins::declarative::strip_jsonc_comments(raw);
     if let Ok(v) = serde_json::from_str::<Value>(&cleaned) {
         return Ok(v);
     }
@@ -1378,6 +1500,135 @@ pub(crate) fn verify_opencode_like_provider(
         .is_some_and(|(pid, _)| our_ids.contains(&pid));
     if !points_to_qwitch {
         return Err(format!("ERR_INGRESS_CONFIG_MODEL_NOT_QWITCH|{label}"));
+    }
+    Ok(())
+}
+
+pub(crate) fn stored_agent_options(
+    db: &QwitchDatabase,
+    agent_id: &str,
+) -> Option<AgentBindingOptions> {
+    db.get_stored_agent_bindings().ok().and_then(|list| {
+        list.into_iter()
+            .find(|b| b.agent_id.as_str() == agent_id)
+            .map(|b| b.options)
+    })
+}
+
+pub(crate) fn ingress_plan_is_empty(
+    agent_id: &AgentId,
+    stored: &StoredAgentBinding,
+    all_pools: &[AccountPool],
+) -> bool {
+    !stored.mounted_pool_ids.is_empty()
+        && stored
+            .mounted_pool_ids
+            .iter()
+            .any(|pid| all_pools.iter().any(|p| p.id == *pid))
+        && crate::domain::compute_ingress_exposed_models(
+            Some(agent_id),
+            &stored.mounted_pool_ids,
+            stored.default_model_key.as_deref(),
+            all_pools,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .is_empty()
+}
+
+pub(crate) fn resolve_binding_status(
+    stored: &StoredAgentBinding,
+    plan_empty: bool,
+    drift_reason: Option<String>,
+) -> (AgentBindingStatus, Option<String>) {
+    if stored.mounted_pool_ids.is_empty() {
+        (AgentBindingStatus::Unbound, None)
+    } else if plan_empty {
+        (AgentBindingStatus::PausedEmptyPlan, None)
+    } else if drift_reason.is_some() {
+        (AgentBindingStatus::Drifted, drift_reason)
+    } else {
+        (stored.status, None)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_wiring_file_with_rollback(
+    db: &QwitchDatabase,
+    master_key: &[u8; 32],
+    agent_id: &str,
+    config_path: &Path,
+    existed: bool,
+    original: Option<&[u8]>,
+    patched: &[u8],
+    base_dir_override: Option<&Path>,
+    verify: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let had_existing_stash = db
+        .get_agent_stashes(master_key, agent_id)
+        .map(|list| !list.is_empty())
+        .unwrap_or(false);
+    db.save_agent_stash(
+        master_key,
+        agent_id,
+        &config_path.to_string_lossy(),
+        existed,
+        original,
+    )
+    .map_err(|e| e.to_string())?;
+    verify_no_symlink_components(base_dir_override, config_path)?;
+    write_private_file_atomic(config_path, patched).map_err(|e| e.to_string())?;
+    if let Err(err) = verify() {
+        if let Some(orig) = original {
+            let _ = write_private_file_atomic(config_path, orig);
+        } else {
+            let _ = std::fs::remove_file(config_path);
+        }
+        if !had_existing_stash {
+            let _ = db.delete_agent_stashes(agent_id);
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
+pub(crate) fn restore_stashed_files(
+    db: &QwitchDatabase,
+    master_key: &[u8; 32],
+    agent_id: &str,
+    base_dir_override: Option<&Path>,
+    mut merge: impl FnMut(&str, Option<&[u8]>) -> Option<Option<Vec<u8>>>,
+) -> Result<(), String> {
+    let stashes = db
+        .get_agent_stashes(master_key, agent_id)
+        .map_err(|e| e.to_string())?;
+    for item in &stashes {
+        let p = PathBuf::from(&item.file_path);
+        verify_no_symlink_components(base_dir_override, &p)?;
+        let orig_opt = if item.original_existed {
+            item.original_content.as_deref()
+        } else {
+            None
+        };
+        if let Ok(cur_raw) = std::fs::read_to_string(&p) {
+            if let Some(merged) = merge(&cur_raw, orig_opt) {
+                match merged {
+                    Some(bytes) => {
+                        write_private_file_atomic(&p, &bytes).map_err(|e| e.to_string())?;
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(&p);
+                    }
+                }
+                continue;
+            }
+        }
+        if item.original_existed {
+            if let Some(bytes) = &item.original_content {
+                write_private_file_atomic(&p, bytes).map_err(|e| e.to_string())?;
+            }
+        } else {
+            let _ = std::fs::remove_file(&p);
+        }
     }
     Ok(())
 }
@@ -1845,14 +2096,7 @@ pub fn clear_agent_wiring(
             base_dir_override,
         );
     }
-    let existing_opts = db
-        .get_stored_agent_bindings()
-        .ok()
-        .and_then(|list| {
-            list.into_iter()
-                .find(|b| b.agent_id == AgentId::from(agent_id))
-        })
-        .map(|b| b.options)
+    let existing_opts = stored_agent_options(db, agent_id.as_str())
         .unwrap_or_else(|| default_options_for_agent(agent_id));
     let paths = plugin.resolve_paths(&existing_opts, base_dir_override);
     plugin.remove_qwitch(&paths)?;
@@ -1946,14 +2190,7 @@ pub fn unbind_and_restore_agent(
         .get_agent_stashes(master_key, agent_id.as_str())
         .map_err(|e| e.to_string())?;
 
-    let existing_opts = db
-        .get_stored_agent_bindings()
-        .ok()
-        .and_then(|list| {
-            list.into_iter()
-                .find(|b| b.agent_id == AgentId::from(agent_id))
-        })
-        .map(|b| b.options)
+    let existing_opts = stored_agent_options(db, agent_id.as_str())
         .unwrap_or_else(|| default_options_for_agent(agent_id));
 
     if stashes.is_empty() {

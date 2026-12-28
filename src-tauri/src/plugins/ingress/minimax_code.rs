@@ -707,14 +707,7 @@ impl MiniMaxCodePlugin {
     }
 
     fn existing_options(db: &QwitchDatabase) -> AgentBindingOptions {
-        db.get_stored_agent_bindings()
-            .ok()
-            .and_then(|list| {
-                list.into_iter()
-                    .find(|b| b.agent_id.as_str() == AGENT_ID)
-                    .map(|b| b.options)
-            })
-            .unwrap_or_default()
+        super::common::stored_agent_options(db, AGENT_ID).unwrap_or_default()
     }
 
     fn build_binding_dto(
@@ -736,31 +729,14 @@ impl MiniMaxCodePlugin {
             &stored.options,
             false,
         );
-        let plan_empty = !stored.mounted_pool_ids.is_empty()
-            && stored
-                .mounted_pool_ids
-                .iter()
-                .any(|pid| all_pools.iter().any(|p| p.id == *pid))
-            && crate::domain::compute_ingress_exposed_models(
-                Some(&stored.agent_id),
-                &stored.mounted_pool_ids,
-                stored.default_model_key.as_deref(),
-                all_pools,
-                chrono::Utc::now().timestamp_millis(),
-            )
-            .is_empty();
-        let (status, drift_reason) = if stored.mounted_pool_ids.is_empty() {
-            (AgentBindingStatus::Unbound, None)
-        } else if plan_empty {
-            (AgentBindingStatus::PausedEmptyPlan, None)
+        let plan_empty = super::common::ingress_plan_is_empty(&stored.agent_id, stored, all_pools);
+        let drift = if stored.mounted_pool_ids.is_empty() || plan_empty {
+            None
         } else {
-            let drift = Self::check_drift(&stored.mounted_pool_ids, &config_path, port);
-            if drift.is_some() {
-                (AgentBindingStatus::Drifted, drift)
-            } else {
-                (stored.status, None)
-            }
+            Self::check_drift(&stored.mounted_pool_ids, &config_path, port)
         };
+        let (status, drift_reason) =
+            super::common::resolve_binding_status(stored, plan_empty, drift);
         let owned_snapshot = if running_snapshot.is_none() {
             crate::agent_wiring::take_process_snapshot()
         } else {
@@ -955,36 +931,17 @@ impl IngressPlugin for MiniMaxCodePlugin {
             default_model.as_deref(),
         )?;
 
-        let had_existing_stash = db
-            .get_agent_stashes(master_key, AGENT_ID)
-            .map(|list| !list.is_empty())
-            .unwrap_or(false);
-        db.save_agent_stash(
+        super::common::write_wiring_file_with_rollback(
+            db,
             master_key,
             AGENT_ID,
-            &config_path.to_string_lossy(),
+            &config_path,
             existed,
             original.as_deref(),
-        )
-        .map_err(|e| e.to_string())?;
-
-        crate::plugins::ingress::common::verify_no_symlink_components(
+            patched.as_bytes(),
             base_dir_override,
-            &config_path,
+            || Self::verify_written_file(&config_path, port, &token),
         )?;
-        write_private_file_atomic(&config_path, patched.as_bytes()).map_err(|e| e.to_string())?;
-
-        if let Err(err) = Self::verify_written_file(&config_path, port, &token) {
-            if let Some(orig) = original {
-                let _ = write_private_file_atomic(&config_path, &orig);
-            } else {
-                let _ = std::fs::remove_file(&config_path);
-            }
-            if !had_existing_stash {
-                let _ = db.delete_agent_stashes(AGENT_ID);
-            }
-            return Err(err);
-        }
 
         let snapshot = crate::agent_wiring::take_process_snapshot();
         let mut stored_options = options.clone();
@@ -1096,20 +1053,13 @@ impl IngressPlugin for MiniMaxCodePlugin {
                 }
             }
         } else {
-            for item in &stashes {
-                let p = PathBuf::from(&item.file_path);
-                crate::plugins::ingress::common::verify_no_symlink_components(
-                    base_dir_override,
-                    &p,
-                )?;
-                if item.original_existed {
-                    if let Some(bytes) = &item.original_content {
-                        write_private_file_atomic(&p, bytes).map_err(|e| e.to_string())?;
-                    }
-                } else {
-                    let _ = std::fs::remove_file(&p);
-                }
-            }
+            super::common::restore_stashed_files(
+                db,
+                master_key,
+                AGENT_ID,
+                base_dir_override,
+                |_, _| None,
+            )?;
         }
         let _ = db.delete_agent_stashes(AGENT_ID);
 

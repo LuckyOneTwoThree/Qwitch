@@ -20,7 +20,7 @@ use super::urlguard::{
     validate_custom_base_url_with_lan,
 };
 use super::FollowUpTracker;
-use crate::adapter::common::{limited_redirect_streaming_http_client, streaming_http_client};
+use crate::adapter::common::streaming_http_client;
 use crate::domain::{
     resolve_vendor_wire_model_id, upstream_model_protocol_for_incoming, CredentialEnvelope,
     CredentialPayload, PoolMember, WireProtocolKind,
@@ -215,7 +215,7 @@ pub(crate) async fn send_standard_http_stream(
     upstream_model: &str,
     opts: StandardHttpOptions<'_>,
 ) -> Result<reqwest::Response, String> {
-    let client = limited_redirect_streaming_http_client();
+    let client = streaming_http_client();
     let (_, bare) = crate::domain::split_scoped_model_id(upstream_model);
     let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare);
     let (base_url, token, extra_headers, cred_extra_headers) =

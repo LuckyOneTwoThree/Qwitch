@@ -133,14 +133,14 @@ pub fn is_builtin_ingress_id(agent_id: &str) -> bool {
 pub fn create_builtin_ingress_plugins() -> HashMap<String, Arc<dyn IngressPlugin>> {
     let plugins: Vec<Arc<dyn IngressPlugin>> = vec![
         Arc::new(claude_code::ClaudeCodePlugin),
-        Arc::new(claude_desktop::ClaudeDesktopPlugin),
-        Arc::new(codex_desktop::CodexDesktopPlugin),
-        Arc::new(dsh::DshPlugin),
-        Arc::new(opencode::OpencodePlugin),
-        Arc::new(mimo::MimoPlugin),
+        Arc::new(common::BuiltinIngress(claude_desktop::ClaudeDesktopPlugin)),
+        Arc::new(common::BuiltinIngress(codex_desktop::CodexDesktopPlugin)),
+        Arc::new(common::BuiltinIngress(dsh::DshPlugin)),
+        Arc::new(common::BuiltinIngress(opencode::OpencodePlugin)),
+        Arc::new(common::BuiltinIngress(mimo::MimoPlugin)),
         Arc::new(minimax_code::MiniMaxCodePlugin),
-        Arc::new(zcode::ZcodePlugin),
-        Arc::new(hermes::HermesPlugin),
+        Arc::new(common::BuiltinIngress(zcode::ZcodePlugin)),
+        Arc::new(common::BuiltinIngress(hermes::HermesPlugin)),
     ];
     plugins
         .into_iter()

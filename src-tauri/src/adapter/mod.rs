@@ -628,22 +628,16 @@ pub fn is_valid_adapter_id(id: &str) -> bool {
 }
 
 /// 内置与历史数据保留的适配器 ID，外部插件不得使用（防止冒名接收旧账号凭据）。
-/// 必须覆盖 `providers::all()` 中每个厂商的 `id` 与 `aliases`，由单测守住。
-pub const RESERVED_ADAPTER_IDS: &[&str] = &[
-    "trae",
-    "qoder",
-    "trae_cn",
-    "workbuddy",
-    "workbuddy_ai",
-    "qoder_cn",
-    "minimax_code_cn",
-    "lobsterai",
-    "doubaowork",
-    "codearts",
-    "codex_sub",
-    "github_copilot",
-    "claude_sub",
-];
+/// 直接由 `providers::all()` 的 `id` 与 `aliases` 派生，避免两份清单漂移。
+pub static RESERVED_ADAPTER_IDS: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| {
+        let mut ids = Vec::new();
+        for provider in crate::providers::all() {
+            ids.push(provider.id);
+            ids.extend_from_slice(provider.aliases);
+        }
+        ids
+    });
 
 #[cfg(test)]
 mod tests {

@@ -7634,3 +7634,33 @@ async fn passive_quota_refresh_respects_enabled_flag_and_nonblocking_lock_order(
     drop(_held_tool);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn first_sse_error_frame_detects_responses_failed_and_prioritizes_err_code() {
+    let raw = "event: response.failed\n\
+data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"type\":\"rate_limit_error\",\"code\":\"ERR_DOUBAO_MODERATION\",\"message\":\"blocked\"}}}\n\n";
+    let (status, msg) =
+        crate::gateway::upstream_classify::first_sse_error_frame(raw).expect("error frame");
+    assert_eq!(status, 429);
+    assert_eq!(msg, "ERR_DOUBAO_MODERATION");
+
+    let v: Value = serde_json::from_str(
+        r#"{"type":"response.failed","response":{"error":{"code":"ERR_CUSTOM","message":"human text"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        crate::gateway::relay::sse_error_frame_message(&v).as_deref(),
+        Some("ERR_CUSTOM")
+    );
+}
+
+#[test]
+fn account_unusable_recovery_ms_skips_invalid_leading_date() {
+    let msg = "时间 9999-99-99 99:99:99 恢复，预计于 2026-12-09 09:47:47 (UTC+08:00) 恢复";
+    let ms = crate::gateway::upstream_classify::account_unusable_recovery_ms(msg)
+        .expect("should parse valid second timestamp");
+    let expected = chrono::DateTime::parse_from_rfc3339("2026-12-09T09:47:47+08:00")
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(ms, expected);
+}

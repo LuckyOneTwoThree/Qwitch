@@ -192,8 +192,11 @@ pub(super) fn account_unusable_recovery_ms(msg: &str) -> Option<i64> {
             // 「恢复」二字必须紧邻时间戳（最多 24 个字符内），避免误抓别处的时间
             if let Some(rel) = tail.find("恢复") {
                 if rel <= 24 {
-                    let naive =
-                        chrono::NaiveDateTime::parse_from_str(window, "%Y-%m-%d %H:%M:%S").ok()?;
+                    let Ok(naive) =
+                        chrono::NaiveDateTime::parse_from_str(window, "%Y-%m-%d %H:%M:%S")
+                    else {
+                        continue;
+                    };
                     // 时区提示写在时间戳与「恢复」之间：形如 " (UTC+08:00) "
                     let offset = parse_utc_offset_hint(&tail[..rel]).unwrap_or(8 * 3600);
                     let utc_secs = naive.and_utc().timestamp() - offset;
@@ -433,11 +436,89 @@ pub(super) fn is_session_cap_body(body_txt: &str) -> bool {
     lower.contains("tm.00001041") || body_txt.contains("并发会话数已达上限")
 }
 
+/// 统一解析单帧 SSE/JSON 错误载荷（同时覆盖顶层 `error`、Responses `response.failed`、
+/// 以及 MiniMax `base_resp.status_code != 0`）。
+///
+/// 返回 `(建议 HTTP 状态码, 优先 ERR_* 业务码的脱敏消息)`，供缓冲路径与跨协议中继共用。
+pub(super) fn sse_error_frame_detail(v: &Value) -> Option<(u16, String)> {
+    let type_is_error = matches!(
+        v.get("type").and_then(Value::as_str),
+        Some("error") | Some("response.failed")
+    );
+    let non_empty_error = |e: &Value| match e {
+        Value::Null => false,
+        Value::Object(o) => !o.is_empty(),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        _ => true,
+    };
+    let err_obj = v
+        .get("error")
+        .filter(|e| non_empty_error(e))
+        .or_else(|| v.pointer("/response/error").filter(|e| non_empty_error(e)));
+
+    if !type_is_error && err_obj.is_none() {
+        let base_code = v.pointer("/base_resp/status_code").and_then(Value::as_i64);
+        if let Some(code) = base_code.filter(|c| *c != 0) {
+            let status_msg = v
+                .pointer("/base_resp/status_msg")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if code == 1008 || status_msg.is_some() {
+                let raw = match status_msg {
+                    Some(msg) => format!("base_resp {code}: {msg}"),
+                    None => format!("base_resp status_code {code}"),
+                };
+                let http_status = if code == 1008 { 429 } else { 502 };
+                return Some((http_status, super::redact_secrets(&raw)));
+            }
+        }
+        return None;
+    }
+
+    let pick = |vals: &[Option<&Value>]| -> Option<String> {
+        vals.iter().flatten().find_map(|x| {
+            x.as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+        })
+    };
+    let err_code_business = pick(&[v.pointer("/error/code"), v.pointer("/response/error/code")])
+        .filter(|code| code.starts_with("ERR_"));
+    let msg = err_code_business
+        .or_else(|| {
+            pick(&[
+                v.pointer("/error/message"),
+                v.pointer("/error/msg"),
+                v.pointer("/response/error/message"),
+                v.get("message"),
+                v.pointer("/error"),
+                v.pointer("/error/code"),
+                v.pointer("/error/type"),
+                v.pointer("/response/error/code"),
+            ])
+        })
+        .unwrap_or_else(|| "ERR_GATEWAY_UPSTREAM_STREAM_ERROR".to_string());
+    let err_type = err_obj
+        .and_then(|e| e.get("type"))
+        .and_then(Value::as_str)
+        .or_else(|| v.pointer("/error/type").and_then(Value::as_str))
+        .or_else(|| v.pointer("/response/error/type").and_then(Value::as_str));
+    let http_status = match err_type {
+        Some("rate_limit_cooldown") | Some("rate_limit_error") => 429,
+        Some("auth_expired") | Some("authentication_error") => 401,
+        _ => 502,
+    };
+    Some((http_status, super::redact_secrets(&msg)))
+}
+
 /// 从「以 SSE 形式返回的」缓冲体里找出第一帧结构化错误。
 ///
 /// 豆包工作这类出口在流式实现下会把上游错误写成 `data: {"error":…}`，
-/// 缓冲路径（如 Codex Responses 带 tools）若直接交给
-/// `parse_upstream_response_body` 会得到「成功的空回复」——比报错更难排查。
+/// Responses 上游会把错误写成 `data: {"type":"response.failed","response":{"error":…}}`；
+/// 缓冲路径若直接交给解析器会得到「成功的空回复」——这里统一还原为错误状态码与消息。
 pub(crate) fn first_sse_error_frame(raw: &str) -> Option<(u16, String)> {
     for line in raw.lines() {
         let Some(data) = line.trim().strip_prefix("data:") else {
@@ -450,32 +531,9 @@ pub(crate) fn first_sse_error_frame(raw: &str) -> Option<(u16, String)> {
         let Ok(v) = serde_json::from_str::<Value>(data) else {
             continue;
         };
-        // `"error": null` / `{}` / `""` / `[]` 在部分兼容实现里是正常帧的字段，不能当错误
-        let Some(err) = v.get("error").filter(|e| match e {
-            Value::Null => false,
-            Value::Object(o) => !o.is_empty(),
-            Value::String(s) => !s.is_empty(),
-            Value::Array(a) => !a.is_empty(),
-            _ => true,
-        }) else {
-            continue;
-        };
-        // 自带 `code`（ERR_* 业务码）的错误帧优先取码：调用方靠它做审核/限流分类，
-        // 而 `message` 是给外部客户端看的可读文案。
-        let msg = err
-            .get("code")
-            .and_then(Value::as_str)
-            .filter(|code| code.starts_with("ERR_"))
-            .or_else(|| err.get("message").and_then(Value::as_str))
-            .or_else(|| err.as_str())
-            .unwrap_or("ERR_GATEWAY_UPSTREAM_STREAM_ERROR")
-            .to_string();
-        let code = match err.get("type").and_then(Value::as_str) {
-            Some("rate_limit_cooldown") => 429,
-            Some("auth_expired") => 401,
-            _ => 502,
-        };
-        return Some((code, msg));
+        if let Some(hit) = sse_error_frame_detail(&v) {
+            return Some(hit);
+        }
     }
     None
 }

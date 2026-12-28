@@ -51,6 +51,9 @@ pub async fn import_local_account(
     profile_dir: Option<String>,
     device_platform: Option<String>,
 ) -> Result<AccountSummary, String> {
+    if !crate::plugins::global_is_plugin_enabled(&tool_id) {
+        return Err(format!("ERR_PLUGIN_DISABLED|{tool_id}"));
+    }
     let adapter = super::tool_adapter(&state, &tool_id)
         .ok_or_else(|| format!("ERR_ADAPTER_NOT_REGISTERED|{tool_id}"))?;
     if !adapter
@@ -246,6 +249,9 @@ pub async fn preview_local_account(
     account_id: Option<String>,
     profile_dir: Option<String>,
 ) -> Result<LocalAccountPreview, String> {
+    if !crate::plugins::global_is_plugin_enabled(&tool_id) {
+        return Err(format!("ERR_PLUGIN_DISABLED|{tool_id}"));
+    }
     let adapter = super::tool_adapter(&state, &tool_id)
         .ok_or_else(|| format!("ERR_ADAPTER_NOT_REGISTERED|{tool_id}"))?;
     if !adapter
@@ -307,6 +313,9 @@ pub async fn add_account_by_token(
     raw_input: String,
     target_account_id: Option<String>,
 ) -> Result<AccountSummary, String> {
+    if !crate::plugins::global_is_plugin_enabled(&tool_id) {
+        return Err(format!("ERR_PLUGIN_DISABLED|{tool_id}"));
+    }
     let adapter = super::tool_adapter(&state, &tool_id)
         .ok_or_else(|| format!("ERR_ADAPTER_NOT_REGISTERED|{tool_id}"))?;
     if !adapter
@@ -424,6 +433,9 @@ pub async fn capture_local_session(
             summary.tool_id
         ));
     }
+    if !crate::plugins::global_is_plugin_enabled(&summary.tool_id) {
+        return Err(format!("ERR_PLUGIN_DISABLED|{}", summary.tool_id));
+    }
 
     // 采集需要读取客户端文件，放到阻塞线程池
     let host_for_capture = Arc::clone(&state.host);
@@ -487,6 +499,9 @@ pub async fn refresh_account_quota(
         .get_account_credential(&state.master_key, &account_id)
         .map_err(|e| e.to_string())?;
 
+    if !crate::plugins::global_is_plugin_enabled(&summary.tool_id) {
+        return Err(format!("ERR_PLUGIN_DISABLED|{}", summary.tool_id));
+    }
     let adapter = super::tool_adapter(&state, &summary.tool_id)
         .ok_or_else(|| format!("ERR_ADAPTER_NOT_REGISTERED|{}", summary.tool_id))?;
     if !adapter.manifest().capabilities.supports_quota_query {

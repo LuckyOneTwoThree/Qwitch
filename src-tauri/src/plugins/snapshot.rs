@@ -72,6 +72,16 @@ impl RegistrySnapshot {
         self.records.get(canonical_id(plugin_id))
     }
 
+    /// 该内置 ID 当前是否由外部插件记录覆盖（**不**过滤停用态）。
+    ///
+    /// 用于确保用户停用「覆盖了内置 ID 的外部入口插件」时，不会静默回退并复活内置实现。
+    pub fn has_external_override(&self, plugin_id: &str) -> bool {
+        let plugin_id = canonical_id(plugin_id);
+        self.records.get(plugin_id).is_some_and(|record| {
+            record.overrides_builtin && record.source == super::manifest::PluginSource::External
+        })
+    }
+
     /// 该内置 ID 当前是否由已启用的外部插件覆盖。
     ///
     /// 覆盖安装后注册表记录属于外部插件，调用方不能再用内置实现短路，

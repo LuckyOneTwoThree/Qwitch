@@ -687,10 +687,20 @@ fn is_agent_app_running(agent_id: TargetAgentId) -> bool {
     process_snapshot().is_some_and(|s| agent_running_in_snapshot(agent_id, &s))
 }
 
-/// 内置 ID 被已启用的外部插件覆盖时，优先派发给注册表中的外部入口实现。
-fn is_external_override(agent_id: &AgentId) -> bool {
+/// 内置 ID 是否存在外部插件覆盖记录（含已停用的覆盖，避免停用后复活内置实现）。
+fn has_external_override(agent_id: &AgentId) -> bool {
     crate::plugins::global_registry_snapshot()
-        .is_some_and(|snapshot| snapshot.is_external_override(agent_id.as_str()))
+        .is_some_and(|snapshot| snapshot.has_external_override(agent_id.as_str()))
+}
+
+/// 检查入口插件是否处于启用态（注册表快照尚未初始化时默认放行，兼容单测与启动早期）。
+fn ensure_ingress_enabled(agent_id: &AgentId) -> Result<(), String> {
+    if let Some(snapshot) = crate::plugins::global_registry_snapshot() {
+        if !snapshot.is_enabled(agent_id.as_str()) {
+            return Err(format!("ERR_PLUGIN_DISABLED|{agent_id}"));
+        }
+    }
+    Ok(())
 }
 
 /// 解析「对账/进程探测」应使用的入口插件。
@@ -699,7 +709,7 @@ fn is_external_override(agent_id: &AgentId) -> bool {
 /// 已从注册表消失（无法判断进程形态，调用方应跳过而不是误判为已重启）。
 fn registry_ingress_for(agent_id: &AgentId) -> Option<Arc<dyn IngressPlugin>> {
     let snapshot = crate::plugins::global_registry_snapshot()?;
-    if agent_id.builtin().is_some() && !snapshot.is_external_override(agent_id.as_str()) {
+    if agent_id.builtin().is_some() && !snapshot.has_external_override(agent_id.as_str()) {
         return None;
     }
     snapshot.ingress_plugins.get(agent_id.as_str()).cloned()
@@ -1511,7 +1521,7 @@ pub fn inspect_all_agent_bindings(
             snapshot
                 .records
                 .keys()
-                .filter(|id| snapshot.is_external_override(id))
+                .filter(|id| snapshot.has_external_override(id))
                 .cloned()
                 .collect()
         })
@@ -1519,6 +1529,12 @@ pub fn inspect_all_agent_bindings(
     let mut out = Vec::with_capacity(TargetAgentId::all().len());
     for agent_id in TargetAgentId::all() {
         if overridden_builtins.contains(agent_id.as_str()) {
+            continue;
+        }
+        if registry_snapshot
+            .as_ref()
+            .is_some_and(|s| !s.is_enabled(agent_id.as_str()))
+        {
             continue;
         }
         let stored = stored_list
@@ -2181,6 +2197,18 @@ fn resolve_ingress_plugin(agent_id: &AgentId) -> Result<Arc<dyn IngressPlugin>, 
         .ok_or_else(|| format!("ERR_INGRESS_PLUGIN_NOT_FOUND|{agent_id}"))
 }
 
+/// 解绑/清理用入口插件解析：即使插件已被停用，仍允许读取已注册实例完成配置还原。
+fn resolve_ingress_plugin_for_cleanup(
+    agent_id: &AgentId,
+) -> Result<Arc<dyn IngressPlugin>, String> {
+    if let Some(snapshot) = crate::plugins::global_registry_snapshot() {
+        if let Some(plugin) = snapshot.ingress_plugins.get(agent_id.as_str()) {
+            return Ok(Arc::clone(plugin));
+        }
+    }
+    Err(format!("ERR_INGRESS_PLUGIN_NOT_FOUND|{agent_id}"))
+}
+
 /// [`apply_agent_wiring`] 的开放 ID 版本：外部声明式 Ingress 复用同一条挂载路径。
 ///
 /// `mounted_pool_ids` 为空时与内置语义一致——解绑并还原原配置，不写入空绑定。
@@ -2210,7 +2238,8 @@ pub fn apply_agent_wiring_for(
             base_dir_override,
         );
     }
-    if !is_external_override(agent_id) {
+    ensure_ingress_enabled(agent_id)?;
+    if !has_external_override(agent_id) {
         if let Some(builtin) = agent_id.builtin() {
             return apply_agent_wiring(
                 db,
@@ -2254,7 +2283,7 @@ pub fn clear_agent_wiring_for(
     base_dir_override: Option<&Path>,
     mode: &str,
 ) -> Result<AgentBinding, String> {
-    if !is_external_override(agent_id) {
+    if !has_external_override(agent_id) {
         if let Some(builtin) = agent_id.builtin() {
             return clear_agent_wiring(
                 db,
@@ -2269,7 +2298,7 @@ pub fn clear_agent_wiring_for(
             );
         }
     }
-    let binding = resolve_ingress_plugin(agent_id)?.clear_wiring(
+    let binding = resolve_ingress_plugin_for_cleanup(agent_id)?.clear_wiring(
         db,
         master_key,
         mode,
@@ -2294,7 +2323,7 @@ pub fn unbind_and_restore_agent_for(
     global_proxy: bool,
     base_dir_override: Option<&Path>,
 ) -> Result<AgentBinding, String> {
-    if !is_external_override(agent_id) {
+    if !has_external_override(agent_id) {
         if let Some(builtin) = agent_id.builtin() {
             return unbind_and_restore_agent(
                 db,
@@ -2308,7 +2337,7 @@ pub fn unbind_and_restore_agent_for(
             );
         }
     }
-    let binding = resolve_ingress_plugin(agent_id)?.unbind_and_restore(
+    let binding = resolve_ingress_plugin_for_cleanup(agent_id)?.unbind_and_restore(
         db,
         master_key,
         all_pools,
@@ -2334,7 +2363,8 @@ pub fn restart_agent_process_for(
     global_proxy: bool,
     base_dir_override: Option<&Path>,
 ) -> Result<AgentBinding, String> {
-    if !is_external_override(agent_id) {
+    ensure_ingress_enabled(agent_id)?;
+    if !has_external_override(agent_id) {
         if let Some(builtin) = agent_id.builtin() {
             return restart_agent_process(
                 db,
@@ -2390,11 +2420,17 @@ pub fn restart_agent_process_for(
 ///
 /// 供「断开全部 Agent」这类批量命令使用，避免只清理内置 Agent 而漏掉外部入口。
 pub fn list_ingress_agent_ids() -> Vec<AgentId> {
+    let snapshot = crate::plugins::global_registry_snapshot();
     let mut ids: Vec<AgentId> = TargetAgentId::all()
         .into_iter()
+        .filter(|agent| {
+            snapshot
+                .as_ref()
+                .is_none_or(|s| s.is_enabled(agent.as_str()))
+        })
         .map(AgentId::from)
         .collect();
-    if let Some(snapshot) = crate::plugins::global_registry_snapshot() {
+    if let Some(snapshot) = snapshot {
         let mut external: Vec<String> = snapshot
             .ingress_plugins
             .keys()

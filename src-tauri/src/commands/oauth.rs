@@ -594,6 +594,9 @@ pub async fn start_webview_oauth(
         return Err(format!("ERR_OAUTH_URL_NOT_ALLOWED|{parsed_url}"));
     }
 
+    if !crate::plugins::global_is_plugin_enabled(&tool_id) {
+        return Err(format!("ERR_PLUGIN_DISABLED|{tool_id}"));
+    }
     let adapter = super::tool_adapter(&state, &tool_id)
         .ok_or_else(|| format!("ERR_ADAPTER_NOT_REGISTERED|{tool_id}"))?;
 

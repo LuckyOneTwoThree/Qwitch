@@ -1117,26 +1117,37 @@ pub fn global_is_plugin_enabled(plugin_id: &str) -> bool {
 /// 权限闸门必须按记录来源判定，而不是按 `adapter.manifest().is_builtin`：外部插件
 /// 覆盖内置 ID 且本身是声明式（不自带 adapter）时，启动期会把内置 adapter 补挂到
 /// 这条 External 记录上，此时 adapter 的 `is_builtin` 为 true，按适配器判定会让
-/// 授权/限流/审计三道闸门全部被跳过。
+/// 判断该工具 ID（含历史别名 `trae`/`qoder`）当前是否指向外部插件记录。
+///
+/// 安装器已禁止外部插件直接以别名作为 ID，但老库账号的 `tool_id` 仍可能是
+/// `trae`/`qoder`；外部插件覆盖规范 ID `trae_cn`/`qoder_cn` 后，若仅做精确键查找
+/// 会误判为 `Builtin` 并绕过授权/限流/审计闸门。因此先查精确键，未命中再回退 `canonical_id`。
 ///
 /// 注册表快照尚未建立（测试 / 启动早期）时返回 `false`（按内置放行），与判定前一致。
+pub(crate) fn snapshot_plugin_is_external(
+    snapshot: &crate::plugins::snapshot::RegistrySnapshot,
+    plugin_id: &str,
+) -> bool {
+    snapshot
+        .records
+        .get(plugin_id)
+        .or_else(|| {
+            snapshot
+                .records
+                .get(crate::providers::canonical_id(plugin_id))
+        })
+        .is_some_and(|rec| rec.source == PluginSource::External)
+}
+
 pub fn global_plugin_is_external(plugin_id: &str) -> bool {
-    crate::plugins::snapshot::global_registry_snapshot().is_some_and(|snapshot| {
-        // 必须用精确键：`record()` 内部会先做 canonical 归一，
-        // 外部插件取名 `trae` 时会误命中内置 `trae_cn` 的记录。
-        snapshot
-            .records
-            .get(plugin_id)
-            .is_some_and(|rec| rec.source == PluginSource::External)
-    })
+    crate::plugins::snapshot::global_registry_snapshot()
+        .is_some_and(|snapshot| snapshot_plugin_is_external(&snapshot, plugin_id))
 }
 
 /// 权限读写用的插件键。
 ///
-/// 权限写入（`set_plugin_permissions`）与展示（`apply_plugin_permissions`）都用原始
-/// `plugin_id`；读取若一律走 `canonical_id`，外部插件取名 `trae` / `qoder` 这类
-/// 合法别名时会永远读不到自己的授权。这里优先用精确 ID（且它确实是一条外部插件记录），
-/// 否则回退到规范工具 ID以兼容老库里按规范 ID 存权限的别名账号。
+/// 优先使用精确 ID（若确为外部插件记录，兼容历史遗留外部记录），
+/// 否则回退到规范工具 ID（与安装器禁止别名覆盖的规则及老库权限键一致）。
 pub fn permission_lookup_id(tool_id: &str) -> String {
     if let Some(snapshot) = crate::plugins::snapshot::global_registry_snapshot() {
         if let Some(rec) = snapshot.records.get(tool_id) {
@@ -1800,5 +1811,45 @@ mod tests {
             .get_registered_egress("trae_cn")
             .and_then(|entry| entry.adapter.as_ref())
             .is_some_and(|adapter| adapter.manifest().is_builtin));
+    }
+
+    #[test]
+    fn alias_account_inherits_external_source_when_canonical_is_overridden() {
+        let mut registry = PluginRegistry::new_with_builtins();
+        let mut manifest = builtin_default_manifests()
+            .into_iter()
+            .find(|m| m.id == "trae_cn")
+            .expect("builtin trae_cn manifest");
+        manifest.version = "9.9.9".into();
+        registry
+            .register_external(manifest, "hash".into(), PathBuf::from("/tmp"), true)
+            .expect("register external override");
+        let snapshot = registry.build_snapshot(1);
+        assert!(snapshot_plugin_is_external(&snapshot, "trae_cn"));
+        assert!(
+            snapshot_plugin_is_external(&snapshot, "trae"),
+            "历史别名 trae 必须继承外部覆盖记录的 External 来源，不能绕过权限闸门"
+        );
+        assert!(!snapshot_plugin_is_external(&snapshot, "qoder"));
+    }
+
+    #[test]
+    fn disabled_external_override_still_reports_has_external_override() {
+        let mut reg = PluginRegistry::new_with_builtins();
+        let mut ext = builtin_default_manifests()
+            .into_iter()
+            .find(|m| m.id == "opencode")
+            .expect("builtin opencode manifest");
+        ext.version = "9.9.9".into();
+        reg.register_external(
+            ext,
+            "deadbeef".into(),
+            PathBuf::from("/tmp/opencode"),
+            false,
+        )
+        .expect("register disabled external override");
+        let snap = reg.build_snapshot(1);
+        assert!(snap.has_external_override("opencode"));
+        assert!(!snap.is_enabled("opencode"));
     }
 }

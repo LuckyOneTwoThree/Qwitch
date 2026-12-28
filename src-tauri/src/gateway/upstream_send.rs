@@ -368,8 +368,10 @@ pub(crate) async fn send_minimax_stream(
             let mut buf: Vec<u8> = Vec::new();
             let mut exceeded = false;
             loop {
-                match resp.chunk().await {
-                    Ok(Some(chunk)) => {
+                match tokio::time::timeout(super::io_frames::SSE_RELAY_IDLE_TIMEOUT, resp.chunk())
+                    .await
+                {
+                    Ok(Ok(Some(chunk))) => {
                         if buf.len().saturating_add(chunk.len()) > MAX_SNIFF_BYTES {
                             buf.extend_from_slice(&chunk);
                             exceeded = true;
@@ -377,12 +379,15 @@ pub(crate) async fn send_minimax_stream(
                         }
                         buf.extend_from_slice(&chunk);
                     }
-                    Ok(None) => break,
-                    Err(e) => {
+                    Ok(Ok(None)) => break,
+                    Ok(Err(e)) => {
                         return Err(format!(
                             "ERR_GATEWAY_UPSTREAM_STREAM_INTERRUPTED|{}",
                             format_reqwest_error_chain(e)
                         ));
+                    }
+                    Err(_) => {
+                        return Err(super::io_frames::SSE_IDLE_TIMEOUT_MESSAGE.to_string());
                     }
                 }
             }

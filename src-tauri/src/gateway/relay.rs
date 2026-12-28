@@ -17,7 +17,6 @@ use super::sse_frames::{
     sse_keepalive_frame, write_sse_frame, write_sse_head, MAX_SSE_LINE_BUF_BYTES,
     SSE_CLIENT_KEEPALIVE_INTERVAL,
 };
-use super::upstream_classify::redact_secrets;
 use super::{
     anthropic_tool_input_seed, map_finish_openai_to_anthropic, map_stop_anthropic_to_openai,
     merge_tool_arguments,
@@ -1068,7 +1067,19 @@ pub(super) async fn responses_finish(
             cache_unknown: st.usage.cache_unknown,
         },
     };
-    let full = to_openai_responses_response(&ir);
+    let mut full = to_openai_responses_response(&ir);
+    // 若正文先于推理到达，`output_index` 按到达顺序分配，需同步重排 `response.output`
+    // 确保 `response.completed.response.output` 与流式事件的 `output_index` 一致。
+    if st.reasoning_started && st.message_started && st.message_index < st.reasoning_index {
+        if let Some(arr) = full.get_mut("output").and_then(Value::as_array_mut) {
+            if arr.len() >= 2
+                && arr[0].get("type").and_then(Value::as_str) == Some("reasoning")
+                && arr[1].get("type").and_then(Value::as_str) == Some("message")
+            {
+                arr.swap(0, 1);
+            }
+        }
+    }
     let end_event = if full.get("status").and_then(Value::as_str) == Some("incomplete") {
         "response.incomplete"
     } else {

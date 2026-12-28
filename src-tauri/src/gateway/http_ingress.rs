@@ -830,10 +830,7 @@ pub(super) async fn handle_http_connection(
     let cooldowns = runtime.cooldown_snapshot();
     // 号池与 Agent 绑定走 1.5s TTL 快照缓存：同一波并发请求只需查询一次 SQLite
     // 并解密一次凭据；存储失败时返回脱敏 500，而不是把空号池伪装成「无可用账号」。
-    let (pools, stored_bindings) = match runtime
-        .routing_snapshot_async(&db, master_key, cooldowns.clone())
-        .await
-    {
+    let (pools, stored_bindings) = match runtime.routing_snapshot_async(&db, master_key).await {
         Ok(snapshot) => snapshot,
         Err(e) => {
             eprintln!("[qwitch][gateway] 读取路由快照失败: {e}");
@@ -1910,23 +1907,31 @@ pub(super) async fn handle_http_connection(
                                     trace_for_db.duration_ms = duration_ms;
                                     trace_for_db.ttft_ms = actual_ttft_ms;
                                     trace_for_db.usage_source = usage_source;
-                                    db_best_effort(&db, "record_stream_routing_trace", move |db| {
-                                        let stats = if final_status != RoutingTraceStatus::Failed {
-                                            Some((
-                                                pool_id.as_str(),
-                                                failover_success,
-                                                actual_affinity_hit,
-                                            ))
-                                        } else {
-                                            None
-                                        };
-                                        db.record_stream_routing_trace(
-                                            &trace_for_db,
-                                            stats,
-                                            gen_duration_ms,
+                                    let db_trace = Arc::clone(&db);
+                                    tokio::spawn(async move {
+                                        db_best_effort(
+                                            &db_trace,
+                                            "record_stream_routing_trace",
+                                            move |db| {
+                                                let stats =
+                                                    if final_status != RoutingTraceStatus::Failed {
+                                                        Some((
+                                                            pool_id.as_str(),
+                                                            failover_success,
+                                                            actual_affinity_hit,
+                                                        ))
+                                                    } else {
+                                                        None
+                                                    };
+                                                db.record_stream_routing_trace(
+                                                    &trace_for_db,
+                                                    stats,
+                                                    gen_duration_ms,
+                                                )
+                                            },
                                         )
-                                    })
-                                    .await;
+                                        .await;
+                                    });
                                     if final_status != RoutingTraceStatus::Failed {
                                         runtime.record_upstream_success(
                                             &caller_agent_id,
@@ -2645,13 +2650,26 @@ pub(super) async fn handle_http_connection(
                         moderation_retries += 1;
                         let jitter =
                             u64::from(cand.label.as_bytes().first().copied().unwrap_or(0)) % 700;
-                        tokio::time::sleep(std::time::Duration::from_millis(1500 + jitter)).await;
+                        let sleep_dur = std::time::Duration::from_millis(1500 + jitter);
+                        let mut cancel_watch = Some(cancel_rx.clone());
+                        tokio::select! {
+                            _ = tokio::time::sleep(sleep_dur) => {}
+                            _ = wait_for_cancel(&mut cancel_watch) => {
+                                break Err("ERR_GATEWAY_AGENT_PAUSED".to_string());
+                            }
+                        }
                         continue;
                     }
                 } else if let Err(e) = &attempt_res {
                     if !transient_retried && is_transient_transport_error(e) {
                         transient_retried = true;
-                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        let mut cancel_watch = Some(cancel_rx.clone());
+                        tokio::select! {
+                            _ = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
+                            _ = wait_for_cancel(&mut cancel_watch) => {
+                                break Err("ERR_GATEWAY_AGENT_PAUSED".to_string());
+                            }
+                        }
                         continue;
                     }
                 }
@@ -2717,6 +2735,7 @@ pub(super) async fn handle_http_connection(
                         &err_body,
                         chrono::Utc::now().timestamp_millis() + (cool_sec as i64) * 1000,
                     );
+                    runtime.evaluate_cockpit_alerts_async();
                     attempts.push(RoutingAttempt {
                         account_label: cand.label.clone(),
                         tool_id: cand.tool_id.clone(),
@@ -2733,6 +2752,7 @@ pub(super) async fn handle_http_connection(
                         &cand.account_id,
                         chrono::Utc::now().timestamp_millis() + (cool_sec as i64) * 1000,
                     );
+                    runtime.evaluate_cockpit_alerts_async();
                     attempts.push(RoutingAttempt {
                         account_label: cand.label.clone(),
                         tool_id: cand.tool_id.clone(),

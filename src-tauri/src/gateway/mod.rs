@@ -633,7 +633,6 @@ impl GatewayRuntime {
         &self,
         db: &Arc<QwitchDatabase>,
         master_key: [u8; 32],
-        cooldowns: HashMap<String, i64>,
     ) -> Result<
         (
             Arc<Vec<AccountPool>>,
@@ -669,6 +668,9 @@ impl GatewayRuntime {
             self.routing_snapshot_gen
                 .load(std::sync::atomic::Ordering::SeqCst)
         };
+        // 必须在拿到单飞锁并读取 gen_before 之后现取 cooldowns，避免等待锁期间
+        // 发生的 429 冷却被等锁任务用旧快照覆盖并缓存整整一个 TTL。
+        let cooldowns = self.cooldown_snapshot();
         let (pools, bindings) = db_call(db, move |db| {
             let pools = db.list_pools(&master_key, &cooldowns)?;
             let bindings = db.get_stored_agent_bindings()?;

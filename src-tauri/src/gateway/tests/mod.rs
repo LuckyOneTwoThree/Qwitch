@@ -1407,9 +1407,7 @@ async fn held_db_lock_does_not_freeze_the_runtime() {
     let runtime = GatewayRuntime::new();
     let before = ticks.load(Ordering::Relaxed);
     let started = std::time::Instant::now();
-    let snapshot = runtime
-        .routing_snapshot_async(&db, key, HashMap::new())
-        .await;
+    let snapshot = runtime.routing_snapshot_async(&db, key).await;
     let waited = started.elapsed();
     let during = ticks.load(Ordering::Relaxed) - before;
 

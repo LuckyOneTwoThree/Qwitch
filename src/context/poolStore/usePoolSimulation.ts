@@ -45,8 +45,63 @@ export function usePoolSimulation({
 }) {
   const sessionAffinityRef = useRef<Record<string, string>>({});
 
+  const notifyForTrace = useCallback(
+    (trace: RoutingTraceItem) => {
+      notify(
+        trace.status === "failover_success"
+          ? t("pool.toast.routeTestFailover", {
+              label: trace.finalAccountLabel,
+              model: trace.finalModel,
+            })
+          : trace.status === "success"
+            ? t("pool.toast.routeTestSuccess", {
+                label: trace.finalAccountLabel,
+                model: trace.finalModel,
+                latency: trace.ttftMs,
+              })
+            : t("pool.toast.routeTestStrictFailed", { model: trace.requestedModel }),
+        trace.status === "failed"
+          ? "error"
+          : trace.status === "failover_success"
+            ? "warning"
+            : "success"
+      );
+    },
+    [notify]
+  );
+
   const runPoolSimulation = useCallback(
     async (input: RunPoolSimulationInput): Promise<RunPoolSimulationResult | null> => {
+      // 真机（Tauri）下后端 `run_simulation` 与真实路由共用同一套候选筛选、
+      // 运行时冷却、disabled 状态与桌面端活跃探测，必须以后端返回为唯一真源；
+      // 提前短路，不再白算本地 Mock 推演。
+      if (isTauriRuntime) {
+        try {
+          const res = await invoke<RunPoolSimulationResult>("run_pool_simulation_cmd", {
+            input: {
+              agentId: input.agentId,
+              poolId: input.poolId,
+              modelId: input.modelId,
+              prompt: input.prompt,
+              failureMode: input.failureMode,
+              sessionKey: input.sessionKey ?? null,
+            },
+          });
+          notifyForTrace(res.trace);
+          void refreshWorkspace();
+          return res;
+        } catch (err) {
+          notify(
+            t("pool.toast.simulationFailed", {
+              err: localizeBackendError(err instanceof Error ? err.message : String(err)),
+            }),
+            "error"
+          );
+          void refreshWorkspace();
+          return null;
+        }
+      }
+
       const pools = poolsRef.current;
       const now = Date.now();
       const pool = pools.find((p) => p.id === input.poolId) ?? pools[0];
@@ -355,88 +410,45 @@ export function usePoolSimulation({
         attempts,
       };
 
-      const notifyForTrace = (trace: RoutingTraceItem) => {
-        notify(
-          trace.status === "failover_success"
-            ? t("pool.toast.routeTestFailover", {
-                label: trace.finalAccountLabel,
-                model: trace.finalModel,
-              })
-            : trace.status === "success"
-              ? t("pool.toast.routeTestSuccess", {
-                  label: trace.finalAccountLabel,
-                  model: trace.finalModel,
-                  latency: trace.ttftMs,
-                })
-              : t("pool.toast.routeTestStrictFailed", { model: trace.requestedModel }),
-          trace.status === "failed"
-            ? "error"
-            : trace.status === "failover_success"
-              ? "warning"
-              : "success"
-        );
-      };
-
       // 浏览器 Mock 模式没有后端，保留本地推演作为唯一数据源。
-      if (!isTauriRuntime) {
-        setTraces((prev) => [newTrace, ...prev]);
-        setPools((prev) =>
-          prev.map((p) => {
-            if (p.id !== pool.id) return p;
-            return {
-              ...p,
-              todayRequests: p.todayRequests + 1,
-              todayFailovers:
-                status === "failover_success" ? p.todayFailovers + 1 : p.todayFailovers,
-              members: p.members.map((m) =>
-                cooledMemberId && m.id === cooledMemberId
-                  ? { ...m, cooldownUntilMs: now + p.cooldownSeconds * 1000 }
-                  : m
-              ),
-            };
-          })
-        );
-        setRawBindings((prev) =>
-          prev.map((b) =>
-            b.agentId === input.agentId ? { ...b, lastHitAt: t("pool.label.justNow") } : b
-          )
-        );
-        notifyForTrace(newTrace);
-        return {
-          trace: newTrace,
-          cooledMemberId,
-        };
-      }
-
-      // 真机（Tauri）下后端 `run_simulation` 与真实路由共用同一套候选筛选、
-      // 运行时冷却、disabled 状态与桌面端活跃探测，必须以后端返回为唯一真源；
-      // 本地推演只用于浏览器 Mock，后端命令失败时返回 null（不把近似推演当权威结果展示）。
-      try {
-        const res = await invoke<RunPoolSimulationResult>("run_pool_simulation_cmd", {
-          input: {
-            agentId: input.agentId,
-            poolId: input.poolId,
-            modelId: input.modelId,
-            prompt: input.prompt,
-            failureMode: input.failureMode,
-            sessionKey: input.sessionKey ?? null,
-          },
-        });
-        notifyForTrace(res.trace);
-        void refreshWorkspace();
-        return res;
-      } catch (err) {
-        notify(
-          t("pool.toast.simulationFailed", {
-            err: localizeBackendError(err instanceof Error ? err.message : String(err)),
-          }),
-          "error"
-        );
-        void refreshWorkspace();
-        return null;
-      }
+      setTraces((prev) => [newTrace, ...prev]);
+      setPools((prev) =>
+        prev.map((p) => {
+          if (p.id !== pool.id) return p;
+          return {
+            ...p,
+            todayRequests: p.todayRequests + 1,
+            todayFailovers:
+              status === "failover_success" ? p.todayFailovers + 1 : p.todayFailovers,
+            members: p.members.map((m) =>
+              cooledMemberId && m.id === cooledMemberId
+                ? { ...m, cooldownUntilMs: now + p.cooldownSeconds * 1000 }
+                : m
+            ),
+          };
+        })
+      );
+      setRawBindings((prev) =>
+        prev.map((b) =>
+          b.agentId === input.agentId ? { ...b, lastHitAt: t("pool.label.justNow") } : b
+        )
+      );
+      notifyForTrace(newTrace);
+      return {
+        trace: newTrace,
+        cooledMemberId,
+      };
     },
-    [isTauriRuntime, notify, poolsRef, refreshWorkspace, setPools, setRawBindings, setTraces]
+    [
+      isTauriRuntime,
+      notify,
+      notifyForTrace,
+      poolsRef,
+      refreshWorkspace,
+      setPools,
+      setRawBindings,
+      setTraces,
+    ]
   );
 
   return { runPoolSimulation };

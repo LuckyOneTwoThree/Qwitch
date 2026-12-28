@@ -33,11 +33,13 @@ describe("useModelWriteQueue 失败重试", () => {
     const notify = vi.fn();
     const pendingRef = { current: pending };
 
+    const refreshWorkspace = vi.fn().mockResolvedValue(true);
     const { result } = renderHook(() =>
       useModelWriteQueue({
         syncWorkspaceCommand,
         notify,
         pendingModelWritesRef: pendingRef,
+        refreshWorkspace,
       })
     );
 
@@ -77,11 +79,13 @@ describe("useModelWriteQueue 失败重试", () => {
     const notify = vi.fn();
     const pendingRef = { current: pending };
 
+    const refreshWorkspace = vi.fn().mockResolvedValue(true);
     const { result } = renderHook(() =>
       useModelWriteQueue({
         syncWorkspaceCommand,
         notify,
         pendingModelWritesRef: pendingRef,
+        refreshWorkspace,
       })
     );
 
@@ -111,5 +115,39 @@ describe("useModelWriteQueue 失败重试", () => {
     });
     expect(pending.has("plan:pool-1:workbuddy")).toBe(false);
     expect(notify).toHaveBeenCalledWith(newWrite.message, "success");
+  });
+
+  it("重试超限后清理 pending、回读快照并提示错误", async () => {
+    vi.useFakeTimers();
+    const pending = new Map<string, PendingModelWrite>();
+    const write = makeWrite();
+    pending.set("plan:pool-1:workbuddy", write);
+    const syncWorkspaceCommand = vi.fn().mockResolvedValue(false);
+    const notify = vi.fn();
+    const refreshWorkspace = vi.fn().mockResolvedValue(true);
+    const pendingRef = { current: pending };
+
+    const { result } = renderHook(() =>
+      useModelWriteQueue({
+        syncWorkspaceCommand,
+        notify,
+        pendingModelWritesRef: pendingRef,
+        refreshWorkspace,
+      })
+    );
+
+    await act(async () => {
+      await result.current.flushModelWrites();
+    });
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+    }
+
+    expect(syncWorkspaceCommand).toHaveBeenCalledTimes(4);
+    expect(pending.has("plan:pool-1:workbuddy")).toBe(false);
+    expect(refreshWorkspace).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining("同步失败"), "error");
   });
 });

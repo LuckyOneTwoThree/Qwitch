@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
+import { t } from "../../i18n";
 import type { ToastTone } from "../../types/qwitch";
 import type { PendingModelWrite } from "../usePoolPrototypeStore.modelPlan";
 
@@ -12,10 +13,16 @@ export function useModelWriteQueue({
   syncWorkspaceCommand,
   notify,
   pendingModelWritesRef,
+  refreshWorkspace,
 }: {
-  syncWorkspaceCommand: (command: string, args?: Record<string, unknown>) => Promise<boolean>;
+  syncWorkspaceCommand: (
+    command: string,
+    args?: Record<string, unknown>,
+    opts?: { onBeforeApply?: () => void; shouldApply?: () => boolean }
+  ) => Promise<boolean>;
   notify: (msg: string, tone?: ToastTone) => void;
   pendingModelWritesRef: React.MutableRefObject<Map<string, PendingModelWrite>>;
+  refreshWorkspace: () => Promise<boolean>;
 }) {
   const modelWriteGenRef = useRef<Map<string, number>>(new Map());
   const modelFlushPromiseRef = useRef<Promise<void>>(Promise.resolve());
@@ -47,32 +54,51 @@ export function useModelWriteQueue({
         if (pendingModelWritesRef.current.get(key) !== write) continue;
         // 写入在确认成功前一直留在 pending：失败时 refreshWorkspace 回流的新快照
         // 会通过 reapplyPendingModelWrites 重放它，乐观勾选不会被静默回退。
+        // 成功时在应用快照前先摘掉已落地的 key，避免旧快照重放已完成的写入。
         let ok = false;
+        let landed = false;
+        const onBeforeApply = () => {
+          if ((modelWriteGenRef.current.get(key) ?? 0) !== gen) return;
+          if (pendingModelWritesRef.current.get(key) !== write) return;
+          pendingModelWritesRef.current.delete(key);
+          modelWriteRetryCountRef.current.delete(key);
+          landed = true;
+        };
         try {
           ok =
             write.kind === "plan" && write.poolId
-              ? await syncWorkspaceCommand("set_plan_tool_models_cmd", {
-                  poolId: write.poolId,
-                  toolId: write.toolId,
-                  modelIds: write.modelIds,
-                  enableListed: write.enableListed ?? true,
-                })
-              : await syncWorkspaceCommand("set_agent_tool_models_cmd", {
-                  agentId: write.agentId,
-                  toolId: write.toolId,
-                  modelIds: write.modelIds,
-                  defaultModelKey: write.defaultModelKey,
-                  enableListed: write.enableListed ?? false,
-                });
+              ? await syncWorkspaceCommand(
+                  "set_plan_tool_models_cmd",
+                  {
+                    poolId: write.poolId,
+                    toolId: write.toolId,
+                    modelIds: write.modelIds,
+                    enableListed: write.enableListed ?? true,
+                  },
+                  { onBeforeApply }
+                )
+              : await syncWorkspaceCommand(
+                  "set_agent_tool_models_cmd",
+                  {
+                    agentId: write.agentId,
+                    toolId: write.toolId,
+                    modelIds: write.modelIds,
+                    defaultModelKey: write.defaultModelKey,
+                    enableListed: write.enableListed ?? false,
+                  },
+                  { onBeforeApply }
+                );
         } catch (err) {
           console.error("[Qwitch] model write command failed:", err);
         }
         if ((modelWriteGenRef.current.get(key) ?? 0) !== gen) continue;
-        // 期间有更新的勾选覆盖了同一个 key：交给新写入自己的 flush 处理
-        if (pendingModelWritesRef.current.get(key) !== write) continue;
         if (ok) {
-          pendingModelWritesRef.current.delete(key);
-          modelWriteRetryCountRef.current.delete(key);
+          if (!landed) {
+            // 非 Tauri 预览路径不会触发 onBeforeApply，这里补摘除。
+            if (pendingModelWritesRef.current.get(key) !== write) continue;
+            pendingModelWritesRef.current.delete(key);
+            modelWriteRetryCountRef.current.delete(key);
+          }
           if (!write.silent) {
             notify(write.message, "success");
           }
@@ -84,20 +110,29 @@ export function useModelWriteQueue({
             modelWriteTimerRef.current = null;
           }
         } else {
+          // 期间有更新的勾选覆盖了同一个 key：交给新写入自己的 flush 处理
+          if (pendingModelWritesRef.current.get(key) !== write) continue;
           const retries = (modelWriteRetryCountRef.current.get(key) ?? 0) + 1;
           modelWriteRetryCountRef.current.set(key, retries);
-          if (retries <= MAX_MODEL_WRITE_RETRIES && modelWriteTimerRef.current === null) {
-            modelWriteTimerRef.current = window.setTimeout(() => {
-              modelWriteTimerRef.current = null;
-              void flushModelWrites();
-            }, MODEL_WRITE_RETRY_MS);
+          if (retries <= MAX_MODEL_WRITE_RETRIES) {
+            if (modelWriteTimerRef.current === null) {
+              modelWriteTimerRef.current = window.setTimeout(() => {
+                modelWriteTimerRef.current = null;
+                void flushModelWrites();
+              }, MODEL_WRITE_RETRY_MS);
+            }
+          } else {
+            pendingModelWritesRef.current.delete(key);
+            modelWriteRetryCountRef.current.delete(key);
+            notify(t("pool.toast.modelWriteFailed"), "error");
+            void refreshWorkspace();
           }
         }
       }
     });
     modelFlushPromiseRef.current = nextRun.catch(() => {});
     return nextRun;
-  }, [notify, pendingModelWritesRef, syncWorkspaceCommand]);
+  }, [notify, pendingModelWritesRef, refreshWorkspace, syncWorkspaceCommand]);
 
   const queueModelWrite = useCallback(
     (write: PendingModelWrite) => {

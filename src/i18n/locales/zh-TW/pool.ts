@@ -135,6 +135,7 @@ export const poolMessages = {
   "pool.hint.codexCatalogModels": "已更新 Codex Catalog，請重新啟動 app-server 使新模型清單生效",
   "pool.toast.modelsCleared": "已清空 {tool} 的開放模型",
   "pool.toast.modelsOpened": "已更新 {tool} 對該 Agent 開放 {count} 個模型",
+  "pool.toast.modelWriteFailed": "模型勾選同步失敗，已恢復為最新狀態",
   "pool.toast.primarySwitched": "已切換為 #1 目前主帳號，後續請求將優先消耗該帳號",
   "pool.toast.primaryOnly": "已切換為僅啟用 #1 主帳號（暫停備用號）",
   "pool.toast.allAccountsEnabled": "已啟用該工具下全部可用帳號參與排程",

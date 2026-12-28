@@ -53,6 +53,7 @@ export function PoolPrototypeProvider({
     syncWorkspaceCommand: workspace.syncWorkspaceCommand,
     notify,
     pendingModelWritesRef,
+    refreshWorkspace: workspace.refreshWorkspace,
   });
   const gateway = usePoolGateway({
     isTauriRuntime,

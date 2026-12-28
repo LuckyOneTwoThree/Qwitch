@@ -223,7 +223,11 @@ export function usePoolWorkspace({
   );
 
   const syncWorkspaceCommand = useCallback(
-    async (command: string, args?: Record<string, unknown>): Promise<boolean> => {
+    async (
+      command: string,
+      args?: Record<string, unknown>,
+      opts?: { onBeforeApply?: () => void; shouldApply?: () => boolean }
+    ): Promise<boolean> => {
       if (!isTauriRuntime) return true;
       const seq = ++opSeqRef.current;
       try {
@@ -233,6 +237,10 @@ export function usePoolWorkspace({
           // 命令已返回最新快照：随后由本次 emit 触发的事件刷新是纯重复劳动
           // （再构建一遍 200KB 全量快照）。登记一次「待跳过」，只吞掉自己那一次。
           selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
+          if (opts?.shouldApply && !opts.shouldApply()) {
+            return true;
+          }
+          opts?.onBeforeApply?.();
           applyWorkspaceState(ws);
         }
         return true;

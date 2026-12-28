@@ -9,6 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => (invokeHolder.current as (...a: unknown[]) => unknown)(...args),
 }));
 import { PoolPrototypeProvider, usePoolPrototype } from "./usePoolPrototypeStore";
+import { applyToolModelPlanToPool } from "./usePoolPrototypeStore.modelPlan";
 import { INITIAL_GATEWAY_STATE } from "../data/mockPoolData";
 import type { AccountPool } from "../types/pool";
 
@@ -248,6 +249,17 @@ describe("Agent 页高频操作的往返开销", () => {
       ],
     } as unknown as AccountPool;
     const workspace = { ...EMPTY_WORKSPACE, pools: [planWithMember] };
+    const workspaceAfterWrite = {
+      ...EMPTY_WORKSPACE,
+      pools: [
+        applyToolModelPlanToPool(
+          planWithMember,
+          "workbuddy",
+          ["workbuddy/deepseek-v4-pro"],
+          true
+        ),
+      ],
+    };
     let writeAttempts = 0;
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "get_pool_workspace_state") return workspace;
@@ -265,7 +277,7 @@ describe("Agent 页高频操作的往返开销", () => {
       if (cmd === "set_plan_tool_models_cmd") {
         writeAttempts += 1;
         if (writeAttempts === 1) throw new Error("disk full");
-        return workspace;
+        return workspaceAfterWrite;
       }
       throw new Error(`unexpected command: ${cmd}`);
     });

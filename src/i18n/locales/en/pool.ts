@@ -135,6 +135,7 @@ export const poolMessages = {
   "pool.hint.codexCatalogModels": "Codex Catalog updated. Restart app-server for the new model list to take effect.",
   "pool.toast.modelsCleared": "Cleared open models for {tool}",
   "pool.toast.modelsOpened": "Updated {tool} to expose {count} models to this Agent",
+  "pool.toast.modelWriteFailed": "Failed to sync model selection; restored the latest state",
   "pool.toast.primarySwitched": "Switched to primary #1; future requests will consume this account first",
   "pool.toast.primaryOnly": "Switched to primary #1 only (backup accounts paused)",
   "pool.toast.allAccountsEnabled": "Enabled all available accounts for this tool in routing",

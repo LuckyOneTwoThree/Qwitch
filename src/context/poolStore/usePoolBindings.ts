@@ -583,15 +583,8 @@ export function usePoolBindings({
             nextVal = !current;
           }
           const nextOptions = { ...b.options, [key]: nextVal };
-          let nextConfigPath = b.configPath;
-          if (agentId === "claude_desktop" && key === "claudeIsolatedTwin") {
-            nextConfigPath = nextVal
-              ? "~/Library/Application Support/Claude-Qwitch-3p/configLibrary/"
-              : "~/Library/Application Support/Claude-3p/configLibrary/";
-          }
           return {
             ...b,
-            configPath: nextConfigPath,
             options: nextOptions,
           };
         })

@@ -69,7 +69,11 @@ export function usePoolPlans({
   candidates: UpstreamAccountCandidate[];
   candidatesRef: React.MutableRefObject<UpstreamAccountCandidate[]>;
   applyWorkspaceState: (ws: PoolWorkspaceState) => void;
-  syncWorkspaceCommand: (command: string, args?: Record<string, unknown>) => Promise<boolean>;
+  syncWorkspaceCommand: (
+    command: string,
+    args?: Record<string, unknown>,
+    opts?: { onBeforeApply?: () => void; shouldApply?: () => boolean }
+  ) => Promise<boolean>;
   cancelPendingModelWritesForPrefix: (prefix: string) => void;
   waitForInflightFlush: () => Promise<void>;
   flushModelWrites: () => Promise<void>;
@@ -78,12 +82,13 @@ export function usePoolPlans({
     agentId: TargetAgentId,
     poolId: string | null,
     defaultModelKey?: string | null
-  ) => void;
+  ) => Promise<void>;
   opSeqRef: React.MutableRefObject<number>;
   appliedSeqRef: React.MutableRefObject<number>;
   selfEventGuardRef: React.MutableRefObject<SelfEventGuard>;
 }) {
   const scheduleWriteChainRef = useRef<Map<string, Promise<void>>>(new Map());
+  const scheduleWriteGenRef = useRef<Map<string, number>>(new Map());
 
   const updatePool = useCallback(
     async (poolId: string, patch: Partial<AccountPool>): Promise<boolean> => {
@@ -300,7 +305,7 @@ export function usePoolPlans({
             "success"
           );
           if (opts?.bindToAgentId) {
-            bindAgentToPlan(opts.bindToAgentId, res.pool.id);
+            await bindAgentToPlan(opts.bindToAgentId, res.pool.id);
           }
           return res.pool;
         } catch (err) {
@@ -372,7 +377,7 @@ export function usePoolPlans({
       setPools(nextPools);
       notify(t("agents.plan.toastCreated", { name: created.name }), "success");
       if (opts?.bindToAgentId) {
-        bindAgentToPlan(opts.bindToAgentId, created.id);
+        await bindAgentToPlan(opts.bindToAgentId, created.id);
       }
       return created;
     },
@@ -864,26 +869,41 @@ export function usePoolPlans({
       setPools(updatedPools);
 
       const schedKey = `${poolId}:${toolId}`;
+      const gen = (scheduleWriteGenRef.current.get(schedKey) ?? 0) + 1;
+      scheduleWriteGenRef.current.set(schedKey, gen);
       const prevChain = scheduleWriteChainRef.current.get(schedKey) ?? Promise.resolve();
-      const nextChain = prevChain
+      const chain = prevChain
         .catch(() => {})
         .then(async () => {
           await flushModelWrites();
-          const ok = await syncWorkspaceCommand("update_plan_tool_schedule_cmd", {
-            poolId,
-            toolId,
-            orderedAccountIds: orderedAccIds,
-            enabledAccountIds: enabledAccIds,
-            strategy: patch?.strategy ?? null,
-            skipActiveClientAccount: patch?.skipActiveClientAccount ?? null,
-            cooldownSeconds: patch?.cooldownSeconds ?? null,
-          });
+          const ok = await syncWorkspaceCommand(
+            "update_plan_tool_schedule_cmd",
+            {
+              poolId,
+              toolId,
+              orderedAccountIds: orderedAccIds,
+              enabledAccountIds: enabledAccIds,
+              strategy: patch?.strategy ?? null,
+              skipActiveClientAccount: patch?.skipActiveClientAccount ?? null,
+              cooldownSeconds: patch?.cooldownSeconds ?? null,
+            },
+            {
+              // 串行队列里只让尾部最新一次写入应用快照，避免旧响应把后续乐观改动冲掉。
+              shouldApply: () => scheduleWriteGenRef.current.get(schedKey) === gen,
+            }
+          );
           if (ok && toastMsg) {
             notify(toastMsg, "success");
           }
         });
-      scheduleWriteChainRef.current.set(schedKey, nextChain);
-      return nextChain;
+      const tracked = chain.finally(() => {
+        if (scheduleWriteChainRef.current.get(schedKey) === tracked) {
+          scheduleWriteChainRef.current.delete(schedKey);
+          scheduleWriteGenRef.current.delete(schedKey);
+        }
+      });
+      scheduleWriteChainRef.current.set(schedKey, tracked);
+      return tracked;
     },
     [
       flushModelWrites,

@@ -152,71 +152,53 @@ fn apply_plugin_permissions(dtos: &mut [PluginItemDto], db: &crate::storage::Qwi
     }
 }
 
+/// 为外部 Egress/Hybrid 插件构建出口组件。
+///
+/// Subprocess 插件只构造**一个** `Arc<SubprocessPluginHost>` 并复用到
+/// transport / discoverer / tool_adapter 三个槽位，避免重复实例化状态失同步。
+pub(crate) fn build_external_egress_components(
+    manifest: &PluginManifest,
+    dir: &Path,
+    hash: &str,
+) -> (
+    Option<Arc<dyn EgressTransport>>,
+    Option<Arc<dyn crate::plugins::ModelDiscoverer>>,
+    Option<Arc<dyn ToolAdapter>>,
+) {
+    if !matches!(manifest.kind, PluginKind::Egress | PluginKind::Hybrid) {
+        return (None, None, None);
+    }
+    match manifest.transport {
+        PluginTransport::Declarative => (
+            DeclarativeEgressPlugin::from_manifest(manifest)
+                .ok()
+                .map(|p| Arc::new(p) as Arc<dyn EgressTransport>),
+            None,
+            None,
+        ),
+        PluginTransport::Subprocess => {
+            match SubprocessPluginHost::new(manifest.clone(), dir.to_path_buf(), hash.to_string()) {
+                Ok(host) => {
+                    let host = Arc::new(host);
+                    (
+                        Some(Arc::clone(&host) as Arc<dyn EgressTransport>),
+                        Some(Arc::clone(&host) as Arc<dyn crate::plugins::ModelDiscoverer>),
+                        Some(host as Arc<dyn ToolAdapter>),
+                    )
+                }
+                Err(_) => (None, None, None),
+            }
+        }
+        PluginTransport::Builtin => (None, None, None),
+    }
+}
+
 pub(crate) fn build_external_egress_transport(
     manifest: &PluginManifest,
     dir: &Path,
     hash: &str,
 ) -> Option<Arc<dyn EgressTransport>> {
-    if !matches!(manifest.kind, PluginKind::Egress | PluginKind::Hybrid) {
-        return None;
-    }
-    match manifest.transport {
-        PluginTransport::Declarative => DeclarativeEgressPlugin::from_manifest(manifest)
-            .ok()
-            .map(|p| Arc::new(p) as Arc<dyn EgressTransport>),
-        PluginTransport::Subprocess => {
-            SubprocessPluginHost::new(manifest.clone(), dir.to_path_buf(), hash.to_string())
-                .ok()
-                .map(|p| Arc::new(p) as Arc<dyn EgressTransport>)
-        }
-        PluginTransport::Builtin => None,
-    }
-}
-
-/// 为外部 Subprocess Egress/Hybrid 插件构建模型发现器。
-///
-/// 与 egress host 共用同一 `(plugin_id, pinned_hash)` daemon 池 key，
-/// 因此即使各自持有 host 句柄，实际子进程仍会复用。
-pub(crate) fn build_external_model_discoverer(
-    manifest: &PluginManifest,
-    plugin_dir: &std::path::Path,
-    pinned_hash: &str,
-) -> Option<Arc<dyn crate::plugins::ModelDiscoverer>> {
-    if !matches!(manifest.kind, PluginKind::Egress | PluginKind::Hybrid)
-        || manifest.transport != PluginTransport::Subprocess
-    {
-        return None;
-    }
-    SubprocessPluginHost::new(
-        manifest.clone(),
-        plugin_dir.to_path_buf(),
-        pinned_hash.to_string(),
-    )
-    .ok()
-    .map(|host| Arc::new(host) as Arc<dyn crate::plugins::ModelDiscoverer>)
-}
-
-/// 为外部 Subprocess Egress/Hybrid 插件构建账号适配器。
-///
-/// 与 egress host / discoverer 共用同一 `(plugin_id, pinned_hash)` daemon 池 key，
-/// Daemon 模式下实际子进程仍会复用。
-pub(crate) fn build_external_tool_adapter(
-    manifest: &PluginManifest,
-    plugin_dir: &std::path::Path,
-    pinned_hash: &str,
-) -> Option<Arc<dyn ToolAdapter>> {
-    if !matches!(manifest.kind, PluginKind::Egress | PluginKind::Hybrid)
-        || manifest.transport != PluginTransport::Subprocess
-    {
-        return None;
-    }
-    SubprocessPluginHost::new(
-        manifest.clone(),
-        plugin_dir.to_path_buf(),
-        pinned_hash.to_string(),
-    )
-    .ok()
-    .map(|host| Arc::new(host) as Arc<dyn ToolAdapter>)
+    build_external_egress_components(manifest, dir, hash).0
 }
 
 /// 从清单构建外部入口插件。非入口插件返回 `Ok(None)`；
@@ -1031,9 +1013,8 @@ pub async fn install_external_plugin_cmd(
             .map_err(|e| format!("ERR_PLUGIN_DIR_SUBMIT_FAILED|{e}"))??;
     let final_dir = committed.final_dir.clone();
 
-    let transport = build_external_egress_transport(&manifest, &final_dir, &hash);
-    let discoverer = build_external_model_discoverer(&manifest, &final_dir, &hash);
-    let tool_adapter = build_external_tool_adapter(&manifest, &final_dir, &hash);
+    let (transport, discoverer, tool_adapter) =
+        build_external_egress_components(&manifest, &final_dir, &hash);
     let existing_state = state
         .db
         .list_plugin_states()

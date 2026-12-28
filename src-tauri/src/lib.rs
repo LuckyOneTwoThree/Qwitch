@@ -437,15 +437,6 @@ pub fn run() {
                 migration_warnings
                     .push(i18n::MigrationWarning::ExternalPluginsUnknownFields(list));
             }
-            // 安全迁移未完成时，先暂存告警文案，等 RunEvent::Ready 事件循环就绪后在主线程弹窗，
-            // 避免 macOS 下 NSApplication::isRunning() 尚为 false 时调用 rfd 触发 panic。
-            if !migration_warnings.is_empty() {
-                // 只暂存结构化事实；正文等拿到 locale 之后再渲染，避免把中文写死进弹窗。
-                if let Ok(mut guard) = pending_warning_setup.lock() {
-                    *guard = Some(migration_warnings);
-                }
-            }
-
             let adapters = Arc::new(create_all_adapters(
                 &data_dir,
                 &startup_settings.trusted_adapters,
@@ -454,48 +445,78 @@ pub fn run() {
             ));
             let mut plugin_registry = plugins::PluginRegistry::new_with_builtins();
             let stored_states = db.list_plugin_states().unwrap_or_default();
+            let mut registered_external_ids: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            let mut tampered_external_warnings: Vec<String> = Vec::new();
             for (dir, manifest, actual_hash) in scanned_external_plugins {
-                let matched_state = stored_states.iter().find(|s| {
-                    s.plugin_id == manifest.id
-                        && s.source == "external"
-                        && s.pinned_hash
-                            .as_deref()
-                            .is_some_and(|h| h.eq_ignore_ascii_case(&actual_hash))
-                });
-                if let Some(st) = matched_state {
-                    let transport =
-                        commands::build_external_egress_transport(&manifest, &dir, &actual_hash);
-                    let ingress = commands::build_external_ingress_plugin(&manifest)
-                        .ok()
-                        .flatten();
-                    let discoverer = commands::build_external_model_discoverer(
-                        &manifest,
-                        &dir,
-                        &actual_hash,
+                let stored_ext = stored_states
+                    .iter()
+                    .find(|s| s.plugin_id == manifest.id && s.source == "external");
+                let Some(st) = stored_ext else {
+                    continue;
+                };
+                let hash_matches = st
+                    .pinned_hash
+                    .as_deref()
+                    .is_some_and(|h| h.eq_ignore_ascii_case(&actual_hash));
+                if !hash_matches {
+                    runtime_log::warn(
+                        "startup",
+                        &format!(
+                            "external plugin {} hash mismatch; skipping registration",
+                            manifest.id
+                        ),
                     );
-                    let tool_adapter =
-                        commands::build_external_tool_adapter(&manifest, &dir, &actual_hash);
-                    let plugin_id = manifest.id.clone();
-                    if plugin_registry
-                        .register_external(manifest, actual_hash, dir, st.enabled)
-                        .is_ok()
-                    {
-                        if let Some(tr) = transport {
-                            plugin_registry.register_egress_transport(tr);
-                        }
-                        if let Some(plugin) = ingress {
-                            plugin_registry.register_ingress_plugin(plugin);
-                        }
-                        if let Some(discoverer) = discoverer {
-                            plugin_registry.register_model_discoverer(&plugin_id, discoverer);
-                        }
-                        if let Some(adapter) = tool_adapter {
-                            plugin_registry.register_tool_adapter(&plugin_id, adapter);
-                        }
+                    tampered_external_warnings
+                        .push(format!("{}: ERR_PLUGIN_HASH_MISMATCH", manifest.id));
+                    continue;
+                }
+                let (transport, discoverer, tool_adapter) =
+                    commands::build_external_egress_components(&manifest, &dir, &actual_hash);
+                let ingress = commands::build_external_ingress_plugin(&manifest)
+                    .ok()
+                    .flatten();
+                let plugin_id = manifest.id.clone();
+                if plugin_registry
+                    .register_external(manifest, actual_hash, dir, st.enabled)
+                    .is_ok()
+                {
+                    registered_external_ids.insert(plugin_id.clone());
+                    if let Some(tr) = transport {
+                        plugin_registry.register_egress_transport(tr);
+                    }
+                    if let Some(plugin) = ingress {
+                        plugin_registry.register_ingress_plugin(plugin);
+                    }
+                    if let Some(discoverer) = discoverer {
+                        plugin_registry.register_model_discoverer(&plugin_id, discoverer);
+                    }
+                    if let Some(adapter) = tool_adapter {
+                        plugin_registry.register_tool_adapter(&plugin_id, adapter);
                     }
                 }
             }
-            plugin_registry.apply_stored_states(&stored_states);
+            if !tampered_external_warnings.is_empty() {
+                migration_warnings.push(i18n::MigrationWarning::ExternalPluginsSkipped(
+                    tampered_external_warnings,
+                ));
+            }
+            // 安全迁移或外部插件哈希校验失败时暂存告警，等 RunEvent::Ready 后在主线程弹窗。
+            if !migration_warnings.is_empty() {
+                if let Ok(mut guard) = pending_warning_setup.lock() {
+                    *guard = Some(migration_warnings);
+                }
+            }
+            // 仅把「内置记录」或「已通过哈希校验并成功注册的外部插件」状态写入内存注册表，
+            // 避免哈希篡改/缺失的外部覆盖把自身 enabled 状态误套给底层内置记录。
+            let applicable_states: Vec<_> = stored_states
+                .iter()
+                .filter(|s| {
+                    s.source != "external" || registered_external_ids.contains(&s.plugin_id)
+                })
+                .cloned()
+                .collect();
+            plugin_registry.apply_stored_states(&applicable_states);
             if let Ok(api_providers) = db.list_api_providers() {
                 plugin_registry.sync_api_providers(&api_providers);
             }

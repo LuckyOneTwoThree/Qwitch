@@ -43,9 +43,6 @@ const MAX_SUBPROCESS_CHUNKS: usize = 32;
 const MAX_DAEMON_PENDING_FRAMES: usize = 256;
 /// Daemon 并发信号量等待上限，避免槽位长期打满时无限挂起
 const DAEMON_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(30);
-/// 完整性校验结果缓存时长：插件目录哈希要遍历并 SHA-256 全部文件，
-/// 每次调用都重算会成为高频热路径开销；短 TTL 让同波请求复用结果。
-const INTEGRITY_CACHE_TTL: Duration = Duration::from_secs(10);
 
 /// manifest `timeout_ms` 的 clamp 区间语义（见 docs/PLUGIN_ARCHITECTURE_DESIGN.md）：
 /// - RPC 型调用（账号 RPC / discover_models）：clamp 到 1s–60s。manifest 声明的
@@ -745,8 +742,6 @@ pub struct SubprocessPluginHost {
     plugin_dir: PathBuf,
     entry: PluginEntry,
     pinned_hash: String,
-    /// 完整性校验结果缓存（含失败结果），避免每次调用都全量哈希插件目录
-    integrity_cache: std::sync::Mutex<Option<(Instant, Result<(), String>)>>,
 }
 
 fn adapter_manifest_from_plugin(manifest: &PluginManifest) -> AdapterManifest {
@@ -785,36 +780,17 @@ impl SubprocessPluginHost {
             plugin_dir,
             entry,
             pinned_hash,
-            integrity_cache: std::sync::Mutex::new(None),
         })
     }
 
-    fn cached_integrity(&self) -> Option<Result<(), String>> {
-        let g = self
-            .integrity_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        g.as_ref().and_then(|(checked_at, result)| {
-            (checked_at.elapsed() < INTEGRITY_CACHE_TTL).then(|| result.clone())
-        })
-    }
-
-    fn store_integrity(&self, result: &Result<(), String>) {
-        *self
-            .integrity_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), result.clone()));
-    }
-
+    /// 执行前实时校验插件目录完整性（与 v1 适配器安全红线一致：不使用 TTL 缓存，
+    /// 防止缓存窗口内的磁盘篡改绕过校验，也不缓存瞬时 IO 错误）。
     pub async fn verify_integrity_async(&self) -> Result<(), String> {
-        if let Some(hit) = self.cached_integrity() {
-            return hit;
-        }
         let plugin_dir = self.plugin_dir.clone();
         let entry = self.entry.clone();
         let plugin_id = self.manifest.id.clone();
         let pinned_hash = self.pinned_hash.clone();
-        let result = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             if !is_valid_entry_command(&plugin_dir, &entry.command)
                 || !is_valid_entry_args(&plugin_dir, &entry.command, &entry.args)
             {
@@ -830,37 +806,7 @@ impl SubprocessPluginHost {
             Ok(())
         })
         .await
-        .map_err(|e| format!("ERR_PLUGIN_INTEGRITY_TASK_FAILED|{e}"))?;
-        self.store_integrity(&result);
-        result
-    }
-
-    pub fn verify_integrity(&self) -> Result<(), String> {
-        if let Some(hit) = self.cached_integrity() {
-            return hit;
-        }
-        let result = (|| {
-            if !is_valid_entry_command(&self.plugin_dir, &self.entry.command)
-                || !is_valid_entry_args(&self.plugin_dir, &self.entry.command, &self.entry.args)
-            {
-                return Err(format!(
-                    "ERR_EXTERNAL_ADAPTER_ENTRY_CHECK_FAILED|{}",
-                    self.manifest.id
-                ));
-            }
-            let actual_hash = adapter_content_hash(&self.plugin_dir).map_err(|e| {
-                format!(
-                    "ERR_PLUGIN_INTEGRITY_CHECK_FAILED|{} / {e}",
-                    self.manifest.id
-                )
-            })?;
-            if !actual_hash.eq_ignore_ascii_case(&self.pinned_hash) {
-                return Err(format!("ERR_PLUGIN_HASH_MISMATCH|{}", self.manifest.id));
-            }
-            Ok(())
-        })();
-        self.store_integrity(&result);
-        result
+        .map_err(|e| format!("ERR_PLUGIN_INTEGRITY_TASK_FAILED|{e}"))?
     }
 
     fn spawn_command(&self) -> Command {
@@ -2516,10 +2462,14 @@ rl.on('line', (line) => {
         set_daemon_idle_timeout_for_test(Duration::from_millis(200));
         let dir = std::env::temp_dir().join(format!("qwitch_daemon_{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
+        let counter_name = format!("qwitch_daemon_starts_{}.txt", Uuid::new_v4());
+        let counter_path = std::env::temp_dir().join(&counter_name);
         let script = r#"
 import readline from 'node:readline';
 import fs from 'node:fs';
-const counter = process.argv[2];
+import os from 'node:os';
+import path from 'node:path';
+const counter = path.join(os.tmpdir(), process.argv[2]);
 fs.appendFileSync(counter, 'start\n');
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on('line', (line) => {
@@ -2547,7 +2497,7 @@ rl.on('line', (line) => {
             brand: PluginBrand::default(),
             entry: Some(PluginEntry {
                 command: "node".into(),
-                args: vec!["daemon.mjs".into(), "starts.txt".into()],
+                args: vec!["daemon.mjs".into(), counter_name.clone()],
                 mode: PluginEntryMode::Daemon,
                 timeout_ms: 10_000,
             }),
@@ -2564,7 +2514,7 @@ rl.on('line', (line) => {
         let host = SubprocessPluginHost::new(manifest, dir.clone(), hash).unwrap();
         let cred = dummy_cred("daemon_pool_test");
         let starts = || {
-            std::fs::read_to_string(dir.join("starts.txt"))
+            std::fs::read_to_string(&counter_path)
                 .unwrap_or_default()
                 .lines()
                 .count()
@@ -2635,6 +2585,7 @@ rl.on('line', (line) => {
             "空闲 daemon 池应从全局表移除"
         );
 
+        let _ = std::fs::remove_file(&counter_path);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

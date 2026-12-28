@@ -471,8 +471,11 @@ pub fn run() {
                         .push(format!("{}: ERR_PLUGIN_HASH_MISMATCH", manifest.id));
                     continue;
                 }
-                let (transport, discoverer, tool_adapter) =
+                let components =
                     commands::build_external_egress_components(&manifest, &dir, &actual_hash);
+                let transport = components.transport;
+                let discoverer = components.discoverer;
+                let tool_adapter = components.tool_adapter;
                 let ingress = commands::build_external_ingress_plugin(&manifest)
                     .ok()
                     .flatten();

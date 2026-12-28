@@ -2340,6 +2340,10 @@ impl QwitchDatabase {
         }
 
         // G. quota_snapshots
+        // Overwrite 语义是「用备份快照替换本地」：每个账号最多清理一次旧行，
+        // 避免备份内同账号含多条快照时后续迭代把刚插入的快照删掉。
+        let mut cleared_quota_accounts: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         for qs in &payload.quota_snapshots {
             let Some(new_acc_id) = account_id_map.get(&qs.account_id) else {
                 continue;
@@ -2352,9 +2356,9 @@ impl QwitchDatabase {
                 )
                 .optional()?
                 .unwrap_or(false);
-            if strategy == BackupConflictStrategy::Overwrite {
-                // Overwrite 语义是「用备份快照替换」：先清掉旧行，否则备份比本地旧时
-                // 界面仍读到更新的本地行，且反复导入会突破快照保留上限。
+            if strategy == BackupConflictStrategy::Overwrite
+                && cleared_quota_accounts.insert(new_acc_id.clone())
+            {
                 tx.execute(
                     "DELETE FROM quota_snapshots WHERE account_id = ?1",
                     params![new_acc_id],
@@ -4140,6 +4144,81 @@ mod tests {
         .unwrap();
         let row = read_usage_row(&db, "2026-12-20").unwrap();
         assert_eq!(row.request_count, 10);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overwrite_import_keeps_multiple_quota_snapshots_for_same_account() {
+        let dir = std::env::temp_dir().join(format!("qwitch-bak-qs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = QwitchDatabase::open(&dir.join("qwitch.db")).unwrap();
+        let mk = [0x42u8; 32];
+        let cred = crate::domain::CredentialEnvelope {
+            tool_id: "trae_cn".into(),
+            uid: "uid-multi-qs".into(),
+            display_name: Some("Tester".into()),
+            display_email: None,
+            payload: crate::domain::CredentialPayload::Token {
+                access_token: "tok-1".into(),
+                refresh_token: None,
+                expires_at: None,
+                extra: std::collections::HashMap::new(),
+            },
+        };
+        let acc = db.upsert_account(&mk, Some("Tester"), &cred).unwrap();
+        let old_snap = crate::domain::QuotaSnapshot {
+            plan_name: Some("old".into()),
+            claim_status: crate::domain::ClaimStatus::Unknown,
+            buckets: vec![],
+            fetched_at: "2026-12-19T00:00:00Z".into(),
+        };
+        db.save_quota_snapshot(&acc.id, &old_snap).unwrap();
+
+        let header = test_backup_header(&mk, BackupMode::Migration);
+        let mut payload = db
+            .build_backup_payload(&mk, BackupMode::Migration, true)
+            .unwrap();
+        payload.quota_snapshots = vec![
+            BackupQuotaSnapshotRecord {
+                id: "qs-1".into(),
+                account_id: acc.id.clone(),
+                plan_name: Some("snap-1".into()),
+                claim_status: "unknown".into(),
+                buckets_json: "[]".into(),
+                fetched_at: "2026-12-20T01:00:00Z".into(),
+            },
+            BackupQuotaSnapshotRecord {
+                id: "qs-2".into(),
+                account_id: acc.id.clone(),
+                plan_name: Some("snap-2".into()),
+                claim_status: "claimed".into(),
+                buckets_json: "[]".into(),
+                fetched_at: "2026-12-20T02:00:00Z".into(),
+            },
+        ];
+
+        db.apply_backup_payload(
+            &dir,
+            &mk,
+            &header,
+            &payload,
+            BackupConflictStrategy::Overwrite,
+            8187,
+        )
+        .unwrap();
+
+        let conn = db.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT plan_name FROM quota_snapshots WHERE account_id = ?1 ORDER BY fetched_at ASC")
+            .unwrap();
+        let plans: Vec<String> = stmt
+            .query_map(params![acc.id], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(plans, vec!["snap-1".to_string(), "snap-2".to_string()]);
+        drop(stmt);
+        drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

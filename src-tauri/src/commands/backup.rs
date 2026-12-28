@@ -73,12 +73,11 @@ pub async fn pick_backup_save_path(app: AppHandle) -> Option<String> {
     }
 }
 
-async fn restore_gateway_if_needed(
+async fn restore_gateway_locked(
     app: &AppHandle,
     state: &AppState,
     was_running: bool,
 ) -> Result<(), String> {
-    let _ctrl_guard = super::pools::gateway_control_lock().lock().await;
     if !was_running || state.gateway.is_running() {
         return Ok(());
     }
@@ -92,6 +91,15 @@ async fn restore_gateway_if_needed(
         .await;
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     res.map(|_| ())
+}
+
+async fn restore_gateway_if_needed(
+    app: &AppHandle,
+    state: &AppState,
+    was_running: bool,
+) -> Result<(), String> {
+    let _ctrl_guard = super::pools::gateway_control_lock().lock().await;
+    restore_gateway_locked(app, state, was_running).await
 }
 
 #[tauri::command]
@@ -122,18 +130,10 @@ pub async fn export_encrypted_backup(
     //    反序先取 write 锁会与之互相等待（tokio RwLock 写优先 → 死锁）。
     //    write 锁必须带超时：网关 401 刷新在 read guard 内做网络请求（可达数十秒，
     //    多账号并发时更久），无限等待会让导出按钮看起来永久卡死且无任何反馈。
-    // 若勾选「导出后冻结旧机」，必须在快照前先停服并在持写锁期间置位冻结，
-    // 防止 PBKDF2 加密与写盘窗口内保活/自动刷新/401 刷新消费刚打进备份的一次性 Refresh Token。
-    let was_gateway_running = {
-        let _ctrl_guard = super::pools::gateway_control_lock().lock().await;
-        let running = state.gateway.is_running();
-        if freeze_after_export && running {
-            state.gateway.stop_server_and_wait().await;
-        }
-        running
-    };
-
-    let snapshot_res: Result<(crate::storage::backup::BackupPayload, bool), String> = async {
+    // 严格锁序：scheduler_exclusive_guard -> backup_rwlock.write -> gateway_control_lock。
+    // 若勾选「导出后冻结旧机」，必须在持独占锁期间先停服再置位冻结，
+    // 防止停服与置位之间被托盘/UI 重新拉起网关消费刚打进备份的一次性 Refresh Token。
+    let snapshot_res: Result<(crate::storage::backup::BackupPayload, bool, bool), String> = async {
         let _queue_guard = tokio::time::timeout(
             BACKUP_LOCK_WAIT_TIMEOUT,
             state.scheduler.acquire_exclusive_guard(),
@@ -156,8 +156,13 @@ pub async fn export_encrypted_backup(
         if state.switching_in_progress.load(Ordering::SeqCst) {
             return Err(BackupError::Busy.to_string());
         }
+        let _ctrl_guard = super::pools::gateway_control_lock().lock().await;
+        let was_gateway_running = state.gateway.is_running();
+        if freeze_after_export && was_gateway_running {
+            state.gateway.stop_server_and_wait().await;
+        }
         let db_snap = Arc::clone(&db);
-        let (prev_frozen, payload) = crate::storage::db_call(&db_snap, move |db| {
+        let res = crate::storage::db_call(&db_snap, move |db| {
             let prev_frozen = is_migration_frozen(db);
             let payload = db
                 .build_backup_payload(&master_key, mode, include_large_snapshots)
@@ -167,20 +172,20 @@ pub async fn export_encrypted_backup(
             }
             Ok::<_, String>((prev_frozen, payload))
         })
-        .await?;
-        Ok((payload, prev_frozen))
+        .await;
+        match res {
+            Ok((prev_frozen, payload)) => Ok((payload, prev_frozen, was_gateway_running)),
+            Err(err) => {
+                if freeze_after_export {
+                    let _ = restore_gateway_locked(&app, &state, was_gateway_running).await;
+                }
+                Err(err)
+            }
+        }
     }
     .await;
 
-    let (payload, prev_frozen) = match snapshot_res {
-        Ok(pair) => pair,
-        Err(err) => {
-            if freeze_after_export {
-                let _ = restore_gateway_if_needed(&app, &state, was_gateway_running).await;
-            }
-            return Err(err);
-        }
-    };
+    let (payload, prev_frozen, was_gateway_running) = snapshot_res?;
 
     let needs_reauth_labels: Vec<String> = payload
         .accounts
@@ -211,20 +216,15 @@ pub async fn export_encrypted_backup(
 
     let file_size_bytes = match write_res {
         Ok(Ok(size)) => size,
-        Ok(Err(e)) => {
-            if freeze_after_export {
+        Ok(Err(e)) | Err(e) => {
+            if freeze_after_export && !prev_frozen {
+                // 仅当本次导出把冻结态从 false 置为 true 且当前仍为冻结时才回滚，
+                // 避免覆盖写盘期间并发发生的其他冻结状态变更。
                 let _ = crate::storage::db_call(&state.db, move |db| {
-                    set_migration_frozen(db, prev_frozen).map_err(|err| err.to_string())
-                })
-                .await;
-                let _ = restore_gateway_if_needed(&app, &state, was_gateway_running).await;
-            }
-            return Err(e);
-        }
-        Err(e) => {
-            if freeze_after_export {
-                let _ = crate::storage::db_call(&state.db, move |db| {
-                    set_migration_frozen(db, prev_frozen).map_err(|err| err.to_string())
+                    if is_migration_frozen(db) {
+                        set_migration_frozen(db, false).map_err(|err| err.to_string())?;
+                    }
+                    Ok::<_, String>(())
                 })
                 .await;
                 let _ = restore_gateway_if_needed(&app, &state, was_gateway_running).await;
@@ -329,58 +329,47 @@ pub async fn apply_encrypted_backup(
     .await
     .map_err(|e| format!("ERR_BACKUP_TASK_FAILED|{e}"))??;
 
-    let was_gateway_running = {
-        let _ctrl_guard = super::pools::gateway_control_lock().lock().await;
-        let running = state.gateway.is_running();
-        if running {
-            // 与 pools.rs 的池重建同款：等 accept 循环与已接受连接排空（上限 3s）。
-            // 只发同步停止信号的话，in-flight 流式请求仍持旧凭据，可能在导入事务
-            // 进行中/结束后继续写 routing trace 或对已替换账号 bind 凭据。
-            state.gateway.stop_server_and_wait().await;
-            let _ = app.emit("qwitch://pool-workspace-updated", ());
-        }
-        running
-    };
-
     let db = Arc::clone(&state.db);
-    let data_dir = match state.host.qwitch_data_dir() {
-        Ok(dir) => dir,
-        Err(e) => {
-            let _ = restore_gateway_if_needed(&app, &state, was_gateway_running).await;
-            return Err(e.to_string());
-        }
-    };
+    let data_dir = state.host.qwitch_data_dir().map_err(|e| e.to_string())?;
     let rollback_probe_dir = data_dir.clone();
     let master_key = state.master_key;
     let current_port = state.gateway.runtime_state().port;
 
-    let apply_res: Result<ApplyBackupResult, String> = async {
-        // 锁序：wiring_write_gate -> scheduler_exclusive_guard -> backup_rwlock -> refresh_lock
-        let _wiring_gate = super::pools::wiring_write_gate().lock().await;
-        // 锁序与批量任务一致：先 backup_gate 写闸门再 backup_rwlock（见 export 中注释）
-        let _queue_guard = tokio::time::timeout(
-            BACKUP_LOCK_WAIT_TIMEOUT,
-            state.scheduler.acquire_exclusive_guard(),
-        )
-        .await
-        .map_err(|_| {
-            crate::runtime_log::warn("backup", "import: wait exclusive scheduler guard timed out");
-            BackupError::LockTimeout.to_string()
-        })?;
-        let _backup_write_guard =
-            tokio::time::timeout(BACKUP_LOCK_WAIT_TIMEOUT, state.backup_rwlock.write())
-                .await
-                .map_err(|_| {
-                    crate::runtime_log::warn(
-                        "backup",
-                        "import: wait backup_rwlock write timed out (in-flight refresh?)",
-                    );
-                    BackupError::LockTimeout.to_string()
-                })?;
-        if state.switching_in_progress.load(Ordering::SeqCst) {
-            return Err(BackupError::Busy.to_string());
-        }
+    // 严格锁序：wiring_write_gate -> scheduler_exclusive_guard -> backup_rwlock.write -> gateway_control_lock。
+    // 在检查与停止网关之前先持独占闸门，并一直持 gateway_control_lock 至 DB 替换、
+    // 内存水合与重启完成，消除「停服后释放锁导致导入期间网关被重新拉起」的 TOCTOU 竞态。
+    let _wiring_gate = super::pools::wiring_write_gate().lock().await;
+    let _queue_guard = tokio::time::timeout(
+        BACKUP_LOCK_WAIT_TIMEOUT,
+        state.scheduler.acquire_exclusive_guard(),
+    )
+    .await
+    .map_err(|_| {
+        crate::runtime_log::warn("backup", "import: wait exclusive scheduler guard timed out");
+        BackupError::LockTimeout.to_string()
+    })?;
+    let _backup_write_guard =
+        tokio::time::timeout(BACKUP_LOCK_WAIT_TIMEOUT, state.backup_rwlock.write())
+            .await
+            .map_err(|_| {
+                crate::runtime_log::warn(
+                    "backup",
+                    "import: wait backup_rwlock write timed out (in-flight refresh?)",
+                );
+                BackupError::LockTimeout.to_string()
+            })?;
+    if state.switching_in_progress.load(Ordering::SeqCst) {
+        return Err(BackupError::Busy.to_string());
+    }
+    let _ctrl_guard = super::pools::gateway_control_lock().lock().await;
+    let was_gateway_running = state.gateway.is_running();
+    if was_gateway_running {
+        // 与 pools.rs 的池重建同款：等 accept 循环与已接受连接排空（上限 3s）。
+        state.gateway.stop_server_and_wait().await;
+        let _ = app.emit("qwitch://pool-workspace-updated", ());
+    }
 
+    let apply_res: Result<ApplyBackupResult, String> =
         tokio::task::spawn_blocking(move || -> Result<ApplyBackupResult, String> {
             db.apply_backup_payload(
                 &data_dir,
@@ -393,15 +382,13 @@ pub async fn apply_encrypted_backup(
             .map_err(|e| e.to_string())
         })
         .await
-        .map_err(|e| format!("ERR_BACKUP_TASK_FAILED|{e}"))?
-    }
-    .await;
+        .map_err(|e| format!("ERR_BACKUP_TASK_FAILED|{e}"))?;
 
     let result = match apply_res {
         Ok(res) => res,
         Err(err) => {
             if let Err(restart_err) =
-                restore_gateway_if_needed(&app, &state, was_gateway_running).await
+                restore_gateway_locked(&app, &state, was_gateway_running).await
             {
                 crate::runtime_log::error(
                     "backup",
@@ -467,7 +454,7 @@ pub async fn apply_encrypted_backup(
 
     // 导入前网关在运行：导入事务提交并同步端口后必须重新拉起，否则会静默停摆。
     // 启动失败明确上报给调用方（并留日志），不能吞掉错误假装成功。
-    if let Err(err) = restore_gateway_if_needed(&app, &state, was_gateway_running).await {
+    if let Err(err) = restore_gateway_locked(&app, &state, was_gateway_running).await {
         eprintln!("[backup] 导入完成但网关重启失败: {err}");
         return Err(err);
     }

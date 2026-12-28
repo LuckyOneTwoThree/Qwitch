@@ -18,7 +18,7 @@ export function useModelWriteQueue({
   syncWorkspaceCommand: (
     command: string,
     args?: Record<string, unknown>,
-    opts?: { onBeforeApply?: () => void; shouldApply?: () => boolean }
+    opts?: { onBeforeApply?: () => void; shouldApply?: () => boolean; silentOnError?: boolean }
   ) => Promise<boolean>;
   notify: (msg: string, tone?: ToastTone) => void;
   pendingModelWritesRef: React.MutableRefObject<Map<string, PendingModelWrite>>;

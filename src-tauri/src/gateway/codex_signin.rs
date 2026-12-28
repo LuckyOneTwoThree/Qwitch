@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use tokio::net::TcpStream;
 
 use super::io_frames::{
@@ -193,19 +193,22 @@ pub(super) async fn forward_codex_own_signin_request(
         let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
         let mut tail_bytes: Vec<u8> = Vec::with_capacity(4);
         let mut at_frame_boundary = true;
+        let req_model = serde_json::from_slice::<Value>(body_bytes)
+            .ok()
+            .and_then(|v| v.get("model").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_default();
         loop {
             tokio::select! {
                 _ = tokio::time::sleep_until(idle_deadline) => {
-                    let frame = json!({
-                        "type": "error",
-                        "error": { "type": "api_error", "message": SSE_IDLE_TIMEOUT_MESSAGE }
-                    });
-                    let prefix = if at_frame_boundary { "" } else { "\n\n" };
-                    let _ = write_client_frame(
-                        stream,
-                        format!("{prefix}event: error\ndata: {frame}\n\n").as_bytes(),
-                    )
-                    .await;
+                    let frame = crate::gateway::sse_frames::stream_interrupt_frame(
+                        WireProtocolKind::OpenaiResponses,
+                        &req_model,
+                        SSE_IDLE_TIMEOUT_MESSAGE,
+                    );
+                    if !at_frame_boundary {
+                        let _ = write_client_frame(stream, b"\n\n").await;
+                    }
+                    let _ = write_client_frame(stream, frame.as_bytes()).await;
                     break;
                 }
                 _ = keepalive.tick() => {
@@ -220,16 +223,15 @@ pub(super) async fn forward_codex_own_signin_request(
                         idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
                         total = total.saturating_add(chunk.len());
                         if total as u64 > MAX_UPSTREAM_BODY {
-                            let frame = json!({
-                                "type": "error",
-                                "error": { "type": "api_error", "message": "Upstream stream exceeded maximum allowed size" }
-                            });
-                            let prefix = if at_frame_boundary { "" } else { "\n\n" };
-                            let _ = write_client_frame(
-                                stream,
-                                format!("{prefix}event: error\ndata: {frame}\n\n").as_bytes(),
-                            )
-                            .await;
+                            let frame = crate::gateway::sse_frames::stream_interrupt_frame(
+                                WireProtocolKind::OpenaiResponses,
+                                &req_model,
+                                "Upstream stream exceeded maximum allowed size",
+                            );
+                            if !at_frame_boundary {
+                                let _ = write_client_frame(stream, b"\n\n").await;
+                            }
+                            let _ = write_client_frame(stream, frame.as_bytes()).await;
                             // 已发出 HTTP 200 SSE 响应头，绝不能再返回 Err（外层会再写一份 HTTP 502 混入流正文）。
                             break;
                         }
@@ -240,16 +242,16 @@ pub(super) async fn forward_codex_own_signin_request(
                     }
                     Ok(None) => break,
                     Err(e) => {
-                        let frame = json!({
-                            "type": "error",
-                            "error": { "type": "api_error", "message": format!("Upstream stream interrupted: {}", format_reqwest_error_chain(e)) }
-                        });
-                        let prefix = if at_frame_boundary { "" } else { "\n\n" };
-                        let _ = write_client_frame(
-                            stream,
-                            format!("{prefix}event: error\ndata: {frame}\n\n").as_bytes(),
-                        )
-                        .await;
+                        let msg = format!("Upstream stream interrupted: {}", format_reqwest_error_chain(e));
+                        let frame = crate::gateway::sse_frames::stream_interrupt_frame(
+                            WireProtocolKind::OpenaiResponses,
+                            &req_model,
+                            &msg,
+                        );
+                        if !at_frame_boundary {
+                            let _ = write_client_frame(stream, b"\n\n").await;
+                        }
+                        let _ = write_client_frame(stream, frame.as_bytes()).await;
                         break;
                     }
                 }

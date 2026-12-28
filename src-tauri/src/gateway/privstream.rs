@@ -407,6 +407,11 @@ impl SseSink {
         }
         self.tx.send(Ok(bytes)).await.is_ok()
     }
+
+    /// 等待客户端断开（响应体接收端被丢弃）。
+    pub(crate) async fn closed(&self) {
+        self.tx.closed().await;
+    }
 }
 
 /// 建一条 SSE 响应体通道：返回「写入端」与最终的响应。
@@ -796,6 +801,9 @@ pub(crate) async fn run_trae_stream(
                     tokio::time::Instant::now() + super::io_frames::SSE_RELAY_IDLE_TIMEOUT;
                 'read_trae: loop {
                     tokio::select! {
+                        _ = sink.closed() => {
+                            return;
+                        }
                         _ = keepalive.tick() => {
                             if !sink.send(b": keep-alive\n\n".to_vec()).await {
                                 return;
@@ -885,7 +893,10 @@ pub(crate) async fn run_trae_stream(
                 retried = true;
                 writer.reset_for_retry();
                 let started = std::time::Instant::now();
-                match retry_trae_turn(ctx).await {
+                match tokio::select! {
+                    _ = sink.closed() => return,
+                    res = retry_trae_turn(ctx) => res,
+                } {
                     Ok((r2, rd2)) => {
                         follow_up_started = Some(started);
                         resp = Some(r2);
@@ -1232,6 +1243,9 @@ pub(crate) async fn run_qoder_stream(
                 tokio::time::Instant::now() + super::io_frames::SSE_RELAY_IDLE_TIMEOUT;
             'read_qoder: loop {
                 tokio::select! {
+                    _ = sink.closed() => {
+                        return;
+                    }
                     _ = keepalive.tick() => {
                         if !sink.send(b": keep-alive\n\n".to_vec()).await {
                             return;

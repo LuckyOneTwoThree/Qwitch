@@ -2397,6 +2397,7 @@ async fn relay_doubao_stream_from_peeked(
             }
         });
 
+        let mut total_stream_bytes: u64 = 0;
         'outer: loop {
             if emitter.is_closed() {
                 break;
@@ -2419,7 +2420,16 @@ async fn relay_doubao_stream_from_peeked(
                         cleanup_now(cleanup, state.conversation_id.clone());
                         return;
                     }
-                    Ok(Ok(Some(chunk))) => chunk,
+                    Ok(Ok(Some(chunk))) => {
+                        total_stream_bytes = total_stream_bytes.saturating_add(chunk.len() as u64);
+                        if total_stream_bytes > crate::gateway::io_frames::MAX_UPSTREAM_BODY {
+                            emitter.fail("ERR_GATEWAY_STREAM_SIZE_LIMIT").await;
+                            ping_task.abort();
+                            cleanup_now(cleanup, state.conversation_id.clone());
+                            return;
+                        }
+                        chunk
+                    }
                     Ok(Ok(None)) => break,
                     Ok(Err(e)) => {
                         emitter

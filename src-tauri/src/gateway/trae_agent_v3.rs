@@ -83,6 +83,20 @@ pub(crate) fn clear_v3_preferred(account_id: &str) {
     g.remove(account_id);
 }
 
+/// 账号删除时回收全部 agent-v3 静态缓存表（偏好、会话轮换与已上传图片引用）。
+pub(crate) fn forget_account(account_id: &str) {
+    clear_v3_preferred(account_id);
+    rotated_convs_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(aid, _), _| aid != account_id);
+    let prefix = format!("{account_id}:");
+    uploaded_images_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|k, _| !k.starts_with(&prefix));
+}
+
 fn resolve_v3_conversation_id(account_id: &str, session: Option<&str>) -> String {
     let Some(sk) = session.map(str::trim).filter(|s| !s.is_empty()) else {
         return Uuid::new_v4().to_string();
@@ -1678,6 +1692,9 @@ async fn run_trae_v3_stream(
     let mut total_bytes: u64 = 0;
     loop {
         tokio::select! {
+            _ = sink.closed() => {
+                return;
+            }
             _ = keepalive.tick() => {
                 if !sink.send(b": keep-alive\n\n".to_vec()).await {
                     return;

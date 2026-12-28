@@ -152,6 +152,8 @@ struct GatewayInner {
     responses_streaming: bool,
     /// 运行期手动切号 Override：`(pool_id, model_id) -> ManualRouteOverride`
     manual_overrides: HashMap<(String, String), cockpit::ManualRouteOverride>,
+    /// 手动切号恢复定时器句柄（覆盖 / 清除 / 删号时立即 abort，避免泄漏最长 7 天睡眠任务）
+    manual_override_timers: HashMap<(String, String), tokio::task::AbortHandle>,
     /// 运行期手动暂停的 Agent ID 集合（重启自动清空，不写本地配置文件）
     paused_agents: std::collections::HashSet<String>,
     /// 当前在途网关请求表（用于驾驶舱实时活动展示与一键中止在途 SSE 流）
@@ -380,6 +382,7 @@ impl GatewayRuntime {
                     .map(|v| !matches!(v.as_str(), "0" | "false" | "FALSE" | "no" | "off"))
                     .unwrap_or(true),
                 manual_overrides: HashMap::new(),
+                manual_override_timers: HashMap::new(),
                 paused_agents: std::collections::HashSet::new(),
                 in_flight: HashMap::new(),
                 consecutive_failures: HashMap::new(),
@@ -783,9 +786,20 @@ impl GatewayRuntime {
             g.cooldowns.retain(|k, _| !k.starts_with(&model_prefix));
             g.consecutive_failures.remove(account_id);
             g.passive_refresh_last_ms.remove(account_id);
-            g.manual_overrides.retain(|_, ov| {
-                ov.pinned_account_id != account_id && ov.previous_account_id != account_id
-            });
+            let removed_keys: Vec<(String, String)> = g
+                .manual_overrides
+                .iter()
+                .filter(|(_, ov)| {
+                    ov.pinned_account_id == account_id || ov.previous_account_id == account_id
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in removed_keys {
+                g.manual_overrides.remove(&k);
+                if let Some(handle) = g.manual_override_timers.remove(&k) {
+                    handle.abort();
+                }
+            }
             g.active_alerts.retain(|a| a.account_id != account_id);
             g.session_affinity.retain(|_, v| v != account_id);
             let live_affinity_keys: std::collections::HashSet<String> =
@@ -809,6 +823,7 @@ impl GatewayRuntime {
             }
         }
         crate::gateway::doubao::forget_account(account_id);
+        crate::gateway::trae_agent_v3::forget_account(account_id);
         self.invalidate_routing_snapshot();
         self.notify_cockpit_changed();
     }
@@ -859,8 +874,12 @@ impl GatewayRuntime {
         previous_remaining_percent: Option<u8>,
     ) {
         let now_ms = chrono::Utc::now().timestamp_millis();
+        let ov_key = (pool_id.clone(), model_id.clone());
         let cooldown_until_ms = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(prev_handle) = g.manual_override_timers.remove(&ov_key) {
+                prev_handle.abort();
+            }
             Self::purge_affinity_for_pool_model_locked(&mut g, &pool_id, &model_id);
             let cool = crate::gateway::scheduler::effective_member_cooldown(
                 &g.cooldowns,
@@ -870,7 +889,7 @@ impl GatewayRuntime {
             )
             .filter(|u| *u > now_ms);
             g.manual_overrides.insert(
-                (pool_id.clone(), model_id.clone()),
+                ov_key.clone(),
                 cockpit::ManualRouteOverride {
                     pool_id: pool_id.clone(),
                     model_id: model_id.clone(),
@@ -889,17 +908,17 @@ impl GatewayRuntime {
         self.notify_cockpit_changed();
 
         // 零轮询一次性恢复提醒定时器：仅在冷却结束或配额窗口 reset_at 时点触发。
-        if let Some(until_ms) = cooldown_until_ms {
+        let spawned = if let Some(until_ms) = cooldown_until_ms {
             let rt = Arc::clone(self);
-            let pid = pool_id.clone();
-            let mid = model_id.clone();
-            let prev_id = previous_account_id.clone();
+            let pid = pool_id;
+            let mid = model_id;
+            let prev_id = previous_account_id;
             let wait_ms = (until_ms - now_ms).max(0) as u64 + 500;
-            tokio::spawn(async move {
+            Some(tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
                 rt.mark_override_recovered(&pid, &mid, &prev_id, now_ms, "cooldown_ended")
                     .await;
-            });
+            }))
         } else if let Some(reset_str) = previous_reset_at_at_switch {
             if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(reset_str.trim()) {
                 let target_ms = dt.timestamp_millis() + 30_000;
@@ -909,12 +928,30 @@ impl GatewayRuntime {
                     let pid = pool_id;
                     let mid = model_id;
                     let prev_id = previous_account_id;
-                    tokio::spawn(async move {
+                    Some(tokio::spawn(async move {
                         tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
                         rt.mark_override_recovered(&pid, &mid, &prev_id, now_ms, "window_elapsed")
                             .await;
-                    });
+                    }))
+                } else {
+                    None
                 }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(join) = spawned {
+            let abort_handle = join.abort_handle();
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.manual_overrides
+                .get(&ov_key)
+                .is_some_and(|ov| ov.pinned_at_ms == now_ms)
+            {
+                g.manual_override_timers.insert(ov_key, abort_handle);
+            } else {
+                abort_handle.abort();
             }
         }
     }
@@ -1024,10 +1061,11 @@ impl GatewayRuntime {
     pub fn clear_manual_override(&self, pool_id: &str, model_id: &str) -> bool {
         let removed = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let had = g
-                .manual_overrides
-                .remove(&(pool_id.to_string(), model_id.to_string()))
-                .is_some();
+            let key = (pool_id.to_string(), model_id.to_string());
+            let had = g.manual_overrides.remove(&key).is_some();
+            if let Some(handle) = g.manual_override_timers.remove(&key) {
+                handle.abort();
+            }
             Self::purge_affinity_for_pool_model_locked(&mut g, pool_id, model_id);
             g.active_alerts.retain(|a| {
                 !(a.kind == "recovery"

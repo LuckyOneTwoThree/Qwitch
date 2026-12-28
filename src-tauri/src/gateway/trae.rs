@@ -506,7 +506,9 @@ pub(super) async fn send_trae_stream_buffered(
     // 注意：该文件含完整对话内容，只在本地排障时开。
     if let Some(path) = std::env::var_os("QWITCH_TRACE_TRAE_RAW") {
         if !path.is_empty() {
-            let _ = std::fs::write(std::path::PathBuf::from(path), raw.as_bytes());
+            let p = std::path::PathBuf::from(path);
+            let bytes = raw.as_bytes().to_vec();
+            let _ = tokio::task::spawn_blocking(move || std::fs::write(p, bytes)).await;
         }
     }
 

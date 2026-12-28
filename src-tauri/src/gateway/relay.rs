@@ -462,7 +462,10 @@ pub(super) async fn relay_openai_chat_to_anthropic(
         &json!({"type":"message_start","message":{"id":msg_id,"type":"message","role":"assistant","model":model,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}}).to_string(),
     )
     .await?;
-    let mut st = OpenAiToAnthropicState::default();
+    let mut st = OpenAiToAnthropicState {
+        stop_reason: "end_turn".into(),
+        ..Default::default()
+    };
     let mut handler = OpenAiToAnthropicHandler { st: &mut st };
     let upstream_interrupted = drive_sse_relay(
         resp,
@@ -1511,5 +1514,48 @@ mod tests {
         assert!(!msg.contains("ERR_"), "客户端中断文案不能是裸码: {msg}");
         assert!(msg.contains("paused"), "{msg}");
         assert_eq!(interrupt_client_message("upstream reset"), "upstream reset");
+    }
+
+    #[tokio::test]
+    async fn openai_chat_to_anthropic_defaults_stop_reason_to_end_turn() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut sock, resp.as_bytes()).await;
+        });
+
+        let client_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client_addr = client_listener.local_addr().unwrap();
+        let accept = tokio::spawn(async move { client_listener.accept().await.unwrap().0 });
+        let mut reader = tokio::net::TcpStream::connect(client_addr).await.unwrap();
+        let mut writer = accept.await.unwrap();
+
+        let resp = reqwest::Client::new()
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .unwrap();
+        let outcome = super::relay_openai_chat_to_anthropic(resp, "m", &mut writer, None)
+            .await
+            .unwrap();
+        assert!(outcome.interrupted.is_none());
+        drop(writer);
+        let mut out = String::new();
+        reader.read_to_string(&mut out).await.unwrap();
+        server.await.unwrap();
+        assert!(
+            out.contains("\"stop_reason\":\"end_turn\""),
+            "missing default end_turn stop_reason in: {out}"
+        );
     }
 }

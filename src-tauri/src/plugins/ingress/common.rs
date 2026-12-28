@@ -550,6 +550,29 @@ impl<T: BuiltinAgentLogic> IngressPlugin for BuiltinIngress<T> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn binding_dto_with_snapshot(
+        &self,
+        stored: &StoredAgentBinding,
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+        global_proxy_detected: bool,
+        base_dir_override: Option<&Path>,
+        running_snapshot: Option<&str>,
+    ) -> AgentBinding {
+        build_agent_binding_dto(
+            self.0.agent(),
+            stored,
+            all_pools,
+            host,
+            port,
+            global_proxy_detected,
+            base_dir_override,
+            running_snapshot,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn apply_wiring(
         &self,
         db: &QwitchDatabase,

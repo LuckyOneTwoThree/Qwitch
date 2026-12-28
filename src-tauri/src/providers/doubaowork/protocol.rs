@@ -7,8 +7,8 @@ use uuid::Uuid;
 use crate::adapter::doubaowork::DoubaoWorkAdapter;
 use crate::domain::{CredentialEnvelope, PoolMember};
 
-use super::ir::{IrPart, IrRequest, IrRole};
-use super::read_bounded_response_text;
+use crate::gateway::ir::{IrPart, IrRequest, IrRole};
+use crate::gateway::read_bounded_response_text;
 
 const DOUBAO_BASE: &str = "https://www.doubao.com";
 const FALLBACK_BOT_ID: &str = "7338286299411103781";

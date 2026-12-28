@@ -28,7 +28,7 @@ pub(super) async fn write_http_response(
 }
 
 /// 读取上游响应体的字节上限（64 MB）：超过即拒绝，避免异常上游把内存撑爆。
-pub(super) const MAX_UPSTREAM_BODY: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_UPSTREAM_BODY: u64 = 64 * 1024 * 1024;
 
 pub(super) const SSE_RELAY_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 

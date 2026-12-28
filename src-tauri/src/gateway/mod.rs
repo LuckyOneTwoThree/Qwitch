@@ -2,15 +2,14 @@ mod body_rewrite;
 pub mod cockpit;
 mod codex_signin;
 mod db_blocking;
-#[path = "../providers/doubaowork/protocol.rs"]
-pub(crate) mod doubao;
+pub(crate) use crate::providers::doubaowork::protocol as doubao;
 mod follow_up;
 mod http_ingress;
-mod io_frames;
+pub(crate) mod io_frames;
 pub mod ir;
 mod privstream;
 mod qoder;
-mod reasoning;
+pub(crate) mod reasoning;
 mod relay;
 mod routing;
 pub mod scheduler;
@@ -2772,4 +2771,4 @@ fn map_stop_anthropic_to_openai(stop: &str) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

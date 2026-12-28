@@ -1648,34 +1648,6 @@ impl QwitchDatabase {
         Ok(())
     }
 
-    fn clear_agent_dedicated_pool_models_for(
-        &self,
-        agent_id: &AgentId,
-    ) -> Result<(), StorageError> {
-        let dedicated_id = format!("pool-agent-{}", agent_id.as_str());
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
-        tx.execute(
-            "UPDATE pool_members SET supported_models_json = '[]' WHERE pool_id = ?1",
-            params![dedicated_id],
-        )?;
-        tx.execute(
-            "DELETE FROM pool_model_policies WHERE pool_id = ?1",
-            params![dedicated_id],
-        )?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub fn ensure_agent_dedicated_pool(
-        &self,
-        master_key: &[u8; 32],
-        agent_id: TargetAgentId,
-    ) -> Result<(String, StoredAgentBinding), StorageError> {
-        let agent_name = Self::builtin_agent_display_name(agent_id);
-        self.ensure_agent_dedicated_pool_for(master_key, &AgentId::from(agent_id), agent_name)
-    }
-
     fn builtin_agent_display_name(agent_id: TargetAgentId) -> &'static str {
         match agent_id {
             TargetAgentId::ClaudeDesktop => "ERR_POOL_AGENT_CLAUDE_DESKTOP",
@@ -1686,273 +1658,6 @@ impl QwitchDatabase {
             TargetAgentId::Zcode => "ZCode",
             TargetAgentId::Hermes => "Hermes Agent",
         }
-    }
-
-    /// 与 [`ensure_agent_dedicated_pool`] 相同，但接受开放 AgentId，
-    /// 供外部 Ingress 插件复用专属号池与模型方案能力。
-    fn ensure_agent_dedicated_pool_for(
-        &self,
-        master_key: &[u8; 32],
-        agent_id: &AgentId,
-        agent_name: &str,
-    ) -> Result<(String, StoredAgentBinding), StorageError> {
-        self.ensure_agent_dedicated_pool_for_inner(master_key, agent_id, agent_name, true)
-    }
-
-    fn ensure_agent_dedicated_pool_for_inner(
-        &self,
-        master_key: &[u8; 32],
-        agent_id: &AgentId,
-        agent_name: &str,
-        bind_if_unbound: bool,
-    ) -> Result<(String, StoredAgentBinding), StorageError> {
-        let dedicated_id = format!("pool-agent-{}", agent_id.as_str());
-        let pools = self.list_pools(master_key, &HashMap::new())?;
-        let stored_opt = self
-            .get_stored_agent_bindings()?
-            .into_iter()
-            .find(|b| b.agent_id == *agent_id);
-
-        if pools.iter().any(|p| p.id == dedicated_id) {
-            if !bind_if_unbound {
-                let binding = stored_opt.unwrap_or(StoredAgentBinding {
-                    agent_id: agent_id.clone(),
-                    mounted_pool_ids: Vec::new(),
-                    default_model_key: None,
-                    options: Default::default(),
-                    status: AgentBindingStatus::Unbound,
-                    last_hit_at: None,
-                });
-                return Ok((dedicated_id, binding));
-            }
-            let was_unbound = stored_opt
-                .as_ref()
-                .is_none_or(|b| b.mounted_pool_ids.is_empty());
-            let mut binding = stored_opt.unwrap_or(StoredAgentBinding {
-                agent_id: agent_id.clone(),
-                mounted_pool_ids: vec![dedicated_id.clone()],
-                default_model_key: None,
-                options: Default::default(),
-                status: AgentBindingStatus::Bound,
-                last_hit_at: None,
-            });
-            if was_unbound {
-                self.clear_agent_dedicated_pool_models_for(agent_id)?;
-                binding.default_model_key = None;
-            }
-            if binding.mounted_pool_ids != vec![dedicated_id.clone()] || was_unbound {
-                binding.mounted_pool_ids = vec![dedicated_id.clone()];
-                self.upsert_agent_binding(&binding)?;
-            }
-            return Ok((dedicated_id, binding));
-        }
-
-        let now = Utc::now().to_rfc3339();
-        let candidates = self.list_upstream_candidates(master_key)?;
-        let candidate_map: HashMap<String, UpstreamAccountCandidate> = candidates
-            .iter()
-            .map(|c| (c.account_id.clone(), c.clone()))
-            .collect();
-
-        let source_pool = stored_opt
-            .as_ref()
-            .and_then(|b| b.mounted_pool_ids.first())
-            .and_then(|pid| pools.iter().find(|p| &p.id == pid));
-
-        let strategy = source_pool
-            .map(|p| p.strategy)
-            .unwrap_or(PoolStrategy::Order);
-        let affinity_mode = source_pool
-            .map(|p| p.affinity_mode)
-            .unwrap_or(AffinityMode::AutoCache);
-        let skip_active = source_pool
-            .map(|p| p.skip_active_client_account)
-            .unwrap_or(true);
-        let cooldown_seconds = source_pool.map(|p| p.cooldown_seconds).unwrap_or(60);
-        let auto_401 = source_pool.map(|p| p.auto_refresh_on_401).unwrap_or(true);
-        let fallback_key = source_pool
-            .map(|p| p.fallback_api_key_enabled)
-            .unwrap_or(true);
-
-        let mut built_members: Vec<PoolMember> = Vec::new();
-        let mut seen_acc = HashSet::new();
-        if let Some(src) = source_pool {
-            let enabled_policies: HashSet<&str> = src
-                .model_policies
-                .iter()
-                .filter(|mp| mp.enabled)
-                .map(|mp| mp.model_id.as_str())
-                .collect();
-            for m in &src.members {
-                if !seen_acc.insert(m.account_id.clone()) {
-                    continue;
-                }
-                let scoped_models: Vec<String> = m
-                    .supported_models
-                    .iter()
-                    .filter(|mid| {
-                        enabled_policies.is_empty()
-                            || enabled_policies.contains(mid.as_str())
-                            || enabled_policies
-                                .contains(format_scoped_model_id(&m.tool_id, mid).as_str())
-                    })
-                    .map(|mid| {
-                        format_scoped_model_id(
-                            &m.tool_id,
-                            &normalize_canonical_model_id(&m.tool_id, split_scoped_model_id(mid).1),
-                        )
-                    })
-                    .collect();
-                let mut dedup_seen = HashSet::new();
-                let scoped_models: Vec<String> = scoped_models
-                    .into_iter()
-                    .filter(|s| dedup_seen.insert(s.clone()))
-                    .collect();
-                let mut cloned = m.clone();
-                cloned.id = format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]);
-                cloned.priority = built_members.len() + 1;
-                cloned.supported_models = scoped_models;
-                built_members.push(cloned);
-            }
-        }
-
-        // 补齐其他已授权可用账号，初始开放为空（待用户按工具勾选），确保同工具切主备无需先加池
-        for cand in &candidates {
-            if !seen_acc.insert(cand.account_id.clone()) {
-                continue;
-            }
-            built_members.push(PoolMember {
-                id: format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]),
-                account_id: cand.account_id.clone(),
-                tool_id: cand.tool_id.clone(),
-                label: cand.label.clone(),
-                uid_masked: cand.uid_masked.clone(),
-                supported_models: Vec::new(),
-                tier: if cand.tool_id == "custom_api_key" {
-                    MemberTier::T3Fallback
-                } else {
-                    MemberTier::T1Primary
-                },
-                channel: cand.channel,
-                enabled: true,
-                priority: built_members.len() + 1,
-                quota_percent: cand.quota_percent,
-                quota_text: cand.quota_text.clone(),
-                quota_sort_value: cand.quota_sort_value,
-                cooldown_until_ms: None,
-                is_active_on_client: cand.is_active_on_client,
-                account_status: Some(cand.account_status.clone()),
-                code_arts_mode: cand.code_arts_mode,
-                last_latency_ms: None,
-            });
-        }
-
-        let slug = agent_id.as_str().to_string();
-        let conn = self.conn();
-        let slug_in_use: bool = conn
-            .query_row(
-                "SELECT 1 FROM account_pools WHERE slug = ?1 AND id != ?2",
-                params![slug, dedicated_id],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-        let final_slug = if slug_in_use {
-            format!("{slug}-{}", &Uuid::new_v4().simple().to_string()[..4])
-        } else {
-            slug
-        };
-
-        let tx = conn.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO account_pools (
-                id, slug, name, description, scene_tag, strategy, affinity_mode,
-                skip_active_client_account, cooldown_seconds, auto_refresh_on_401,
-                fallback_api_key_enabled, enabled, today_requests, today_failovers,
-                cache_hit_rate, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, 0, 0, 0, ?12, ?12)",
-            params![
-                dedicated_id,
-                final_slug,
-                format!("ERR_POOL_AGENT_DEDICATED_NAME|{agent_name}"),
-                format!("ERR_POOL_AGENT_DEDICATED_DESC|{agent_name}"),
-                "ERR_POOL_AGENT_DEDICATED_SCENE",
-                strategy_to_str(strategy),
-                affinity_to_str(affinity_mode),
-                skip_active as i64,
-                cooldown_seconds.clamp(10, 86_400) as i64,
-                auto_401 as i64,
-                fallback_key as i64,
-                now
-            ],
-        )?;
-
-        for m in &built_members {
-            if !candidate_map.contains_key(&m.account_id) {
-                continue;
-            }
-            tx.execute(
-                "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled, last_latency_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    m.id,
-                    dedicated_id,
-                    m.account_id,
-                    serde_json::to_string(&m.supported_models)?,
-                    m.tier.as_str(),
-                    m.priority as i64,
-                    m.enabled as i64,
-                    m.last_latency_ms.map(|v| v as i64)
-                ],
-            )?;
-        }
-        Self::resync_pool_policies_locked(&tx, &dedicated_id)?;
-        tx.commit()?;
-        drop(conn);
-
-        let mut next_default_key = stored_opt
-            .as_ref()
-            .and_then(|b| b.default_model_key.clone());
-        if let Some(dk) = next_default_key.as_deref() {
-            if let Some((_, raw_mid)) = dk.split_once("::") {
-                if let Some(src) = source_pool {
-                    let (_, bare) = split_scoped_model_id(raw_mid);
-                    if let Some(m) = src.members.iter().find(|mb| {
-                        mb.supported_models
-                            .iter()
-                            .any(|s| s == raw_mid || split_scoped_model_id(s).1 == bare)
-                    }) {
-                        next_default_key = Some(format!(
-                            "{dedicated_id}::{}",
-                            format_scoped_model_id(&m.tool_id, bare)
-                        ));
-                    }
-                }
-            }
-        }
-
-        if !bind_if_unbound {
-            let binding = stored_opt.unwrap_or(StoredAgentBinding {
-                agent_id: agent_id.clone(),
-                mounted_pool_ids: Vec::new(),
-                default_model_key: None,
-                options: Default::default(),
-                status: AgentBindingStatus::Unbound,
-                last_hit_at: None,
-            });
-            return Ok((dedicated_id, binding));
-        }
-
-        let binding = StoredAgentBinding {
-            agent_id: agent_id.clone(),
-            mounted_pool_ids: vec![dedicated_id.clone()],
-            default_model_key: next_default_key,
-            options: stored_opt.map(|b| b.options).unwrap_or_default(),
-            status: AgentBindingStatus::Bound,
-            last_hit_at: None,
-        };
-        self.upsert_agent_binding(&binding)?;
-        Ok((dedicated_id, binding))
     }
 
     pub fn set_pool_tool_models_with_reenable(
@@ -2617,6 +2322,301 @@ impl QwitchDatabase {
 
 #[cfg(test)]
 impl QwitchDatabase {
+    fn clear_agent_dedicated_pool_models_for(
+        &self,
+        agent_id: &AgentId,
+    ) -> Result<(), StorageError> {
+        let dedicated_id = format!("pool-agent-{}", agent_id.as_str());
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE pool_members SET supported_models_json = '[]' WHERE pool_id = ?1",
+            params![dedicated_id],
+        )?;
+        tx.execute(
+            "DELETE FROM pool_model_policies WHERE pool_id = ?1",
+            params![dedicated_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn ensure_agent_dedicated_pool(
+        &self,
+        master_key: &[u8; 32],
+        agent_id: TargetAgentId,
+    ) -> Result<(String, StoredAgentBinding), StorageError> {
+        let agent_name = Self::builtin_agent_display_name(agent_id);
+        self.ensure_agent_dedicated_pool_for(master_key, &AgentId::from(agent_id), agent_name)
+    }
+
+    /// 与 [`ensure_agent_dedicated_pool`] 相同，但接受开放 AgentId，
+    /// 供外部 Ingress 插件复用专属号池与模型方案能力。
+    fn ensure_agent_dedicated_pool_for(
+        &self,
+        master_key: &[u8; 32],
+        agent_id: &AgentId,
+        agent_name: &str,
+    ) -> Result<(String, StoredAgentBinding), StorageError> {
+        self.ensure_agent_dedicated_pool_for_inner(master_key, agent_id, agent_name, true)
+    }
+
+    fn ensure_agent_dedicated_pool_for_inner(
+        &self,
+        master_key: &[u8; 32],
+        agent_id: &AgentId,
+        agent_name: &str,
+        bind_if_unbound: bool,
+    ) -> Result<(String, StoredAgentBinding), StorageError> {
+        let dedicated_id = format!("pool-agent-{}", agent_id.as_str());
+        let pools = self.list_pools(master_key, &HashMap::new())?;
+        let stored_opt = self
+            .get_stored_agent_bindings()?
+            .into_iter()
+            .find(|b| b.agent_id == *agent_id);
+
+        if pools.iter().any(|p| p.id == dedicated_id) {
+            if !bind_if_unbound {
+                let binding = stored_opt.unwrap_or(StoredAgentBinding {
+                    agent_id: agent_id.clone(),
+                    mounted_pool_ids: Vec::new(),
+                    default_model_key: None,
+                    options: Default::default(),
+                    status: AgentBindingStatus::Unbound,
+                    last_hit_at: None,
+                });
+                return Ok((dedicated_id, binding));
+            }
+            let was_unbound = stored_opt
+                .as_ref()
+                .is_none_or(|b| b.mounted_pool_ids.is_empty());
+            let mut binding = stored_opt.unwrap_or(StoredAgentBinding {
+                agent_id: agent_id.clone(),
+                mounted_pool_ids: vec![dedicated_id.clone()],
+                default_model_key: None,
+                options: Default::default(),
+                status: AgentBindingStatus::Bound,
+                last_hit_at: None,
+            });
+            if was_unbound {
+                self.clear_agent_dedicated_pool_models_for(agent_id)?;
+                binding.default_model_key = None;
+            }
+            if binding.mounted_pool_ids != vec![dedicated_id.clone()] || was_unbound {
+                binding.mounted_pool_ids = vec![dedicated_id.clone()];
+                self.upsert_agent_binding(&binding)?;
+            }
+            return Ok((dedicated_id, binding));
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let candidates = self.list_upstream_candidates(master_key)?;
+        let candidate_map: HashMap<String, UpstreamAccountCandidate> = candidates
+            .iter()
+            .map(|c| (c.account_id.clone(), c.clone()))
+            .collect();
+
+        let source_pool = stored_opt
+            .as_ref()
+            .and_then(|b| b.mounted_pool_ids.first())
+            .and_then(|pid| pools.iter().find(|p| &p.id == pid));
+
+        let strategy = source_pool
+            .map(|p| p.strategy)
+            .unwrap_or(PoolStrategy::Order);
+        let affinity_mode = source_pool
+            .map(|p| p.affinity_mode)
+            .unwrap_or(AffinityMode::AutoCache);
+        let skip_active = source_pool
+            .map(|p| p.skip_active_client_account)
+            .unwrap_or(true);
+        let cooldown_seconds = source_pool.map(|p| p.cooldown_seconds).unwrap_or(60);
+        let auto_401 = source_pool.map(|p| p.auto_refresh_on_401).unwrap_or(true);
+        let fallback_key = source_pool
+            .map(|p| p.fallback_api_key_enabled)
+            .unwrap_or(true);
+
+        let mut built_members: Vec<PoolMember> = Vec::new();
+        let mut seen_acc = HashSet::new();
+        if let Some(src) = source_pool {
+            let enabled_policies: HashSet<&str> = src
+                .model_policies
+                .iter()
+                .filter(|mp| mp.enabled)
+                .map(|mp| mp.model_id.as_str())
+                .collect();
+            for m in &src.members {
+                if !seen_acc.insert(m.account_id.clone()) {
+                    continue;
+                }
+                let scoped_models: Vec<String> = m
+                    .supported_models
+                    .iter()
+                    .filter(|mid| {
+                        enabled_policies.is_empty()
+                            || enabled_policies.contains(mid.as_str())
+                            || enabled_policies
+                                .contains(format_scoped_model_id(&m.tool_id, mid).as_str())
+                    })
+                    .map(|mid| {
+                        format_scoped_model_id(
+                            &m.tool_id,
+                            &normalize_canonical_model_id(&m.tool_id, split_scoped_model_id(mid).1),
+                        )
+                    })
+                    .collect();
+                let mut dedup_seen = HashSet::new();
+                let scoped_models: Vec<String> = scoped_models
+                    .into_iter()
+                    .filter(|s| dedup_seen.insert(s.clone()))
+                    .collect();
+                let mut cloned = m.clone();
+                cloned.id = format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]);
+                cloned.priority = built_members.len() + 1;
+                cloned.supported_models = scoped_models;
+                built_members.push(cloned);
+            }
+        }
+
+        // 补齐其他已授权可用账号，初始开放为空（待用户按工具勾选），确保同工具切主备无需先加池
+        for cand in &candidates {
+            if !seen_acc.insert(cand.account_id.clone()) {
+                continue;
+            }
+            built_members.push(PoolMember {
+                id: format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]),
+                account_id: cand.account_id.clone(),
+                tool_id: cand.tool_id.clone(),
+                label: cand.label.clone(),
+                uid_masked: cand.uid_masked.clone(),
+                supported_models: Vec::new(),
+                tier: if cand.tool_id == "custom_api_key" {
+                    MemberTier::T3Fallback
+                } else {
+                    MemberTier::T1Primary
+                },
+                channel: cand.channel,
+                enabled: true,
+                priority: built_members.len() + 1,
+                quota_percent: cand.quota_percent,
+                quota_text: cand.quota_text.clone(),
+                quota_sort_value: cand.quota_sort_value,
+                cooldown_until_ms: None,
+                is_active_on_client: cand.is_active_on_client,
+                account_status: Some(cand.account_status.clone()),
+                code_arts_mode: cand.code_arts_mode,
+                last_latency_ms: None,
+            });
+        }
+
+        let slug = agent_id.as_str().to_string();
+        let conn = self.conn();
+        let slug_in_use: bool = conn
+            .query_row(
+                "SELECT 1 FROM account_pools WHERE slug = ?1 AND id != ?2",
+                params![slug, dedicated_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        let final_slug = if slug_in_use {
+            format!("{slug}-{}", &Uuid::new_v4().simple().to_string()[..4])
+        } else {
+            slug
+        };
+
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO account_pools (
+                id, slug, name, description, scene_tag, strategy, affinity_mode,
+                skip_active_client_account, cooldown_seconds, auto_refresh_on_401,
+                fallback_api_key_enabled, enabled, today_requests, today_failovers,
+                cache_hit_rate, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, 0, 0, 0, ?12, ?12)",
+            params![
+                dedicated_id,
+                final_slug,
+                format!("ERR_POOL_AGENT_DEDICATED_NAME|{agent_name}"),
+                format!("ERR_POOL_AGENT_DEDICATED_DESC|{agent_name}"),
+                "ERR_POOL_AGENT_DEDICATED_SCENE",
+                strategy_to_str(strategy),
+                affinity_to_str(affinity_mode),
+                skip_active as i64,
+                cooldown_seconds.clamp(10, 86_400) as i64,
+                auto_401 as i64,
+                fallback_key as i64,
+                now
+            ],
+        )?;
+
+        for m in &built_members {
+            if !candidate_map.contains_key(&m.account_id) {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled, last_latency_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    m.id,
+                    dedicated_id,
+                    m.account_id,
+                    serde_json::to_string(&m.supported_models)?,
+                    m.tier.as_str(),
+                    m.priority as i64,
+                    m.enabled as i64,
+                    m.last_latency_ms.map(|v| v as i64)
+                ],
+            )?;
+        }
+        Self::resync_pool_policies_locked(&tx, &dedicated_id)?;
+        tx.commit()?;
+        drop(conn);
+
+        let mut next_default_key = stored_opt
+            .as_ref()
+            .and_then(|b| b.default_model_key.clone());
+        if let Some(dk) = next_default_key.as_deref() {
+            if let Some((_, raw_mid)) = dk.split_once("::") {
+                if let Some(src) = source_pool {
+                    let (_, bare) = split_scoped_model_id(raw_mid);
+                    if let Some(m) = src.members.iter().find(|mb| {
+                        mb.supported_models
+                            .iter()
+                            .any(|s| s == raw_mid || split_scoped_model_id(s).1 == bare)
+                    }) {
+                        next_default_key = Some(format!(
+                            "{dedicated_id}::{}",
+                            format_scoped_model_id(&m.tool_id, bare)
+                        ));
+                    }
+                }
+            }
+        }
+
+        if !bind_if_unbound {
+            let binding = stored_opt.unwrap_or(StoredAgentBinding {
+                agent_id: agent_id.clone(),
+                mounted_pool_ids: Vec::new(),
+                default_model_key: None,
+                options: Default::default(),
+                status: AgentBindingStatus::Unbound,
+                last_hit_at: None,
+            });
+            return Ok((dedicated_id, binding));
+        }
+
+        let binding = StoredAgentBinding {
+            agent_id: agent_id.clone(),
+            mounted_pool_ids: vec![dedicated_id.clone()],
+            default_model_key: next_default_key,
+            options: stored_opt.map(|b| b.options).unwrap_or_default(),
+            status: AgentBindingStatus::Bound,
+            last_hit_at: None,
+        };
+        self.upsert_agent_binding(&binding)?;
+        Ok((dedicated_id, binding))
+    }
+
     pub fn detect_codearts_auth_mode(&self, account_id: &str) -> CodeArtsAuthMode {
         let conn = self.conn();
         let mode: Option<String> = conn

@@ -5,6 +5,7 @@ pub mod discoverer;
 pub mod egress;
 pub mod manifest;
 pub mod paths;
+pub(crate) mod protocol;
 
 use super::{catalog_option, Provider};
 use crate::domain::{UpstreamChannel, UpstreamModelOption};

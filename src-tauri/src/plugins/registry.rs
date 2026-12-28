@@ -534,6 +534,9 @@ impl PluginRegistry {
         pinned_hash: Option<String>,
     ) -> bool {
         let id = adapter.manifest().id.clone();
+        if !crate::plugins::manifest::is_valid_plugin_id(&id) {
+            return false;
+        }
         if self.records.contains_key(&id) {
             // 已有 v2 记录（内置或外部插件），只补挂 adapter，不重复迁移。
             self.register_tool_adapter(&id, adapter);
@@ -784,6 +787,7 @@ impl PluginRegistry {
             .get(&id)
             .is_some_and(|r| r.source == PluginSource::Builtin);
         let previous = self.registered_egress.remove(&id);
+        let new_is_ingress = manifest.kind == PluginKind::Ingress;
         self.records.insert(
             id.clone(),
             PluginRecord {
@@ -799,9 +803,9 @@ impl PluginRegistry {
         if let Some(mut entry) = previous {
             entry.manifest = self.records.get(&id).map(|r| r.manifest.clone());
             entry.transport = None;
-            if !prev_was_builtin {
+            entry.discoverer = None;
+            if !prev_was_builtin || new_is_ingress {
                 entry.adapter = None;
-                entry.discoverer = None;
             }
             self.registered_egress.insert(id, entry);
         }

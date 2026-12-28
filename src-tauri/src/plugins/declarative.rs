@@ -596,6 +596,7 @@ impl DeclarativeIngressPlugin {
         host: &str,
         port: u16,
         base_dir_override: Option<&Path>,
+        running_snapshot: Option<&str>,
     ) -> AgentBinding {
         let (before_snippet, after_snippet) = self.snippet_pair(
             &stored.mounted_pool_ids,
@@ -605,15 +606,37 @@ impl DeclarativeIngressPlugin {
             port,
             base_dir_override,
         );
-        let drift_reason = self.check_drift(port, base_dir_override);
-        let status = if stored.mounted_pool_ids.is_empty() {
-            AgentBindingStatus::Unbound
-        } else if drift_reason.is_some() {
-            AgentBindingStatus::Drifted
+        let plan_empty = !stored.mounted_pool_ids.is_empty()
+            && stored
+                .mounted_pool_ids
+                .iter()
+                .any(|pid| all_pools.iter().any(|p| p.id == *pid))
+            && crate::domain::compute_ingress_exposed_models(
+                Some(&stored.agent_id),
+                &stored.mounted_pool_ids,
+                stored.default_model_key.as_deref(),
+                all_pools,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .is_empty();
+        let (status, drift_reason) = if stored.mounted_pool_ids.is_empty() {
+            (AgentBindingStatus::Unbound, None)
+        } else if plan_empty {
+            (AgentBindingStatus::PausedEmptyPlan, None)
         } else {
-            stored.status
+            let drift = self.check_drift(port, base_dir_override);
+            if drift.is_some() {
+                (AgentBindingStatus::Drifted, drift)
+            } else {
+                (stored.status, None)
+            }
         };
-        let snapshot = crate::agent_wiring::take_process_snapshot();
+        let owned_snapshot = if running_snapshot.is_none() {
+            crate::agent_wiring::take_process_snapshot()
+        } else {
+            None
+        };
+        let eff_snapshot = running_snapshot.or(owned_snapshot.as_deref());
         AgentBinding {
             agent_id: stored.agent_id.clone(),
             name: self.name.clone(),
@@ -624,9 +647,7 @@ impl DeclarativeIngressPlugin {
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default(),
             installed: self.detect(base_dir_override).installed,
-            running: snapshot
-                .as_deref()
-                .is_some_and(|s| self.is_running_in_snapshot(s)),
+            running: eff_snapshot.is_some_and(|s| self.is_running_in_snapshot(s)),
             version: "declarative".into(),
             status,
             mounted_pool_ids: stored.mounted_pool_ids.clone(),
@@ -703,7 +724,27 @@ impl IngressPlugin for DeclarativeIngressPlugin {
         _global_proxy_detected: bool,
         base_dir_override: Option<&Path>,
     ) -> AgentBinding {
-        self.build_binding_dto(stored, all_pools, host, port, base_dir_override)
+        self.build_binding_dto(stored, all_pools, host, port, base_dir_override, None)
+    }
+
+    fn binding_dto_with_snapshot(
+        &self,
+        stored: &StoredAgentBinding,
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+        _global_proxy_detected: bool,
+        base_dir_override: Option<&Path>,
+        running_snapshot: Option<&str>,
+    ) -> AgentBinding {
+        self.build_binding_dto(
+            stored,
+            all_pools,
+            host,
+            port,
+            base_dir_override,
+            running_snapshot,
+        )
     }
 
     fn apply_wiring(
@@ -753,17 +794,23 @@ impl IngressPlugin for DeclarativeIngressPlugin {
         }
 
         let snapshot = crate::agent_wiring::take_process_snapshot();
-        let running_pids = snapshot
-            .as_deref()
-            .map(|s| self.pids_in_snapshot(s))
-            .unwrap_or_default();
         let mut stored_options = options.clone();
-        let status = if running_pids.is_empty() {
-            stored_options.pending_restart_pids = None;
-            AgentBindingStatus::Bound
-        } else {
-            stored_options.pending_restart_pids = Some(running_pids);
-            AgentBindingStatus::NeedsRestart
+        let status = match snapshot.as_deref() {
+            Some(s) => {
+                let running_pids = self.pids_in_snapshot(s);
+                if running_pids.is_empty() {
+                    stored_options.pending_restart_pids = None;
+                    AgentBindingStatus::Bound
+                } else {
+                    stored_options.pending_restart_pids = Some(running_pids);
+                    AgentBindingStatus::NeedsRestart
+                }
+            }
+            None => {
+                // 快照采集失败：保守标记待重启，与 common::apply_agent_wiring 对齐。
+                stored_options.pending_restart_pids = None;
+                AgentBindingStatus::NeedsRestart
+            }
         };
         let stored = StoredAgentBinding {
             agent_id: AgentId::new(&self.id)?,
@@ -775,7 +822,14 @@ impl IngressPlugin for DeclarativeIngressPlugin {
         };
         db.upsert_agent_binding(&stored)
             .map_err(|e| e.to_string())?;
-        Ok(self.build_binding_dto(&stored, all_pools, host, port, base_dir_override))
+        Ok(self.build_binding_dto(
+            &stored,
+            all_pools,
+            host,
+            port,
+            base_dir_override,
+            snapshot.as_deref(),
+        ))
     }
 
     fn clear_wiring(
@@ -825,7 +879,7 @@ impl IngressPlugin for DeclarativeIngressPlugin {
         };
         db.upsert_agent_binding(&stored)
             .map_err(|e| e.to_string())?;
-        Ok(self.build_binding_dto(&stored, all_pools, host, port, base_dir_override))
+        Ok(self.build_binding_dto(&stored, all_pools, host, port, base_dir_override, None))
     }
 
     fn unbind_and_restore(
@@ -889,7 +943,7 @@ impl IngressPlugin for DeclarativeIngressPlugin {
         };
         db.upsert_agent_binding(&stored)
             .map_err(|e| e.to_string())?;
-        Ok(self.build_binding_dto(&stored, all_pools, host, port, base_dir_override))
+        Ok(self.build_binding_dto(&stored, all_pools, host, port, base_dir_override, None))
     }
 
     fn restart_client(&self, _options: &AgentBindingOptions) -> Result<String, String> {

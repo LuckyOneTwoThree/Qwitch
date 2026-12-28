@@ -109,15 +109,6 @@ pub struct BridgeMatrix {
     routes: HashMap<(WireProtocolKind, WireProtocolKind), BridgeSupport>,
 }
 
-fn proto_key(p: WireProtocolKind) -> u8 {
-    match p {
-        WireProtocolKind::OpenaiChat => 0,
-        WireProtocolKind::AnthropicMessages => 1,
-        WireProtocolKind::OpenaiResponses => 2,
-    }
-}
-
-/// 包装 HashMap<(u8, u8)> 以便无需为 WireProtocolKind 强加 Hash trait。
 impl BridgeMatrix {
     pub fn empty() -> Self {
         Self {
@@ -134,7 +125,6 @@ impl BridgeMatrix {
     }
 
     pub fn get(&self, from: WireProtocolKind, to: WireProtocolKind) -> Option<&BridgeSupport> {
-        let _ = proto_key(from);
         self.routes.get(&(from, to))
     }
 

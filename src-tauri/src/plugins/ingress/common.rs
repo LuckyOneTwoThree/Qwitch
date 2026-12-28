@@ -101,6 +101,24 @@ pub(crate) fn client_reasoning_levels(m: &AgentExposedModel) -> Vec<&'static str
             }
             return levels;
         }
+        // 外部插件若在 manifest 中声明了 reasoningEfforts，按声明收敛档位。
+        if let Some(declared) = crate::plugins::global_registry_snapshot()
+            .and_then(|s| s.record(tool_id).cloned())
+            .filter(|r| r.source == crate::plugins::manifest::PluginSource::External)
+            .and_then(|r| r.manifest.reasoning_efforts)
+        {
+            return declared
+                .into_iter()
+                .filter_map(|lvl| match lvl.trim().to_ascii_lowercase().as_str() {
+                    "low" | "light" => Some("low"),
+                    "medium" => Some("medium"),
+                    "high" => Some("high"),
+                    "xhigh" | "x_high" | "extra_high" => Some("xhigh"),
+                    "max" | "ultra" => Some("max"),
+                    _ => None,
+                })
+                .collect();
+        }
     }
     vec!["low", "medium", "high", "xhigh", "max"]
 }
@@ -1593,13 +1611,14 @@ pub fn inspect_all_agent_bindings(
                     status: AgentBindingStatus::Unbound,
                     last_hit_at: None,
                 });
-            out.push(plugin.binding_dto(
+            out.push(plugin.binding_dto_with_snapshot(
                 &stored,
                 all_pools,
                 host,
                 port,
                 global_proxy,
                 base_dir_override,
+                snapshot.as_deref(),
             ));
         }
     }
@@ -1661,6 +1680,10 @@ pub fn apply_agent_wiring(
             sweep_stale_qwitch_tmp_files(dir);
         }
     }
+    let had_existing_stash = db
+        .get_agent_stashes(master_key, agent_id.as_str())
+        .map(|list| !list.is_empty())
+        .unwrap_or(false);
     stash_original_files(db, master_key, agent_id, &paths.files)?;
 
     let exposed = compute_agent_exposed_models(
@@ -1730,6 +1753,9 @@ pub fn apply_agent_wiring(
                     let _ = std::fs::remove_file(p);
                 }
             }
+        }
+        if !had_existing_stash {
+            let _ = db.delete_agent_stashes(agent_id.as_str());
         }
         return Err(format!("ERR_INGRESS_WRITE_CONFIG_ROLLED_BACK|{e}"));
     }

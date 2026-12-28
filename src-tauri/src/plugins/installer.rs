@@ -936,6 +936,8 @@ pub fn scan_external_plugins_v2_with_skips(data_dir: &Path) -> ExternalPluginSca
     let mut out = Vec::new();
     let mut skipped = Vec::new();
     let mut unknown_fields = Vec::new();
+    let mut seen_slugs: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     for dir in dirs {
         let Some(dir_name) = dir.file_name().and_then(|n| n.to_str()) else {
             continue;
@@ -943,6 +945,21 @@ pub fn scan_external_plugins_v2_with_skips(data_dir: &Path) -> ExternalPluginSca
         match validate_plugin_dir_with_warnings(&dir) {
             Ok((manifest, hash, fields)) => {
                 if manifest.id == dir_name {
+                    let slug = manifest.id.replace('_', "-");
+                    if let Some(existing_id) = seen_slugs.get(&slug) {
+                        eprintln!(
+                            "[Qwitch] 跳过外部插件目录 {dir:?}: 与 `{existing_id}` 令牌 slug 冲突"
+                        );
+                        skipped.push(SkippedPluginDir {
+                            dir_name: dir_name.to_string(),
+                            reason: format!(
+                                "ERR_PLUGIN_ID_TOKEN_CONFLICT|{} / {existing_id}",
+                                manifest.id
+                            ),
+                        });
+                        continue;
+                    }
+                    seen_slugs.insert(slug, manifest.id.clone());
                     if !fields.is_empty() {
                         unknown_fields.push(UnknownFieldWarning {
                             plugin_id: manifest.id.clone(),

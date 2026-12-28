@@ -206,11 +206,12 @@ fn declared_capabilities(tool_id: &str) -> Option<EgressAccountCapabilities> {
         if disabled {
             return None;
         }
-        if let Some(profile) = snapshot
-            .record(key)
-            .and_then(|rec| rec.manifest.egress_profile.as_ref())
-        {
-            return Some(profile.account_capabilities.clone());
+        if let Some(rec) = snapshot.record(key) {
+            return rec
+                .manifest
+                .egress_profile
+                .as_ref()
+                .map(|profile| profile.account_capabilities.clone());
         }
     }
     builtin_capabilities().get(key).cloned()

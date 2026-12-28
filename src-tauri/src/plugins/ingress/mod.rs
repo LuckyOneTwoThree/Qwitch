@@ -61,6 +61,28 @@ pub trait IngressPlugin: Send + Sync {
         base_dir_override: Option<&Path>,
     ) -> AgentBinding;
 
+    /// 与 [`Self::binding_dto`] 相同，但允许调用方复用已采集的进程快照，
+    /// 避免在批量列出绑定时为每个插件重复 spawn `pgrep` / `tasklist`。
+    fn binding_dto_with_snapshot(
+        &self,
+        stored: &crate::storage::pools::StoredAgentBinding,
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+        global_proxy_detected: bool,
+        base_dir_override: Option<&Path>,
+        _running_snapshot: Option<&str>,
+    ) -> AgentBinding {
+        self.binding_dto(
+            stored,
+            all_pools,
+            host,
+            port,
+            global_proxy_detected,
+            base_dir_override,
+        )
+    }
+
     fn apply_wiring(
         &self,
         db: &QwitchDatabase,

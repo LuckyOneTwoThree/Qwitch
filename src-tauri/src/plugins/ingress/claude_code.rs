@@ -270,13 +270,30 @@ impl ClaudeCodePlugin {
             &stored.options,
             false,
         );
-        let drift_reason = Self::check_drift(&stored.mounted_pool_ids, &settings_path, port);
-        let status = if stored.mounted_pool_ids.is_empty() {
-            AgentBindingStatus::Unbound
-        } else if drift_reason.is_some() {
-            AgentBindingStatus::Drifted
+        let plan_empty = !stored.mounted_pool_ids.is_empty()
+            && stored
+                .mounted_pool_ids
+                .iter()
+                .any(|pid| all_pools.iter().any(|p| p.id == *pid))
+            && crate::domain::compute_ingress_exposed_models(
+                Some(&stored.agent_id),
+                &stored.mounted_pool_ids,
+                stored.default_model_key.as_deref(),
+                all_pools,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .is_empty();
+        let (status, drift_reason) = if stored.mounted_pool_ids.is_empty() {
+            (AgentBindingStatus::Unbound, None)
+        } else if plan_empty {
+            (AgentBindingStatus::PausedEmptyPlan, None)
         } else {
-            stored.status
+            let drift = Self::check_drift(&stored.mounted_pool_ids, &settings_path, port);
+            if drift.is_some() {
+                (AgentBindingStatus::Drifted, drift)
+            } else {
+                (stored.status, None)
+            }
         };
         AgentBinding {
             agent_id: stored.agent_id.clone(),
@@ -404,6 +421,10 @@ impl IngressPlugin for ClaudeCodePlugin {
         let patched =
             Self::patch_settings_json(&raw_before, &base_url, &token, default_model.as_deref())?;
 
+        let had_existing_stash = db
+            .get_agent_stashes(master_key, AGENT_ID)
+            .map(|list| !list.is_empty())
+            .unwrap_or(false);
         db.save_agent_stash(
             master_key,
             AGENT_ID,
@@ -424,6 +445,9 @@ impl IngressPlugin for ClaudeCodePlugin {
                 let _ = write_private_file_atomic(&settings_path, &orig);
             } else {
                 let _ = std::fs::remove_file(&settings_path);
+            }
+            if !had_existing_stash {
+                let _ = db.delete_agent_stashes(AGENT_ID);
             }
             return Err(err);
         }

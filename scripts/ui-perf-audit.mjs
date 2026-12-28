@@ -159,10 +159,7 @@ function findUncoveredLightHover(code) {
     for (const [prop, pattern] of LIGHT_HOVER_PATTERNS) {
       const tokens = literal.match(pattern);
       if (!tokens) continue;
-      if (
-        literal.includes(`dark:hover:${prop}-`) ||
-        literal.includes(`dark:group-hover:${prop}-`)
-      ) {
+      if (literal.includes(`dark:hover:${prop}-`)) {
         continue;
       }
       missing.push(...tokens);
@@ -227,7 +224,7 @@ function findAllow(text, file, ruleId) {
  */
 function validateAllowTable() {
   const problems = [];
-  const ruleIds = new Set(RULES.map((r) => r.id));
+  const ruleIds = new Set([...RULES.map((r) => r.id), DARK_HOVER_RULE.id]);
   ALLOW.forEach((a, index) => {
     const label = `ALLOW[${index}]`;
     if (!a.why || !a.why.trim()) {
@@ -279,11 +276,19 @@ for (const file of scanned) {
   }
   for (const hit of findUncoveredLightHover(code)) {
     const lineText = code.split("\n")[hit.line - 1]?.trim() ?? "";
+    const text = `${hit.tokens.join(" ")}  ← ${lineText}`;
+    const allowIndex = findAllow(lineText, rel, DARK_HOVER_RULE.id);
+    if (allowIndex !== -1) {
+      if (VERBOSE) {
+        console.log(`  ✓ ${rel}:${hit.line}  [${DARK_HOVER_RULE.id} 例外] ${ALLOW[allowIndex].why}`);
+      }
+      continue;
+    }
     violations.push({
       rule: DARK_HOVER_RULE,
       rel,
       line: hit.line,
-      text: `${hit.tokens.join(" ")}  ← ${lineText}`,
+      text,
     });
   }
 }

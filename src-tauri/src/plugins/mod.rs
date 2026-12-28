@@ -181,8 +181,19 @@ mod e2e_tests {
         std::fs::create_dir_all(&tmp).unwrap();
 
         // 走真实安装路径：暂存 → 校验 → 落盘到 data_dir/plugins/<id>。
-        // 遍历仓库内全部样例：漏掉某个样例会让它的 schema 漂移逃过 Rust 侧校验。
-        for rel in ["ingress/qoder", "egress/codex-sub", "ingress/zed"] {
+        // 从 qwitch-plugins/registry.json 动态读取全部样例，新增插件自动纳入校验。
+        let registry_raw = std::fs::read_to_string(plugin_repo.join("registry.json")).unwrap();
+        let registry_json: serde_json::Value = serde_json::from_str(&registry_raw).unwrap();
+        let entries = registry_json
+            .get("plugins")
+            .and_then(serde_json::Value::as_array)
+            .expect("registry.json must contain plugins array");
+        assert!(
+            !entries.is_empty(),
+            "registry.json plugins must not be empty"
+        );
+        for entry in entries {
+            let rel = entry["path"].as_str().expect("plugin entry path");
             let staged = stage_dir_plugin(&plugin_repo.join(rel), &tmp, &HashSet::new()).unwrap();
             let committed = commit_staged_plugin(staged, &tmp).unwrap();
             assert!(
@@ -197,9 +208,10 @@ mod e2e_tests {
             .iter()
             .map(|(_, manifest, _)| manifest.id.clone())
             .collect();
-        assert!(ids.contains("qoder_ingress"), "应发现 qoder_ingress");
-        assert!(ids.contains("codex_sub_demo"), "应发现 codex_sub");
-        assert!(ids.contains("zed_ingress"), "应发现 zed_ingress");
+        for entry in entries {
+            let expected_id = entry["id"].as_str().expect("plugin entry id");
+            assert!(ids.contains(expected_id), "应发现 {expected_id}");
+        }
 
         // 注册到全新注册表：不重新编译即可出现在启用列表并提供 profile。
         let mut reg = PluginRegistry::new_with_builtins();

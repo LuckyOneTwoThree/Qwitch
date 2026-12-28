@@ -97,8 +97,20 @@ fn every_ipc_command_is_registered_manifested_and_allowed() {
 fn tray_capabilities_are_a_subset_of_registered_commands() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let registered = registered_commands(&read(root, "src/lib.rs"));
+    let default_raw = read(root, "capabilities/default.json");
+    let default_json: serde_json::Value =
+        serde_json::from_str(&default_raw).expect("default.json must be valid JSON");
+    let default_windows: Vec<&str> = default_json
+        .get("windows")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    assert!(
+        default_windows.contains(&"main") && default_windows.contains(&"tray"),
+        "capabilities/default.json 的 windows 必须同时覆盖 main 与 tray：{default_windows:?}"
+    );
     // default.json 同时覆盖 main 与 tray 窗口；tray.json 只保留托盘额外窗口权限。
-    let mut tray = allowed_commands(&read(root, "capabilities/default.json"));
+    let mut tray = allowed_commands(&default_raw);
     tray.extend(allowed_commands(&read(root, "capabilities/tray.json")));
     let unknown: Vec<_> = tray.difference(&registered).cloned().collect();
     assert!(

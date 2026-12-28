@@ -2,23 +2,20 @@
 // ERR_UNIFIED_* 由 src/i18n/unifiedErrors.ts 独立码表负责，不在此处校验。
 import fs from "node:fs";
 import path from "node:path";
+import { loadLocaleDictionary } from "./lib/i18n-dict.mjs";
 
 const root = process.cwd();
 const locales = ["zh-CN", "zh-TW", "en"];
 const dictionaries = new Map();
 
 for (const locale of locales) {
-  // 词典按域拆分成目录：把所有域文件拼起来扫，等价于原来的单文件大对象
-  const dir = path.join(root, "src/i18n/locales", locale);
-  const source = fs
-    .readdirSync(dir)
-    .filter((name) => name.endsWith(".ts"))
-    .sort()
-    .map((name) => fs.readFileSync(path.join(dir, name), "utf8"))
-    .join("\n");
-  const keys = new Set(
-    [...source.matchAll(/"err\.([a-z0-9_]+)"\s*:/g)].map((match) => match[1])
-  );
+  const dict = loadLocaleDictionary(root, locale);
+  const keys = new Set();
+  for (const key of dict.keys()) {
+    if (key.startsWith("err.")) {
+      keys.add(key.slice(4));
+    }
+  }
   dictionaries.set(locale, keys);
 }
 

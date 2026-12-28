@@ -12,7 +12,7 @@ const SENSITIVE_NEEDLES = [
   "set-cookie",
 ];
 
-const SENSITIVE_KEYS = [
+export const SENSITIVE_KEYS = [
   "access_token",
   "refresh_token",
   "id_token",
@@ -20,6 +20,9 @@ const SENSITIVE_KEYS = [
   "accessToken",
   "refreshToken",
   "sessionid",
+  "sid_tt",
+  "ttwid",
+  "uid_tt",
   "cookie",
   "Cookie",
   "authorization",
@@ -48,7 +51,8 @@ function escapeRe(value) {
 
 export function findSensitiveViolations(text) {
   const violations = [];
-  const lower = text.toLowerCase();
+  // 允许脱敏后的占位头 `Set-Cookie: REDACTED`，其余任何出现仍视为未脱敏泄露。
+  const lower = text.toLowerCase().replace(/set-cookie\s*:\s*redacted\b/g, "");
   for (const needle of SENSITIVE_NEEDLES) {
     if (lower.includes(needle)) {
       violations.push(`疑似含敏感信息（${needle}）`);

@@ -10,7 +10,7 @@
  * 脱敏后若仍命中敏感模式会直接失败，避免把真实凭据带进仓库。
  */
 import { readFileSync, writeFileSync } from "node:fs";
-import { findSensitiveViolations } from "./lib/fixture-sanitize.mjs";
+import { SENSITIVE_KEYS, findSensitiveViolations } from "./lib/fixture-sanitize.mjs";
 
 const [, , input, output] = process.argv;
 if (!input || !output) {
@@ -19,34 +19,6 @@ if (!input || !output) {
 }
 
 let text = readFileSync(input, "utf8");
-
-const SENSITIVE_KEYS = [
-  "access_token",
-  "refresh_token",
-  "id_token",
-  "oauth_token",
-  "accessToken",
-  "refreshToken",
-  "sessionid",
-  "sid_tt",
-  "ttwid",
-  "uid_tt",
-  "cookie",
-  "Cookie",
-  "authorization",
-  "Authorization",
-  "api_key",
-  "apiKey",
-  "api-key",
-  "x-api-key",
-  "x-goog-api-key",
-  "OPENAI_API_KEY",
-  "openaiApiKey",
-  "openai_api_key",
-  "secret",
-  "password",
-  "token",
-];
 
 const ID_KEYS = [
   "conversation_id",

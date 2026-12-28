@@ -2036,7 +2036,8 @@ impl QwitchDatabase {
                              status = ?6, has_local_snapshot = ?7, has_api_token = ?8,
                              device_id_masked = ?9, device_type = ?10, encrypted_credential = ?11,
                              last_claimed_at = ?12, credential_expires_at = ?13, renewal_mode = ?14,
-                             updated_at = ?15, label_key = NULL, label_params_json = NULL
+                             updated_at = ?15, label_key = NULL, label_params_json = NULL,
+                             codearts_mode = ?16
                          WHERE id = ?1",
                         params![
                             eid,
@@ -2054,6 +2055,7 @@ impl QwitchDatabase {
                             credential_expires_at,
                             renewal_mode,
                             now,
+                            super::codearts_mode_from_envelope(&sanitized.envelope),
                         ],
                     )?;
                     account_id_map.insert(acc.id.clone(), eid);
@@ -2096,8 +2098,8 @@ impl QwitchDatabase {
                             is_active_on_client, has_local_snapshot, has_api_token,
                             device_id_masked, device_type, encrypted_credential,
                             last_claimed_at, created_at, updated_at,
-                            credential_expires_at, renewal_mode, account_name
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                            credential_expires_at, renewal_mode, account_name, codearts_mode
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                         params![
                             target_id,
                             acc.tool_id,
@@ -2118,6 +2120,7 @@ impl QwitchDatabase {
                             credential_expires_at,
                             renewal_mode,
                             acc.account_name,
+                            super::codearts_mode_from_envelope(&sanitized.envelope),
                         ],
                     )?;
                     account_id_map.insert(acc.id.clone(), target_id);

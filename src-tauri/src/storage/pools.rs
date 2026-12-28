@@ -265,31 +265,43 @@ pub(crate) fn attempts_json_for_storage(
 }
 
 impl QwitchDatabase {
-    pub fn detect_codearts_auth_mode(
-        &self,
-        master_key: &[u8; 32],
-        account_id: &str,
-    ) -> CodeArtsAuthMode {
-        let Ok((_, env)) = self.get_account_credential(master_key, account_id) else {
-            return CodeArtsAuthMode::ClientReadonly;
-        };
-        match &env.payload {
-            CredentialPayload::Token { extra, .. } => {
-                if extra.get("codearts_mode").map(String::as_str) == Some("isolated_oauth") {
-                    CodeArtsAuthMode::IsolatedOauth
-                } else {
-                    CodeArtsAuthMode::ClientReadonly
-                }
-            }
-            CredentialPayload::LocalSnapshot { files } => {
-                if files.contains_key("isolated_oauth.json") {
-                    CodeArtsAuthMode::IsolatedOauth
-                } else {
-                    CodeArtsAuthMode::ClientReadonly
-                }
-            }
-            CredentialPayload::Cookies { .. } => CodeArtsAuthMode::ClientReadonly,
+    pub fn detect_codearts_auth_mode(&self, account_id: &str) -> CodeArtsAuthMode {
+        let conn = self.conn();
+        let mode: Option<String> = conn
+            .query_row(
+                "SELECT codearts_mode FROM accounts WHERE id = ?1",
+                params![account_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        match mode.as_deref() {
+            Some("isolated_oauth") => CodeArtsAuthMode::IsolatedOauth,
+            _ => CodeArtsAuthMode::ClientReadonly,
         }
+    }
+
+    /// 一次性读取全部码道账号的鉴权模式缓存，避免逐账号查库/解密。
+    fn codearts_auth_modes(&self) -> Result<HashMap<String, CodeArtsAuthMode>, StorageError> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT id, codearts_mode FROM accounts WHERE tool_id = 'codearts'")?;
+        let rows = stmt.query_map([], |row| {
+            let id: String = row.get(0)?;
+            let mode: Option<String> = row.get(1)?;
+            Ok((id, mode))
+        })?;
+        let mut modes = HashMap::new();
+        for row in rows {
+            let (id, mode) = row?;
+            let parsed = match mode.as_deref() {
+                Some("isolated_oauth") => CodeArtsAuthMode::IsolatedOauth,
+                _ => CodeArtsAuthMode::ClientReadonly,
+            };
+            modes.insert(id, parsed);
+        }
+        Ok(modes)
     }
 
     pub fn authorize_codearts_isolated(
@@ -327,7 +339,7 @@ impl QwitchDatabase {
         let now = Utc::now().to_rfc3339();
         let conn = self.conn();
         conn.execute(
-            "UPDATE accounts SET encrypted_credential = ?1, is_active_on_client = 0, updated_at = ?2 WHERE id = ?3",
+            "UPDATE accounts SET encrypted_credential = ?1, is_active_on_client = 0, updated_at = ?2, codearts_mode = 'isolated_oauth' WHERE id = ?3",
             params![blob, now, account_id],
         )?;
         Ok(())
@@ -493,7 +505,7 @@ impl QwitchDatabase {
 
     pub fn list_upstream_candidates(
         &self,
-        master_key: &[u8; 32],
+        _master_key: &[u8; 32],
     ) -> Result<Vec<UpstreamAccountCandidate>, StorageError> {
         let accounts = self.list_accounts(None)?;
         let cached_map = self.load_cached_models_map().unwrap_or_default();
@@ -504,13 +516,18 @@ impl QwitchDatabase {
             .map(|p| (p.id.clone(), p))
             .collect();
         let mut tool_cache: HashMap<String, Vec<UpstreamModelOption>> = HashMap::new();
+        let codearts_modes = self.codearts_auth_modes().unwrap_or_default();
         let mut out = Vec::with_capacity(accounts.len());
         for acc in accounts {
             let (quota_percent, quota_text, quota_text_key, quota_text_params) =
                 format_quota_stats(&acc);
             let quota_sort = quota_sort_value(&acc);
             let code_arts_mode = if acc.tool_id == "codearts" {
-                Some(self.detect_codearts_auth_mode(master_key, &acc.id))
+                Some(
+                    *codearts_modes
+                        .get(&acc.id)
+                        .unwrap_or(&CodeArtsAuthMode::ClientReadonly),
+                )
             } else {
                 None
             };

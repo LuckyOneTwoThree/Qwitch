@@ -378,6 +378,9 @@ pub fn run() {
                 migration_warnings.push(i18n::MigrationWarning::LegacyPiiRedaction(e.to_string()));
             }
             let _ = db.backfill_account_names(&master_key);
+            if let Err(e) = db.backfill_codearts_modes(&master_key) {
+                runtime_log::error("startup", &format!("codearts mode backfill failed: {e}"));
+            }
             if let Ok(migrated) = db.migrate_legacy_custom_api_key(&master_key) {
                 if migrated > 0 {
                     eprintln!("Qwitch 已平滑迁移 {migrated} 个历史标准 API Key 至自定义 API 厂商");

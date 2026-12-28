@@ -1794,8 +1794,66 @@ fn codearts_oauth_reauth_marks_existing_local_snapshot_as_isolated() {
         other => panic!("期望保留快照形态，实际为 {other:?}"),
     }
     assert_eq!(
-        db.detect_codearts_auth_mode(&mk, &acc.id),
+        db.detect_codearts_auth_mode(&acc.id),
         crate::domain::CodeArtsAuthMode::IsolatedOauth
+    );
+}
+
+/// v7：码道鉴权模式缓存列在写入时落库，历史 NULL 行由启动回填恢复，
+/// 列表读取不再逐账号解密凭据。
+#[test]
+fn codearts_mode_cache_is_written_and_backfilled() {
+    let db = QwitchDatabase::open(&temp_db_path("codearts_mode_cache")).expect("open db");
+    let mk = [9u8; 32];
+    let uid = "c02b6539a92f4027bc7b95945aba38f7";
+
+    let mut extra = HashMap::new();
+    extra.insert("codearts_mode".to_string(), "isolated_oauth".to_string());
+    let isolated = CredentialEnvelope {
+        tool_id: "codearts".to_string(),
+        uid: uid.to_string(),
+        display_name: Some("码道".to_string()),
+        display_email: None,
+        payload: CredentialPayload::Token {
+            access_token: "t".to_string(),
+            refresh_token: None,
+            expires_at: None,
+            extra,
+        },
+    };
+    let acc = db.upsert_account(&mk, None, &isolated).expect("seed");
+    assert_eq!(
+        db.detect_codearts_auth_mode(&acc.id),
+        crate::domain::CodeArtsAuthMode::IsolatedOauth
+    );
+
+    // 模拟升级前旧行：缓存列为 NULL，回填后恢复为 isolated_oauth。
+    {
+        let conn = db.conn.lock().expect("lock");
+        conn.execute(
+            "UPDATE accounts SET codearts_mode = NULL WHERE id = ?1",
+            rusqlite::params![acc.id],
+        )
+        .expect("clear cache");
+    }
+    assert_eq!(
+        db.detect_codearts_auth_mode(&acc.id),
+        crate::domain::CodeArtsAuthMode::ClientReadonly
+    );
+    assert_eq!(db.backfill_codearts_modes(&mk).expect("backfill"), 1);
+    assert_eq!(
+        db.detect_codearts_auth_mode(&acc.id),
+        crate::domain::CodeArtsAuthMode::IsolatedOauth
+    );
+
+    let candidates = db.list_upstream_candidates(&mk).expect("candidates");
+    let candidate = candidates
+        .iter()
+        .find(|c| c.account_id == acc.id)
+        .expect("codearts candidate");
+    assert_eq!(
+        candidate.code_arts_mode,
+        Some(crate::domain::CodeArtsAuthMode::IsolatedOauth)
     );
 }
 

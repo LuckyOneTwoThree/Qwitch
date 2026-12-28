@@ -36,7 +36,7 @@ const ISOLATED_OAUTH_MARKER_FILE: &str = "isolated_oauth.json";
 ///  2. **降级保护**：版本高于本构建时拒绝打开，避免旧代码写坏新结构的数据；
 ///  3. **未来有序迁移的锚点**：新增表结构/索引/启动期数据迁移时 +1，并在此登记
 ///     对应步骤，不要再只靠「CREATE IF NOT EXISTS + 幂等加列」堆叠。
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 /// 升级前快照最多保留几份（按修改时间淘汰更旧的）。
 const SCHEMA_SNAPSHOT_KEEP: usize = 3;
 /// 快照文件名前缀，便于扫描与淘汰。
@@ -49,6 +49,29 @@ fn incoming_codearts_isolated(envelope: &CredentialEnvelope) -> bool {
         }
         _ => false,
     }
+}
+
+/// 从凭据内容推导码道鉴权模式，写入 `accounts.codearts_mode` 缓存列。
+///
+/// 非码道账号返回 `None`；码道账号返回 `isolated_oauth` 或 `client_readonly`。
+pub(super) fn codearts_mode_from_envelope(envelope: &CredentialEnvelope) -> Option<&'static str> {
+    if envelope.tool_id != "codearts" {
+        return None;
+    }
+    let isolated = match &envelope.payload {
+        CredentialPayload::Token { extra, .. } => {
+            extra.get(CODEARTS_MODE_EXTRA_KEY).map(String::as_str) == Some("isolated_oauth")
+        }
+        CredentialPayload::LocalSnapshot { files } => {
+            files.contains_key(ISOLATED_OAUTH_MARKER_FILE)
+        }
+        CredentialPayload::Cookies { .. } => false,
+    };
+    Some(if isolated {
+        "isolated_oauth"
+    } else {
+        "client_readonly"
+    })
 }
 
 /// 存储层错误。
@@ -254,6 +277,7 @@ impl QwitchDatabase {
             use std::os::unix::fs::OpenOptionsExt;
             let _ = std::fs::OpenOptions::new()
                 .create(true)
+                .truncate(false)
                 .write(true)
                 .mode(0o600)
                 .open(db_path);
@@ -425,6 +449,9 @@ impl QwitchDatabase {
         )?;
         exec_add_column(&conn, "ALTER TABLE accounts ADD COLUMN renewal_mode TEXT")?;
         exec_add_column(&conn, "ALTER TABLE accounts ADD COLUMN account_name TEXT")?;
+        // v7：码道鉴权模式缓存列（`isolated_oauth` / `client_readonly`），
+        // 避免每次构建候选账号时逐账号解密凭据；启动期由 `backfill_codearts_modes` 回填。
+        exec_add_column(&conn, "ALTER TABLE accounts ADD COLUMN codearts_mode TEXT")?;
         // 自动标签的结构化渲染键；自定义备注保持 label 原文，这两个字段为空。
         exec_add_column(&conn, "ALTER TABLE accounts ADD COLUMN label_key TEXT")?;
         exec_add_column(
@@ -749,6 +776,7 @@ impl QwitchDatabase {
                 } else {
                     "CASE WHEN status IN ('disabled', 'risk_paused', 'expired') THEN status ELSE 'active' END"
                 };
+                let codearts_mode = codearts_mode_from_envelope(&merged);
                 let update_sql = format!(
                     "UPDATE accounts
                      SET label = ?1, account_name = ?2, uid_masked = ?3, email_masked = ?4,
@@ -756,7 +784,8 @@ impl QwitchDatabase {
                          encrypted_credential = ?5, has_local_snapshot = ?6, has_api_token = ?7,
                          device_id_masked = ?8, device_type = ?9,
                          credential_expires_at = ?10, renewal_mode = ?11, updated_at = ?12,
-                         uid_hash = ?14, label_key = ?15, label_params_json = ?16
+                         uid_hash = ?14, label_key = ?15, label_params_json = ?16,
+                         codearts_mode = ?17
                      WHERE id = ?13"
                 );
                 // uid_hash 必须跟随合并后的权威 uid 同步刷新：否则某账号曾以 fallback UID 落库、
@@ -782,7 +811,8 @@ impl QwitchDatabase {
                         id,
                         merged_uid_hash,
                         label_key,
-                        label_params
+                        label_params,
+                        codearts_mode
                     ],
                 )?;
                 id
@@ -812,8 +842,8 @@ impl QwitchDatabase {
                         device_id_masked, device_type,
                         encrypted_credential, last_claimed_at,
                         credential_expires_at, renewal_mode, created_at, updated_at,
-                        label_key, label_params_json
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', 0, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14, ?15, ?15, ?16, ?17)",
+                        label_key, label_params_json, codearts_mode
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', 0, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14, ?15, ?15, ?16, ?17, ?18)",
                     params![
                         id,
                         envelope.tool_id,
@@ -831,7 +861,8 @@ impl QwitchDatabase {
                         renewal_mode,
                         now,
                         label_key,
-                        label_params
+                        label_params,
+                        codearts_mode_from_envelope(envelope)
                     ],
                 )?;
 
@@ -1063,8 +1094,8 @@ impl QwitchDatabase {
                  has_local_snapshot = ?7, has_api_token = ?8,
                  device_id_masked = ?9, device_type = ?10,
                  credential_expires_at = ?11, renewal_mode = ?12, updated_at = ?13,
-                 label_key = ?14, label_params_json = ?15
-             WHERE id = ?16"
+                 label_key = ?14, label_params_json = ?15, codearts_mode = ?16
+             WHERE id = ?17"
         );
         conn.execute(
             &update_sql,
@@ -1084,6 +1115,7 @@ impl QwitchDatabase {
                 now,
                 label_key,
                 label_params,
+                codearts_mode_from_envelope(&merged),
                 account_id
             ],
         )?;
@@ -1211,6 +1243,43 @@ impl QwitchDatabase {
                     updated += 1;
                 }
             }
+        }
+        Ok(updated)
+    }
+
+    /// v7 启动迁移：为历史码道账号回填 `codearts_mode` 缓存列。
+    ///
+    /// 只处理 `codearts_mode IS NULL` 的码道行；解密失败的行保持 NULL，
+    /// 读取侧按 `client_readonly` 兜底，下次启动继续重试。
+    pub fn backfill_codearts_modes(&self, master_key: &[u8; 32]) -> Result<usize, StorageError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, encrypted_credential FROM accounts
+             WHERE tool_id = 'codearts' AND codearts_mode IS NULL",
+        )?;
+        let rows: Vec<(String, Vec<u8>)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .filter_map(Result::ok)
+            .collect();
+        drop(stmt);
+
+        let mut updated = 0usize;
+        for (id, blob) in rows {
+            let Ok(env) = crypto::decrypt_credential(
+                master_key,
+                &crypto::credential_aad("codearts", &id),
+                &blob,
+            ) else {
+                continue;
+            };
+            let Some(mode) = codearts_mode_from_envelope(&env) else {
+                continue;
+            };
+            conn.execute(
+                "UPDATE accounts SET codearts_mode = ?1 WHERE id = ?2",
+                params![mode, id],
+            )?;
+            updated += 1;
         }
         Ok(updated)
     }

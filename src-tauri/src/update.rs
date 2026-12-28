@@ -493,12 +493,16 @@ pub async fn check_app_update() -> Result<AppUpdateInfo, String> {
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-async fn verify_checksum_digest(
+fn update_staging_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("updates")
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+async fn fetch_expected_checksum(
     client: &reqwest::Client,
     checksums_url: &str,
     file_name: &str,
-    actual_hex: &str,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let url = validate_official_repo_url(checksums_url)?;
     let response = client
         .get(url)
@@ -524,38 +528,54 @@ async fn verify_checksum_digest(
     }
     let text = String::from_utf8(raw_checksums)
         .map_err(|e| format!("ERR_UPDATE_CHECKSUM_NOT_UTF8|{e}"))?;
-    let expected = parse_checksum(&text, file_name)
-        .ok_or_else(|| "ERR_UPDATE_CHECKSUM_RECORD_MISSING".to_string())?;
-    if !actual_hex.eq_ignore_ascii_case(&expected) {
-        return Err("ERR_UPDATE_SHA256_MISMATCH".into());
-    }
-    Ok(())
+    parse_checksum(&text, file_name).ok_or_else(|| "ERR_UPDATE_CHECKSUM_RECORD_MISSING".to_string())
 }
 
-/// 清理上次自动更新遗留的临时安装包。
+#[cfg(target_os = "windows")]
+fn hash_file_sha256_hex(path: &std::path::Path) -> Result<String, String> {
+    use std::io::Read;
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("ERR_UPDATE_INSTALLER_READ_FAILED|{e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("ERR_UPDATE_INSTALLER_READ_FAILED|{e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// 清理上次自动更新遗留的临时安装包（兼容清理私有 updates 目录与旧版 %TEMP% 残留）。
 ///
 /// 进程拉起安装器后会在 900ms 内退出，此时安装包仍被安装器占用，不能立即删除；
-/// 下次检查更新时顺手清掉 24 小时前的残留，避免 `%TEMP%` 长期堆积 200 MiB 级文件。
+/// 下次更新时顺手清掉 24 小时前的残留，避免长期堆积 200 MiB 级文件。
 #[cfg(target_os = "windows")]
-fn clean_stale_update_files() {
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
-        return;
-    };
+fn clean_stale_update_files(staging_dir: &std::path::Path) {
     let now = std::time::SystemTime::now();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if !name.starts_with("qwitch-update-") {
+    for dir in [staging_dir, std::env::temp_dir().as_path()] {
+        let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
-        }
-        let stale = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|modified| now.duration_since(modified).ok())
-            .is_some_and(|age| age.as_secs() > 24 * 60 * 60);
-        if stale {
-            let _ = std::fs::remove_file(entry.path());
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if !name.starts_with("qwitch-update-") {
+                continue;
+            }
+            let stale = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age.as_secs() > 24 * 60 * 60);
+            if stale {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
 }
@@ -604,12 +624,13 @@ pub async fn download_and_install_update(
         let checksums_url =
             checksums_url.ok_or_else(|| "ERR_UPDATE_SHA256SUMS_MISSING".to_string())?;
 
+        let api_client = build_client(20)?;
         let client = build_download_client()?;
         let url = validate_official_repo_url(&asset_url)?;
 
         // 安装前重新确认「目标确实是当前最新版本」：阻断降级安装与跨版本替换。
-        // 复用与 check_app_update 相同的取最新版本逻辑（API 优先，限流时降级跳转）。
-        let latest = match fetch_release_via_api(&client).await {
+        // API 调用使用专用客户端（download client 的重定向白名单不含 api.github.com）。
+        let latest = match fetch_release_via_api(&api_client).await {
             Ok(info) => info,
             Err(api_err) => {
                 let no_redirect_client = build_client_no_redirect(20)?;
@@ -627,6 +648,9 @@ pub async fn download_and_install_update(
             &asset_url,
             Some(&checksums_url),
         )?;
+
+        // 先下载并解析期望 SHA256，再下载大安装包，避免缺失/异常校验和浪费带宽或留下落盘窗口。
+        let expected_hex = fetch_expected_checksum(&client, &checksums_url, &file_name).await?;
 
         let mut response = client
             .get(url)
@@ -647,7 +671,7 @@ pub async fn download_and_install_update(
         validate_github_url(response.url().as_str())?;
 
         // 临时安装包名做字符白名单净化：`file_name` 来自更新元数据，保留扩展名（安装器可能依赖），
-        // 其余字符一律替换为 `_`；UAC 提权兜底直接走 Win32 ShellExecuteW("runas")。
+        // 其余字符一律替换为 `_`；落盘到应用私有数据目录 `updates/` 并使用 create_new 避免共享 %TEMP% 覆盖。
         let safe_name: String = file_name
             .chars()
             .map(|c| {
@@ -663,14 +687,26 @@ pub async fn download_and_install_update(
         } else {
             safe_name
         };
-        let _ = tokio::task::spawn_blocking(clean_stale_update_files).await;
-        let path = std::env::temp_dir().join(format!(
+        let data_dir =
+            crate::platform::PlatformHost::qwitch_data_dir(&crate::platform::NativePlatformHost)
+                .map_err(|e| format!("ERR_UPDATE_TEMP_WRITE_FAILED|{e}"))?;
+        let staging_dir = update_staging_dir(&data_dir);
+        tokio::fs::create_dir_all(&staging_dir)
+            .await
+            .map_err(|e| format!("ERR_UPDATE_TEMP_WRITE_FAILED|{e}"))?;
+        let staging_dir_clean = staging_dir.clone();
+        let _ =
+            tokio::task::spawn_blocking(move || clean_stale_update_files(&staging_dir_clean)).await;
+        let path = staging_dir.join(format!(
             "qwitch-update-{}-{safe_name}",
             uuid::Uuid::new_v4()
         ));
 
         use tokio::io::AsyncWriteExt;
-        let mut file = tokio::fs::File::create(&path)
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
             .await
             .map_err(|e| format!("ERR_UPDATE_TEMP_WRITE_FAILED|{e}"))?;
         let mut hasher = Sha256::new();
@@ -704,11 +740,18 @@ pub async fn download_and_install_update(
         drop(file);
 
         let actual_hex = hex::encode(hasher.finalize());
-        if let Err(err) =
-            verify_checksum_digest(&client, &checksums_url, &file_name, &actual_hex).await
-        {
+        if !actual_hex.eq_ignore_ascii_case(&expected_hex) {
             let _ = tokio::fs::remove_file(&path).await;
-            return Err(err);
+            return Err("ERR_UPDATE_SHA256_MISMATCH".into());
+        }
+        // 启动前从落盘文件再核验一次 SHA256，缩窄写入与拉起之间的 TOCTOU 窗口。
+        let path_verify = path.clone();
+        let disk_hex = tokio::task::spawn_blocking(move || hash_file_sha256_hex(&path_verify))
+            .await
+            .map_err(|e| format!("ERR_UPDATE_INSTALLER_READ_FAILED|{e}"))??;
+        if !disk_hex.eq_ignore_ascii_case(&expected_hex) {
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err("ERR_UPDATE_SHA256_MISMATCH".into());
         }
 
         let spawn_result = tokio::process::Command::new(&path).spawn();
@@ -1078,5 +1121,11 @@ zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz  Qwitch_0.2.1_b
         assert!(info.checksums_url.is_none());
         let expected_can_auto_install = cfg!(target_os = "windows");
         assert_eq!(info.can_auto_install, expected_can_auto_install);
+    }
+
+    #[test]
+    fn update_staging_dir_lives_inside_private_data_dir() {
+        let data_dir = std::path::Path::new("/tmp/qwitch-data");
+        assert_eq!(update_staging_dir(data_dir), data_dir.join("updates"));
     }
 }

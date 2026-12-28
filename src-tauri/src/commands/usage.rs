@@ -1,7 +1,6 @@
 use chrono::Utc;
 use std::collections::HashMap;
 use std::sync::Arc;
-#[cfg(target_os = "macos")]
 use tauri::{AppHandle, Emitter, State};
 
 use crate::domain::ApiModelPriceEntry;

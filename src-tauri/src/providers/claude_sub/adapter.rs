@@ -1005,6 +1005,8 @@ impl ToolAdapter for ClaudeSubAdapter {
         host: &dyn PlatformHost,
         backup: &SessionBackup,
     ) -> Result<(), AdapterError> {
+        #[cfg(not(target_os = "macos"))]
+        let _ = host;
         let res = crate::adapter::restore_files(backup);
         #[cfg(target_os = "macos")]
         if is_default_claude_config_dir(&claude_config_dir_for(host)) {

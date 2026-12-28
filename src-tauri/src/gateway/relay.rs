@@ -101,6 +101,154 @@ pub(super) struct OpenAiToAnthropicState {
 ///
 /// 返回 `(index, id, name, arguments_delta)`，空字段留空串由调用方决定怎么合并。
 /// 只读这几种形状是历史遗留：任何一条漏读，整轮调用就变成「只有文字/只有思考」。
+#[async_trait::async_trait]
+trait SseRelayHandler {
+    async fn on_buffer(
+        &mut self,
+        buf: &mut String,
+        stream: &mut TcpStream,
+    ) -> std::io::Result<Option<String>>;
+}
+
+struct OpenAiToAnthropicHandler<'a> {
+    st: &'a mut OpenAiToAnthropicState,
+}
+
+#[async_trait::async_trait]
+impl SseRelayHandler for OpenAiToAnthropicHandler<'_> {
+    async fn on_buffer(
+        &mut self,
+        buf: &mut String,
+        stream: &mut TcpStream,
+    ) -> std::io::Result<Option<String>> {
+        drain_openai_events_to_anthropic(buf, stream, self.st).await
+    }
+}
+
+struct AnthropicToOpenAiHandler<'a> {
+    id: &'a str,
+    model: &'a str,
+    st: &'a mut AnthropicToOpenAiState,
+}
+
+#[async_trait::async_trait]
+impl SseRelayHandler for AnthropicToOpenAiHandler<'_> {
+    async fn on_buffer(
+        &mut self,
+        buf: &mut String,
+        stream: &mut TcpStream,
+    ) -> std::io::Result<Option<String>> {
+        drain_anthropic_events_to_openai(buf, stream, self.id, self.model, self.st).await
+    }
+}
+
+struct OpenAiToResponsesHandler<'a> {
+    model: &'a str,
+    st: &'a mut ResponsesAccum,
+}
+
+#[async_trait::async_trait]
+impl SseRelayHandler for OpenAiToResponsesHandler<'_> {
+    async fn on_buffer(
+        &mut self,
+        buf: &mut String,
+        stream: &mut TcpStream,
+    ) -> std::io::Result<Option<String>> {
+        drain_openai_events_to_responses(buf, self.model, stream, self.st).await
+    }
+}
+
+struct AnthropicToResponsesHandler<'a> {
+    model: &'a str,
+    st: &'a mut ResponsesAccum,
+}
+
+#[async_trait::async_trait]
+impl SseRelayHandler for AnthropicToResponsesHandler<'_> {
+    async fn on_buffer(
+        &mut self,
+        buf: &mut String,
+        stream: &mut TcpStream,
+    ) -> std::io::Result<Option<String>> {
+        drain_anthropic_events_to_responses(buf, self.model, stream, self.st).await
+    }
+}
+
+/// 驱动一次上游 SSE 响应到客户端：统一处理响应头后的保活、空闲超时、取消、
+/// 体积上限、UTF-8 解码与流尾残余帧，具体协议转换由 `on_buffer` 回调完成。
+async fn drive_sse_relay(
+    mut resp: reqwest::Response,
+    stream: &mut TcpStream,
+    protocol: WireProtocolKind,
+    mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    handler: &mut impl SseRelayHandler,
+) -> std::io::Result<Option<String>> {
+    let mut buf = String::new();
+    let mut decoder = Utf8SseDecoder::default();
+    let mut upstream_interrupted: Option<String> = None;
+    let mut total_bytes: u64 = 0;
+    let keepalive_bytes = sse_keepalive_frame(protocol);
+    let mut keepalive = tokio::time::interval(SSE_CLIENT_KEEPALIVE_INTERVAL);
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    keepalive.tick().await;
+    let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
+    loop {
+        tokio::select! {
+            _ = super::upstream_call::wait_for_cancel(&mut cancel_rx) => {
+                upstream_interrupted = Some("ERR_GATEWAY_AGENT_PAUSED".to_string());
+                break;
+            }
+            _ = tokio::time::sleep_until(idle_deadline) => {
+                upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
+                break;
+            }
+            _ = keepalive.tick() => {
+                write_client_frame(stream, keepalive_bytes).await?;
+            }
+            res = resp.chunk() => match res {
+                Ok(Some(bytes)) => {
+                    idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
+                    total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+                    if total_bytes > MAX_UPSTREAM_BODY {
+                        upstream_interrupted = Some(
+                            "Upstream stream response exceeded the size limit; interrupted"
+                                .to_string(),
+                        );
+                        break;
+                    }
+                    decoder.push_chunk(&bytes, &mut buf);
+                    if let Some(msg) = handler.on_buffer(&mut buf, stream).await? {
+                        upstream_interrupted = Some(msg);
+                        break;
+                    }
+                    if buf.len() > MAX_SSE_LINE_BUF_BYTES {
+                        upstream_interrupted = Some(
+                            "A single upstream stream frame exceeded the buffer limit; interrupted"
+                                .to_string(),
+                        );
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    upstream_interrupted = Some(format_reqwest_error_chain(e));
+                    break;
+                }
+            }
+        }
+    }
+    if upstream_interrupted.is_none() {
+        decoder.finish(&mut buf);
+        if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
+            buf.push_str("\n\n");
+        }
+        if let Some(msg) = handler.on_buffer(&mut buf, stream).await? {
+            upstream_interrupted.get_or_insert(msg);
+        }
+    }
+    Ok(upstream_interrupted)
+}
+
 pub(super) fn openai_frame_tool_calls(v: &Value) -> Vec<(i64, String, String, String)> {
     let choice = v.pointer("/choices/0");
     let delta = choice.and_then(|c| c.get("delta"));
@@ -301,10 +449,10 @@ pub(super) async fn drain_openai_events_to_anthropic(
 
 /// OpenAI Chat 上游 → Anthropic 客户端（文本实时增量，工具块末尾整块给出以保证顺序语义）。
 pub(super) async fn relay_openai_chat_to_anthropic(
-    mut resp: reqwest::Response,
+    resp: reqwest::Response,
     model: &str,
     stream: &mut TcpStream,
-    mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> std::io::Result<StreamOutcome> {
     write_sse_head(stream).await?;
     let msg_id = format!("msg_{}", &Uuid::new_v4().simple().to_string()[..12]);
@@ -314,77 +462,17 @@ pub(super) async fn relay_openai_chat_to_anthropic(
         &json!({"type":"message_start","message":{"id":msg_id,"type":"message","role":"assistant","model":model,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}}).to_string(),
     )
     .await?;
-    let mut buf = String::new();
-    let mut decoder = Utf8SseDecoder::default();
-    let mut st = OpenAiToAnthropicState {
-        stop_reason: "end_turn".into(),
-        ..Default::default()
-    };
-    // 上游中途断流/传输错误必须显式上报：旧实现 `while let Ok(..)` 会静默吞掉
-    // Err 并伪造正常收尾帧，客户端把截断内容当作完整回合写入会话历史。
-    let mut upstream_interrupted: Option<String> = None;
-    let mut total_bytes: u64 = 0;
-    let keepalive_bytes = sse_keepalive_frame(WireProtocolKind::AnthropicMessages);
-    let mut keepalive = tokio::time::interval(SSE_CLIENT_KEEPALIVE_INTERVAL);
-    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    keepalive.tick().await;
-    let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
-    loop {
-        tokio::select! {
-            _ = super::upstream_call::wait_for_cancel(&mut cancel_rx) => {
-                upstream_interrupted = Some("ERR_GATEWAY_AGENT_PAUSED".to_string());
-                break;
-            }
-            _ = tokio::time::sleep_until(idle_deadline) => {
-                upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
-                break;
-            }
-            _ = keepalive.tick() => {
-                write_client_frame(stream, keepalive_bytes).await?;
-            }
-            res = resp.chunk() => match res {
-                Ok(Some(bytes)) => {
-                    idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
-                    total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-                    if total_bytes > MAX_UPSTREAM_BODY {
-                        upstream_interrupted = Some(
-                            "Upstream stream response exceeded the size limit; interrupted"
-                                .to_string(),
-                        );
-                        break;
-                    }
-                    decoder.push_chunk(&bytes, &mut buf);
-                    if let Some(msg) =
-                        drain_openai_events_to_anthropic(&mut buf, stream, &mut st).await?
-                    {
-                        upstream_interrupted = Some(msg);
-                        break;
-                    }
-                    if buf.len() > MAX_SSE_LINE_BUF_BYTES {
-                        upstream_interrupted = Some(
-                            "A single upstream stream frame exceeded the buffer limit; interrupted"
-                                .to_string(),
-                        );
-                        break;
-                    }
-                }
-                Ok(None) => break,
-                Err(e) => {
-                    upstream_interrupted = Some(format_reqwest_error_chain(e));
-                    break;
-                }
-            }
-        }
-    }
-    if upstream_interrupted.is_none() {
-        decoder.finish(&mut buf);
-        if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
-            buf.push_str("\n\n");
-        }
-        if let Some(msg) = drain_openai_events_to_anthropic(&mut buf, stream, &mut st).await? {
-            upstream_interrupted.get_or_insert(msg);
-        }
-    }
+    let mut st = OpenAiToAnthropicState::default();
+    let mut handler = OpenAiToAnthropicHandler { st: &mut st };
+    let upstream_interrupted = drive_sse_relay(
+        resp,
+        stream,
+        WireProtocolKind::AnthropicMessages,
+        cancel_rx,
+        &mut handler,
+    )
+    .await?;
+
     if let Some(thi) = st.thinking_idx.take() {
         write_sse_frame(
             stream,
@@ -617,86 +705,32 @@ pub(super) async fn drain_anthropic_events_to_openai(
 
 /// Anthropic 上游 → OpenAI Chat 客户端（文本实时增量，工具调用末尾整块给出）。
 pub(super) async fn relay_anthropic_to_openai_chat(
-    mut resp: reqwest::Response,
+    resp: reqwest::Response,
     model: &str,
     stream: &mut TcpStream,
-    mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> std::io::Result<StreamOutcome> {
     write_sse_head(stream).await?;
     let id = format!("chatcmpl-{}", &Uuid::new_v4().simple().to_string()[..12]);
     write_sse_frame(stream, None, &json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}).to_string()).await?;
-    let mut buf = String::new();
-    let mut decoder = Utf8SseDecoder::default();
     let mut st = AnthropicToOpenAiState {
         stop_reason: "stop".into(),
         ..Default::default()
     };
-    // 上游中途断流/传输错误必须显式上报（原因同 relay_openai_chat_to_anthropic）。
-    let mut upstream_interrupted: Option<String> = None;
-    let mut total_bytes: u64 = 0;
-    let keepalive_bytes = sse_keepalive_frame(WireProtocolKind::OpenaiChat);
-    let mut keepalive = tokio::time::interval(SSE_CLIENT_KEEPALIVE_INTERVAL);
-    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    keepalive.tick().await;
-    let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
-    loop {
-        tokio::select! {
-            _ = super::upstream_call::wait_for_cancel(&mut cancel_rx) => {
-                upstream_interrupted = Some("ERR_GATEWAY_AGENT_PAUSED".to_string());
-                break;
-            }
-            _ = tokio::time::sleep_until(idle_deadline) => {
-                upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
-                break;
-            }
-            _ = keepalive.tick() => {
-                write_client_frame(stream, keepalive_bytes).await?;
-            }
-            res = resp.chunk() => match res {
-                Ok(Some(bytes)) => {
-                    idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
-                    total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-                    if total_bytes > MAX_UPSTREAM_BODY {
-                        upstream_interrupted = Some(
-                            "Upstream stream response exceeded the size limit; interrupted"
-                                .to_string(),
-                        );
-                        break;
-                    }
-                    decoder.push_chunk(&bytes, &mut buf);
-                    if let Some(msg) =
-                        drain_anthropic_events_to_openai(&mut buf, stream, &id, model, &mut st).await?
-                    {
-                        upstream_interrupted = Some(msg);
-                        break;
-                    }
-                    if buf.len() > MAX_SSE_LINE_BUF_BYTES {
-                        upstream_interrupted = Some(
-                            "A single upstream stream frame exceeded the buffer limit; interrupted"
-                                .to_string(),
-                        );
-                        break;
-                    }
-                }
-                Ok(None) => break,
-                Err(e) => {
-                    upstream_interrupted = Some(format_reqwest_error_chain(e));
-                    break;
-                }
-            }
-        }
-    }
-    if upstream_interrupted.is_none() {
-        decoder.finish(&mut buf);
-        if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
-            buf.push_str("\n\n");
-        }
-        if let Some(msg) =
-            drain_anthropic_events_to_openai(&mut buf, stream, &id, model, &mut st).await?
-        {
-            upstream_interrupted.get_or_insert(msg);
-        }
-    }
+    let mut handler = AnthropicToOpenAiHandler {
+        id: &id,
+        model,
+        st: &mut st,
+    };
+    let upstream_interrupted = drive_sse_relay(
+        resp,
+        stream,
+        WireProtocolKind::OpenaiChat,
+        cancel_rx,
+        &mut handler,
+    )
+    .await?;
+
     if let Some(err) = upstream_interrupted {
         // OpenAI Chat 客户端：以兼容的 error 块终止，不伪造 finish_reason 正常收尾。
         // 但中断前已解析出的工具调用必须先补发（finish_reason 仍保持 null，交由后续 error 终止）。
@@ -1278,82 +1312,24 @@ pub(super) async fn drain_anthropic_events_to_responses(
 
 /// OpenAI Chat 上游 → OpenAI Responses 客户端（文本实时增量，工具末尾整块）。
 pub(super) async fn relay_openai_chat_to_responses(
-    mut resp: reqwest::Response,
+    resp: reqwest::Response,
     model: &str,
     stream: &mut TcpStream,
-    mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> std::io::Result<StreamOutcome> {
     write_sse_head(stream).await?;
     let mut st = new_responses_accum();
     responses_emit_created(&st, model, stream).await?;
-    let mut buf = String::new();
-    let mut decoder = Utf8SseDecoder::default();
-    // 上游中途断流/传输错误必须显式上报（原因同 relay_openai_chat_to_anthropic）。
-    let mut upstream_interrupted: Option<String> = None;
-    let mut total_bytes: u64 = 0;
-    let keepalive_bytes = sse_keepalive_frame(WireProtocolKind::OpenaiResponses);
-    let mut keepalive = tokio::time::interval(SSE_CLIENT_KEEPALIVE_INTERVAL);
-    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    keepalive.tick().await;
-    let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
-    loop {
-        tokio::select! {
-            _ = super::upstream_call::wait_for_cancel(&mut cancel_rx) => {
-                upstream_interrupted = Some("ERR_GATEWAY_AGENT_PAUSED".to_string());
-                break;
-            }
-            _ = tokio::time::sleep_until(idle_deadline) => {
-                upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
-                break;
-            }
-            _ = keepalive.tick() => {
-                write_client_frame(stream, keepalive_bytes).await?;
-            }
-            res = resp.chunk() => match res {
-                Ok(Some(bytes)) => {
-                    idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
-                    total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-                    if total_bytes > MAX_UPSTREAM_BODY {
-                        upstream_interrupted = Some(
-                            "Upstream stream response exceeded the size limit; interrupted"
-                                .to_string(),
-                        );
-                        break;
-                    }
-                    decoder.push_chunk(&bytes, &mut buf);
-                    if let Some(msg) =
-                        drain_openai_events_to_responses(&mut buf, model, stream, &mut st).await?
-                    {
-                        upstream_interrupted = Some(msg);
-                        break;
-                    }
-                    if buf.len() > MAX_SSE_LINE_BUF_BYTES {
-                        upstream_interrupted = Some(
-                            "A single upstream stream frame exceeded the buffer limit; interrupted"
-                                .to_string(),
-                        );
-                        break;
-                    }
-                }
-                Ok(None) => break,
-                Err(e) => {
-                    upstream_interrupted = Some(format_reqwest_error_chain(e));
-                    break;
-                }
-            }
-        }
-    }
-    if upstream_interrupted.is_none() {
-        decoder.finish(&mut buf);
-        if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
-            buf.push_str("\n\n");
-        }
-        if let Some(msg) =
-            drain_openai_events_to_responses(&mut buf, model, stream, &mut st).await?
-        {
-            upstream_interrupted.get_or_insert(msg);
-        }
-    }
+    let mut handler = OpenAiToResponsesHandler { model, st: &mut st };
+    let upstream_interrupted = drive_sse_relay(
+        resp,
+        stream,
+        WireProtocolKind::OpenaiResponses,
+        cancel_rx,
+        &mut handler,
+    )
+    .await?;
+
     if let Some(err) = upstream_interrupted {
         // Responses 客户端：response.failed 显式终止，不伪造 response.completed。
         // 中断前已解析出的工具调用以 function_call item 帧补发，避免整轮工具调用作废。
@@ -1374,82 +1350,24 @@ pub(super) async fn relay_openai_chat_to_responses(
 
 /// Anthropic 上游 → OpenAI Responses 客户端（文本实时增量，工具末尾整块）。
 pub(super) async fn relay_anthropic_to_responses(
-    mut resp: reqwest::Response,
+    resp: reqwest::Response,
     model: &str,
     stream: &mut TcpStream,
-    mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> std::io::Result<StreamOutcome> {
     write_sse_head(stream).await?;
     let mut st = new_responses_accum();
     responses_emit_created(&st, model, stream).await?;
-    let mut buf = String::new();
-    let mut decoder = Utf8SseDecoder::default();
-    // 上游中途断流/传输错误必须显式上报（原因同 relay_openai_chat_to_anthropic）。
-    let mut upstream_interrupted: Option<String> = None;
-    let mut total_bytes: u64 = 0;
-    let keepalive_bytes = sse_keepalive_frame(WireProtocolKind::OpenaiResponses);
-    let mut keepalive = tokio::time::interval(SSE_CLIENT_KEEPALIVE_INTERVAL);
-    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    keepalive.tick().await;
-    let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
-    loop {
-        tokio::select! {
-            _ = super::upstream_call::wait_for_cancel(&mut cancel_rx) => {
-                upstream_interrupted = Some("ERR_GATEWAY_AGENT_PAUSED".to_string());
-                break;
-            }
-            _ = tokio::time::sleep_until(idle_deadline) => {
-                upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
-                break;
-            }
-            _ = keepalive.tick() => {
-                write_client_frame(stream, keepalive_bytes).await?;
-            }
-            res = resp.chunk() => match res {
-                Ok(Some(bytes)) => {
-                    idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
-                    total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-                    if total_bytes > MAX_UPSTREAM_BODY {
-                        upstream_interrupted = Some(
-                            "Upstream stream response exceeded the size limit; interrupted"
-                                .to_string(),
-                        );
-                        break;
-                    }
-                    decoder.push_chunk(&bytes, &mut buf);
-                    if let Some(msg) =
-                        drain_anthropic_events_to_responses(&mut buf, model, stream, &mut st).await?
-                    {
-                        upstream_interrupted = Some(msg);
-                        break;
-                    }
-                    if buf.len() > MAX_SSE_LINE_BUF_BYTES {
-                        upstream_interrupted = Some(
-                            "A single upstream stream frame exceeded the buffer limit; interrupted"
-                                .to_string(),
-                        );
-                        break;
-                    }
-                }
-                Ok(None) => break,
-                Err(e) => {
-                    upstream_interrupted = Some(format_reqwest_error_chain(e));
-                    break;
-                }
-            }
-        }
-    }
-    if upstream_interrupted.is_none() {
-        decoder.finish(&mut buf);
-        if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
-            buf.push_str("\n\n");
-        }
-        if let Some(msg) =
-            drain_anthropic_events_to_responses(&mut buf, model, stream, &mut st).await?
-        {
-            upstream_interrupted.get_or_insert(msg);
-        }
-    }
+    let mut handler = AnthropicToResponsesHandler { model, st: &mut st };
+    let upstream_interrupted = drive_sse_relay(
+        resp,
+        stream,
+        WireProtocolKind::OpenaiResponses,
+        cancel_rx,
+        &mut handler,
+    )
+    .await?;
+
     if let Some(err) = upstream_interrupted {
         // Responses 客户端：response.failed 显式终止，不伪造 response.completed。
         // 中断前已解析出的工具调用以 function_call item 帧补发，避免整轮工具调用作废。

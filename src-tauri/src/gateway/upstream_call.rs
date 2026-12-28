@@ -8,38 +8,26 @@ use serde_json::Value;
 use tokio::net::TcpStream;
 use uuid::Uuid;
 
-use super::body_rewrite::{
-    is_workbuddy_channel_blocked, move_system_to_user_for_workbuddy, sanitize_workbuddy_chat_body,
-};
+use super::body_rewrite::{is_workbuddy_channel_blocked, move_system_to_user_for_workbuddy};
 use super::io_frames::{
     format_reqwest_error_chain, read_bounded_response_text, send_with_head_timeout,
     write_client_frame, MAX_UPSTREAM_BODY, SSE_IDLE_TIMEOUT_MESSAGE, SSE_RELAY_IDLE_TIMEOUT,
 };
 use super::ir::{
-    self, parse_openai_responses_json, parse_openai_responses_sse, to_upstream_anthropic_body,
-    to_upstream_openai_chat_body, to_upstream_openai_responses_body, IrRequest, IrResponse,
-    IrUsage,
+    self, parse_openai_responses_json, parse_openai_responses_sse, IrRequest, IrResponse, IrUsage,
 };
-use super::reasoning::plan_thinking;
 use super::relay::{openai_frame_tool_calls, StreamOutcome, StreamTiming, StreamUsage};
 use super::sse_frames::{
     frame_has_token_delta, sse_keepalive_frame, stream_interrupt_frame, take_sse_frame,
     upstream_error_frame, upstream_error_frame_message, usage_of_frame, MAX_SSE_LINE_BUF_BYTES,
     SSE_CLIENT_KEEPALIVE_INTERVAL,
 };
-use super::upstream_send::{
-    apply_standard_http_auth, resolve_standard_http_auth, resolve_upstream_auth_with_default,
-    standard_http_fallback_allowed, StandardHttpOptions,
-};
-use super::urlguard::is_denied_custom_header_for;
+use super::upstream_send::{standard_http_fallback_allowed, StandardHttpOptions};
 use super::FollowUpTracker;
 use super::{anthropic_tool_input_seed, merge_tool_arguments};
 use super::{textcalls, textguard};
 use crate::adapter::common::{long_running_http_client, streaming_http_client};
-use crate::domain::{
-    resolve_vendor_wire_model_id, upstream_model_protocol_for_incoming, CredentialEnvelope,
-    PoolMember, WireProtocolKind,
-};
+use crate::domain::{CredentialEnvelope, PoolMember, WireProtocolKind};
 
 /// 将上游 SSE 响应逐帧转发给客户端（无 Content-Length，Connection: close）。
 ///
@@ -277,97 +265,15 @@ pub(crate) async fn call_standard_http_buffered(
     opts: StandardHttpOptions<'_>,
 ) -> Result<(u16, String), String> {
     let client = long_running_http_client();
-    let (base_url, token, extra_headers, cred_extra_headers) =
-        resolve_standard_http_auth(member, cred, &opts)?;
-    let (_, bare_upstream_model) = crate::domain::split_scoped_model_id(upstream_model);
-    let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare_upstream_model);
-    let protocol = opts.explicit_protocol.unwrap_or_else(|| {
-        upstream_model_protocol_for_incoming(&member.tool_id, &wire_model, ir_req.incoming_protocol)
-    });
-    let constraints =
-        crate::plugins::registry::global_egress_profile(&member.tool_id).map(|p| p.constraints);
-    let max_output =
-        crate::domain::resolve_model_limits(Some(member.tool_id.as_str()), &wire_model).1;
-    let thinking = plan_thinking(ir_req.thinking, &member.tool_id, protocol, max_output);
-    let url = if ir_req.is_compact && protocol == WireProtocolKind::OpenaiResponses {
-        crate::domain::build_responses_compact_endpoint(&base_url)
-    } else {
-        crate::domain::build_upstream_endpoint(&base_url, protocol)
-    };
-    let body = if ir_req.incoming_protocol == protocol {
-        if let Some(raw) = ir_req.raw_body.as_ref().filter(|v| v.is_object()) {
-            crate::gateway::ir::build_passthrough_upstream_body(
-                raw,
-                protocol,
-                &wire_model,
-                false,
-                ir_req.is_compact,
-                constraints.as_ref(),
-                &thinking,
-            )
-        } else {
-            match protocol {
-                WireProtocolKind::AnthropicMessages => to_upstream_anthropic_body(
-                    ir_req,
-                    &wire_model,
-                    false,
-                    thinking.anthropic_budget,
-                ),
-                WireProtocolKind::OpenaiResponses => to_upstream_openai_responses_body(
-                    ir_req,
-                    &wire_model,
-                    false,
-                    constraints.as_ref(),
-                    thinking.responses_effort,
-                ),
-                WireProtocolKind::OpenaiChat => {
-                    to_upstream_openai_chat_body(ir_req, &wire_model, false, thinking.chat_effort)
-                }
-            }
-        }
-    } else {
-        match protocol {
-            WireProtocolKind::AnthropicMessages => {
-                to_upstream_anthropic_body(ir_req, &wire_model, false, thinking.anthropic_budget)
-            }
-            WireProtocolKind::OpenaiResponses => to_upstream_openai_responses_body(
-                ir_req,
-                &wire_model,
-                false,
-                constraints.as_ref(),
-                thinking.responses_effort,
-            ),
-            WireProtocolKind::OpenaiChat => {
-                to_upstream_openai_chat_body(ir_req, &wire_model, false, thinking.chat_effort)
-            }
-        }
-    };
-    let mut req = client.post(&url).json(&body).header("X-Qwitch-Hop", "1");
-    req = apply_standard_http_auth(req, protocol, &token, &opts);
-    for (k, v) in opts.plugin_headers {
-        if !k.trim().is_empty()
-            && !v.trim().is_empty()
-            && !is_denied_custom_header_for(k, opts.auth_header_name)
-        {
-            req = req.header(k.as_str(), v.as_str());
-        }
-    }
-    // 厂商级 extra_headers（plugin_headers）与凭据级 extra_headers_json 可能是
-    // 同一份配置（两路下发）：同名头去重，避免 reqwest append 语义出现重复值
-    for (k, v) in &cred_extra_headers {
-        if is_denied_custom_header_for(k, opts.auth_header_name)
-            || opts
-                .plugin_headers
-                .iter()
-                .any(|(pk, _)| pk.eq_ignore_ascii_case(k))
-        {
-            continue;
-        }
-        req = req.header(k.as_str(), v.as_str());
-    }
-    for (k, v) in &extra_headers {
-        req = req.header(*k, v);
-    }
+    let req = super::upstream_send::build_standard_http_request(
+        client,
+        member,
+        cred,
+        ir_req,
+        upstream_model,
+        &opts,
+        false,
+    )?;
     let resp = req
         .send()
         .await
@@ -384,37 +290,14 @@ pub(crate) async fn call_minimax_buffered(
     upstream_model: &str,
 ) -> Result<(u16, String), String> {
     let client = long_running_http_client();
-    let (base_url, token, extra_headers) = resolve_upstream_auth_with_default(
+    let req = super::upstream_send::build_minimax_request(
+        client,
         member,
         cred,
-        "https://agent.minimax.cn/mavis/api/v1/llm",
+        ir_req,
+        upstream_model,
+        false,
     )?;
-    let (_, bare_upstream_model) = crate::domain::split_scoped_model_id(upstream_model);
-    let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare_upstream_model);
-    let base = base_url.trim_end_matches('/');
-    let url = format!("{base}/v1/messages");
-    let max_output =
-        crate::domain::resolve_model_limits(Some(member.tool_id.as_str()), &wire_model).1;
-    let thinking = plan_thinking(
-        ir_req.thinking,
-        &member.tool_id,
-        WireProtocolKind::AnthropicMessages,
-        max_output,
-    );
-    let body = to_upstream_anthropic_body(ir_req, &wire_model, false, thinking.anthropic_budget);
-    let mut req = client
-        .post(&url)
-        .json(&body)
-        .bearer_auth(&token)
-        .header("x-api-key", "minimax-agent")
-        .header("anthropic-version", "2023-06-01")
-        .header(
-            "X-Mavis-Session-Id",
-            super::minimax_session_id(ir_req.session.as_deref()),
-        );
-    for (k, v) in &extra_headers {
-        req = req.header(*k, v);
-    }
     let resp = req
         .send()
         .await
@@ -436,51 +319,17 @@ pub(crate) async fn send_workbuddy_stream(
     upstream_model: &str,
 ) -> Result<reqwest::Response, String> {
     let client = streaming_http_client();
-    let default_base = if member.tool_id == "workbuddy_ai" {
-        "https://www.workbuddy.ai"
-    } else {
-        "https://copilot.tencent.com"
-    };
-    let (base_url, token, extra_headers) =
-        resolve_upstream_auth_with_default(member, cred, default_base)?;
-    let (_, bare_upstream_model) = crate::domain::split_scoped_model_id(upstream_model);
-    let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare_upstream_model);
-    let max_output =
-        crate::domain::resolve_model_limits(Some(member.tool_id.as_str()), &wire_model).1;
-    let thinking = plan_thinking(
-        ir_req.thinking,
-        &member.tool_id,
-        WireProtocolKind::OpenaiChat,
-        max_output,
-    );
-    let base = base_url.trim_end_matches('/');
-    let url = format!("{base}/v2/chat/completions");
-    let mut body = to_upstream_openai_chat_body(ir_req, &wire_model, true, thinking.chat_effort);
-    sanitize_workbuddy_chat_body(&mut body);
+    let parts =
+        super::upstream_send::prepare_workbuddy_request(member, cred, ir_req, upstream_model)?;
+    let mut body = parts.body.clone();
 
     for attempt in 0..2 {
-        let mut req = client
-            .post(&url)
-            .json(&body)
-            .bearer_auth(&token)
-            .header(
-                "X-Conversation-ID",
-                workbuddy_conversation_id(ir_req.session.as_deref()),
-            )
-            .header(
-                "X-Conversation-Request-ID",
-                Uuid::new_v4().simple().to_string(),
-            )
-            .header(
-                "X-Conversation-Message-ID",
-                Uuid::new_v4().simple().to_string(),
-            )
-            .header("X-Request-ID", Uuid::new_v4().simple().to_string())
-            .header("Accept", "text/event-stream");
-        for (k, v) in &extra_headers {
-            req = req.header(*k, v);
-        }
-
+        let req = super::upstream_send::build_workbuddy_request(
+            client,
+            &parts,
+            &body,
+            ir_req.session.as_deref(),
+        );
         let resp = send_with_head_timeout(req, "").await?;
         if resp.status().is_success() || attempt == 1 {
             return Ok(resp);
@@ -526,51 +375,17 @@ pub(crate) async fn call_workbuddy_buffered(
     upstream_model: &str,
 ) -> Result<(u16, String), String> {
     let client = long_running_http_client();
-    let default_base = if member.tool_id == "workbuddy_ai" {
-        "https://www.workbuddy.ai"
-    } else {
-        "https://copilot.tencent.com"
-    };
-    let (base_url, token, extra_headers) =
-        resolve_upstream_auth_with_default(member, cred, default_base)?;
-    let (_, bare_upstream_model) = crate::domain::split_scoped_model_id(upstream_model);
-    let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare_upstream_model);
-    let max_output =
-        crate::domain::resolve_model_limits(Some(member.tool_id.as_str()), &wire_model).1;
-    let thinking = plan_thinking(
-        ir_req.thinking,
-        &member.tool_id,
-        WireProtocolKind::OpenaiChat,
-        max_output,
-    );
-    let base = base_url.trim_end_matches('/');
-    let url = format!("{base}/v2/chat/completions");
-    let mut body = to_upstream_openai_chat_body(ir_req, &wire_model, true, thinking.chat_effort);
-    sanitize_workbuddy_chat_body(&mut body);
+    let parts =
+        super::upstream_send::prepare_workbuddy_request(member, cred, ir_req, upstream_model)?;
+    let mut body = parts.body.clone();
 
     for attempt in 0..2 {
-        let mut req = client
-            .post(&url)
-            .json(&body)
-            .bearer_auth(&token)
-            .header(
-                "X-Conversation-ID",
-                workbuddy_conversation_id(ir_req.session.as_deref()),
-            )
-            .header(
-                "X-Conversation-Request-ID",
-                Uuid::new_v4().simple().to_string(),
-            )
-            .header(
-                "X-Conversation-Message-ID",
-                Uuid::new_v4().simple().to_string(),
-            )
-            .header("X-Request-ID", Uuid::new_v4().simple().to_string())
-            .header("Accept", "text/event-stream");
-        for (k, v) in &extra_headers {
-            req = req.header(*k, v);
-        }
-
+        let req = super::upstream_send::build_workbuddy_request(
+            client,
+            &parts,
+            &body,
+            ir_req.session.as_deref(),
+        );
         let resp = send_with_head_timeout(req, "").await?;
         let code = resp.status().as_u16();
         let text = read_bounded_response_text(resp, "workbuddy").await?;

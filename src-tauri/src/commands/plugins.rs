@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 
 use crate::adapter::ToolAdapter;
 use crate::domain::{AgentBindingStatus, WireProtocolKind};
@@ -960,28 +960,20 @@ pub async fn install_external_plugin_cmd(
     // 原生模态对话框必须在主线程执行（macOS NSAlert / Windows TaskDialog 均要求）。
     // 与信任确认弹窗一致，刻意不用 rfd 的 AsyncMessageDialog：其 Windows 实现在独立线程
     // 上创建对话框，会失去对主窗口的模态性；插件安装确认同样必须保持模态。
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let app_c = app.clone();
-    if let Err(e) = app.run_on_main_thread(move || {
-        let mut dialog = rfd::MessageDialog::new()
-            .set_title(title)
-            .set_description(detail)
-            .set_level(level)
-            .set_buttons(rfd::MessageButtons::YesNo);
-        if let Some(win) = app_c.get_webview_window("main") {
-            dialog = dialog.set_parent(&win);
-        }
-        let res = dialog.show();
-        let _ = tx.send(res == rfd::MessageDialogResult::Yes);
-    }) {
-        discard_staged_plugin(&staged);
-        return Err(format!("ERR_PLUGIN_INSTALL_DIALOG_FAILED|{e}"));
-    }
-    let confirmed = match rx.await {
+    let confirmed = match super::confirm_modal_dialog(
+        &app,
+        title,
+        detail,
+        level,
+        "ERR_PLUGIN_INSTALL_DIALOG_FAILED",
+        "ERR_PLUGIN_INSTALL_CONFIRM_FAILED",
+    )
+    .await
+    {
         Ok(v) => v,
         Err(e) => {
             discard_staged_plugin(&staged);
-            return Err(format!("ERR_PLUGIN_INSTALL_CONFIRM_FAILED|{e}"));
+            return Err(e);
         }
     };
     if !confirmed {

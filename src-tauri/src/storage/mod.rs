@@ -271,7 +271,7 @@ where
     let db = std::sync::Arc::clone(db);
     tokio::task::spawn_blocking(move || f(&db))
         .await
-        .map_err(|e| format!("Storage task exited abnormally: {e}"))?
+        .map_err(|e| format!("ERR_GATEWAY_DB_TASK_FAILED|{e}"))?
         .map_err(|e| e.to_string())
 }
 

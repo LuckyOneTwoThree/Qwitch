@@ -1975,49 +1975,15 @@ impl NativePlatformHost {
     }
 
     fn read_custom_client_path(&self, tool_id: &str) -> Option<PathBuf> {
-        if let Ok(guard) = custom_paths_cache().read() {
-            if let Some(map) = guard.as_ref() {
-                let raw = map
-                    .get(tool_id)
-                    .map(|s| normalize_client_path(s))
-                    .filter(|s| !s.is_empty())?;
-                let path = resolve_client_executable_candidate(tool_id, Path::new(raw));
-                return (client_path_exists(&path)
-                    && validate_client_executable_cached(tool_id, &path).is_ok())
-                .then_some(path);
-            }
-        }
-
-        let db_path = self.qwitch_data_dir().ok()?.join("qwitch.db");
-        if !db_path.is_file() {
-            return None;
-        }
-        let conn = rusqlite::Connection::open_with_flags(
-            db_path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .ok()?;
-        let _ = conn.busy_timeout(Duration::from_millis(2000));
-        let json: String = conn
-            .query_row(
-                "SELECT value_json FROM app_settings WHERE key = 'app.settings'",
-                [],
-                |row| row.get(0),
-            )
-            .ok()?;
-        let val: serde_json::Value = serde_json::from_str(&json).ok()?;
-        let raw = val
-            .get("customClientPaths")
-            .and_then(|m| m.get(tool_id))
-            .and_then(|v| v.as_str())
-            .map(normalize_client_path)
+        let guard = custom_paths_cache().read().ok()?;
+        let map = guard.as_ref()?;
+        let raw = map
+            .get(tool_id)
+            .map(|s| normalize_client_path(s))
             .filter(|s| !s.is_empty())?;
         let path = resolve_client_executable_candidate(tool_id, Path::new(raw));
-        if client_path_exists(&path) && validate_client_executable_cached(tool_id, &path).is_ok() {
-            Some(path)
-        } else {
-            None
-        }
+        (client_path_exists(&path) && validate_client_executable_cached(tool_id, &path).is_ok())
+            .then_some(path)
     }
 
     fn resolve_target_process_names(&self, tool_id: &str) -> (Vec<String>, Vec<String>) {

@@ -2,7 +2,6 @@ use chrono::Utc;
 use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
-use tauri::Manager;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::domain::ApiModelPriceEntry;
@@ -110,41 +109,7 @@ pub async fn export_gateway_usage_csv_cmd(
     .map_err(|e| format!("ERR_USAGE_TASK_FAILED|{e}"))??;
 
     let default_name = format!("qwitch-usage-{}.csv", Utc::now().format("%Y%m%d"));
-    let picked = {
-        #[cfg(target_os = "macos")]
-        {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let app_c = app.clone();
-            let spawn = app.run_on_main_thread(move || {
-                let mut dialog = rfd::FileDialog::new()
-                    .add_filter("CSV", &["csv"])
-                    .set_file_name(&default_name);
-                if let Some(win) = app_c.get_webview_window("main") {
-                    dialog = dialog.set_parent(&win);
-                }
-                let path = dialog.save_file().map(|p| p.to_string_lossy().to_string());
-                let _ = tx.send(path);
-            });
-            if spawn.is_err() {
-                return Ok(None);
-            }
-            rx.await.ok().flatten()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = app;
-            tokio::task::spawn_blocking(move || {
-                rfd::FileDialog::new()
-                    .add_filter("CSV", &["csv"])
-                    .set_file_name(&default_name)
-                    .save_file()
-                    .map(|p| p.to_string_lossy().to_string())
-            })
-            .await
-            .ok()
-            .flatten()
-        }
-    };
+    let picked = super::pick_save_file(&app, "CSV", &["csv"], &default_name).await;
 
     let Some(path) = picked else {
         return Ok(None);

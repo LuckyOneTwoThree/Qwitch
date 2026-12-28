@@ -140,51 +140,22 @@ pub(super) async fn read_bounded_response_bytes(
                     format_reqwest_error_chain(e)
                 ))
             }
-            Err(_) => return Err(format!("Timed out reading response from {label}")),
+            Err(_) => {
+                return Err(format!(
+                    "Timed out reading response from {label} ({}s)",
+                    idle_timeout.as_secs()
+                ))
+            }
         }
     }
     Ok(bytes)
 }
 
 pub(crate) async fn read_bounded_response_text(
-    mut resp: reqwest::Response,
+    resp: reqwest::Response,
     label: &str,
 ) -> Result<String, String> {
-    if resp
-        .content_length()
-        .is_some_and(|len| len > MAX_UPSTREAM_BODY)
-    {
-        return Err(format!(
-            "Upstream response body from {label} exceeded {} MB and was rejected",
-            MAX_UPSTREAM_BODY / (1024 * 1024)
-        ));
-    }
-    let mut bytes = Vec::new();
-    loop {
-        match tokio::time::timeout(SSE_RELAY_IDLE_TIMEOUT, resp.chunk()).await {
-            Ok(Ok(Some(chunk))) => {
-                if bytes.len() as u64 + chunk.len() as u64 > MAX_UPSTREAM_BODY {
-                    return Err(format!(
-                        "Upstream response body from {label} exceeded {} MB and was rejected",
-                        MAX_UPSTREAM_BODY / (1024 * 1024)
-                    ));
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            Ok(Ok(None)) => break,
-            Ok(Err(e)) => {
-                return Err(format!(
-                    "Failed to read response from {label}: {}",
-                    format_reqwest_error_chain(e)
-                ))
-            }
-            Err(_) => {
-                return Err(format!(
-                    "Timed out reading response from {label} ({}s)",
-                    SSE_RELAY_IDLE_TIMEOUT.as_secs()
-                ))
-            }
-        }
-    }
+    let bytes =
+        read_bounded_response_bytes(resp, MAX_UPSTREAM_BODY, SSE_RELAY_IDLE_TIMEOUT, label).await?;
     Ok(String::from_utf8_lossy(&bytes).to_string())
 }

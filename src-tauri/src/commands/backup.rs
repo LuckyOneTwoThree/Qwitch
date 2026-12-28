@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
-use tauri::Manager;
 use tauri::{AppHandle, Emitter, State};
 use zeroize::Zeroizing;
 
@@ -36,41 +35,9 @@ pub async fn pick_backup_save_path(app: AppHandle) -> Option<String> {
         "qwitch-backup-{}.qwitch-backup",
         Utc::now().format("%Y%m%d")
     );
-    #[cfg(target_os = "macos")]
-    {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let app_c = app.clone();
-        let spawn = app.run_on_main_thread(move || {
-            let mut dialog = rfd::FileDialog::new()
-                .add_filter("Qwitch Backup", &["qwitch-backup"])
-                .set_file_name(&default_name);
-            if let Some(win) = app_c.get_webview_window("main") {
-                dialog = dialog.set_parent(&win);
-            }
-            let picked = dialog
-                .save_file()
-                .map(|p| ensure_backup_extension(&p.to_string_lossy()));
-            let _ = tx.send(picked);
-        });
-        if spawn.is_err() {
-            return None;
-        }
-        rx.await.ok().flatten()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = app;
-        tokio::task::spawn_blocking(move || {
-            rfd::FileDialog::new()
-                .add_filter("Qwitch Backup", &["qwitch-backup"])
-                .set_file_name(&default_name)
-                .save_file()
-                .map(|p| ensure_backup_extension(&p.to_string_lossy()))
-        })
+    super::pick_save_file(&app, "Qwitch Backup", &["qwitch-backup"], &default_name)
         .await
-        .ok()
-        .flatten()
-    }
+        .map(|p| ensure_backup_extension(&p))
 }
 
 async fn restore_gateway_locked(

@@ -11,19 +11,7 @@ use std::sync::Arc;
 
 use crate::storage::QwitchDatabase;
 
-/// 在阻塞池里执行一次存储层调用，错误统一转成 `String`。
-pub(super) async fn db_call<T, E, F>(db: &Arc<QwitchDatabase>, f: F) -> Result<T, String>
-where
-    F: FnOnce(&QwitchDatabase) -> Result<T, E> + Send + 'static,
-    E: std::fmt::Display + Send + 'static,
-    T: Send + 'static,
-{
-    let db = Arc::clone(db);
-    tokio::task::spawn_blocking(move || f(&db))
-        .await
-        .map_err(|e| format!("ERR_GATEWAY_DB_TASK_FAILED|{e}"))?
-        .map_err(|e| e.to_string())
-}
+pub(super) use crate::storage::db_call;
 
 /// best-effort 写入：失败只记日志，不影响响应。
 pub(super) async fn db_best_effort<T, E, F>(db: &Arc<QwitchDatabase>, ctx: &str, f: F)

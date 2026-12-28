@@ -7,7 +7,7 @@ use base64::{
     Engine as _,
 };
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 
 use crate::adapter::{AdapterManifest, ToolAdapter};
 use crate::domain::{
@@ -117,24 +117,15 @@ pub async fn request_plugin_trust(
     // 这里刻意**不用** rfd 的 AsyncMessageDialog：其 Windows 实现在独立线程上创建对话框，
     // 会失去对主窗口的模态性，用户可以在确认期间继续操作主窗口。插件信任确认是安全决策，
     // 必须保持模态，因此所有平台统一走主线程同步对话框。
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let app_c = app.clone();
-    app.run_on_main_thread(move || {
-        let mut dialog = rfd::MessageDialog::new()
-            .set_title(title)
-            .set_description(detail)
-            .set_level(rfd::MessageLevel::Warning)
-            .set_buttons(rfd::MessageButtons::YesNo);
-        if let Some(win) = app_c.get_webview_window("main") {
-            dialog = dialog.set_parent(&win);
-        }
-        let result = dialog.show();
-        let _ = tx.send(result == rfd::MessageDialogResult::Yes);
-    })
-    .map_err(|e| format!("ERR_TRUST_DIALOG_SCHEDULE_FAILED|{e}"))?;
-    let confirmed = rx
-        .await
-        .map_err(|e| format!("ERR_TRUST_DIALOG_FAILED|{e}"))?;
+    let confirmed = super::confirm_modal_dialog(
+        &app,
+        title,
+        detail,
+        rfd::MessageLevel::Warning,
+        "ERR_TRUST_DIALOG_SCHEDULE_FAILED",
+        "ERR_TRUST_DIALOG_FAILED",
+    )
+    .await?;
 
     if !confirmed {
         return Err(crate::i18n::plugin_trust_cancelled(locale).into());
@@ -246,24 +237,15 @@ pub async fn request_client_path_trust(
 
     // 原生模态对话框必须在主线程执行（与 request_plugin_trust 同一理由：
     // Windows 上 AsyncMessageDialog 会失去对主窗口的模态性）。
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let app_c = app.clone();
-    app.run_on_main_thread(move || {
-        let mut dialog = rfd::MessageDialog::new()
-            .set_title(title)
-            .set_description(detail)
-            .set_level(rfd::MessageLevel::Warning)
-            .set_buttons(rfd::MessageButtons::YesNo);
-        if let Some(win) = app_c.get_webview_window("main") {
-            dialog = dialog.set_parent(&win);
-        }
-        let result = dialog.show();
-        let _ = tx.send(result == rfd::MessageDialogResult::Yes);
-    })
-    .map_err(|e| format!("ERR_TRUST_DIALOG_SCHEDULE_FAILED|{e}"))?;
-    let confirmed = rx
-        .await
-        .map_err(|e| format!("ERR_TRUST_DIALOG_FAILED|{e}"))?;
+    let confirmed = super::confirm_modal_dialog(
+        &app,
+        title,
+        detail,
+        rfd::MessageLevel::Warning,
+        "ERR_TRUST_DIALOG_SCHEDULE_FAILED",
+        "ERR_TRUST_DIALOG_FAILED",
+    )
+    .await?;
 
     if !confirmed {
         return Err(crate::i18n::client_path_trust_cancelled(locale).into());

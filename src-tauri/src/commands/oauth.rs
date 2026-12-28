@@ -399,6 +399,208 @@ async fn persist_oauth_envelope(
     }
 }
 
+#[derive(Clone)]
+struct OAuthFlowContext {
+    app: AppHandle,
+    db: Arc<QwitchDatabase>,
+    host: Arc<dyn PlatformHost>,
+    scheduler: Arc<AntiRiskScheduler>,
+    master_key: [u8; 32],
+    adapter: Arc<dyn ToolAdapter>,
+    flow_seq: Arc<AtomicU64>,
+    flow_id: u64,
+    win_label: String,
+    tool_id: String,
+    label: String,
+    target_account_id: Option<String>,
+}
+
+impl OAuthFlowContext {
+    fn is_active(&self) -> bool {
+        self.flow_seq.load(Ordering::SeqCst) == self.flow_id
+    }
+
+    fn window_open(&self) -> bool {
+        self.app.get_webview_window(&self.win_label).is_some()
+    }
+
+    fn close_window(&self) {
+        if let Some(win) = self.app.get_webview_window(&self.win_label) {
+            let _ = win.close();
+        }
+    }
+
+    fn emit_error(&self, msg: impl AsRef<str>) {
+        let _ = self.app.emit(
+            "qwitch://oauth-error",
+            crate::storage::crypto::sanitize_log_message(msg.as_ref()),
+        );
+    }
+
+    async fn persist(&self, envelope: crate::domain::CredentialEnvelope) {
+        persist_oauth_envelope(
+            &self.app,
+            &self.db,
+            &self.host,
+            &self.master_key,
+            &self.adapter,
+            &self.scheduler,
+            &self.flow_seq,
+            self.flow_id,
+            &self.win_label,
+            &self.tool_id,
+            &self.label,
+            self.target_account_id.as_deref(),
+            envelope,
+        )
+        .await;
+    }
+}
+
+enum DevicePollOutcome {
+    Pending,
+    SlowDown,
+    Ready(Box<crate::domain::CredentialEnvelope>),
+}
+
+#[async_trait::async_trait]
+trait DevicePoller: Send + Sync {
+    type Auth: Send + Sync;
+
+    fn initial_interval_ms(&self, auth: &Self::Auth) -> u64;
+    fn is_expired(&self, auth: &Self::Auth) -> bool;
+    async fn poll(
+        &self,
+        auth: &Self::Auth,
+        ctx: &OAuthFlowContext,
+    ) -> Result<DevicePollOutcome, AdapterError>;
+}
+
+struct MiniMaxPoller;
+
+#[async_trait::async_trait]
+impl DevicePoller for MiniMaxPoller {
+    type Auth = crate::adapter::minimax::MiniMaxDeviceAuth;
+
+    fn initial_interval_ms(&self, auth: &Self::Auth) -> u64 {
+        auth.poll_interval_ms().clamp(1_000, 30_000)
+    }
+
+    fn is_expired(&self, auth: &Self::Auth) -> bool {
+        auth.is_expired()
+    }
+
+    async fn poll(
+        &self,
+        auth: &Self::Auth,
+        ctx: &OAuthFlowContext,
+    ) -> Result<DevicePollOutcome, AdapterError> {
+        match MiniMaxAdapter::poll_device_authorization(auth, ctx.host.as_ref()).await {
+            Ok(crate::adapter::minimax::DeviceAuthPoll::Pending) => Ok(DevicePollOutcome::Pending),
+            Ok(crate::adapter::minimax::DeviceAuthPoll::SlowDown) => {
+                Ok(DevicePollOutcome::SlowDown)
+            }
+            Ok(crate::adapter::minimax::DeviceAuthPoll::Ready(envelope)) => {
+                Ok(DevicePollOutcome::Ready(envelope))
+            }
+            Err(err) => Err(err),
+        }
+    }
+}
+
+struct CopilotPoller;
+
+#[async_trait::async_trait]
+impl DevicePoller for CopilotPoller {
+    type Auth = crate::adapter::github_copilot::CopilotDeviceAuth;
+
+    fn initial_interval_ms(&self, auth: &Self::Auth) -> u64 {
+        auth.poll_interval_ms().clamp(2_000, 30_000)
+    }
+
+    fn is_expired(&self, auth: &Self::Auth) -> bool {
+        auth.is_expired()
+    }
+
+    async fn poll(
+        &self,
+        auth: &Self::Auth,
+        _ctx: &OAuthFlowContext,
+    ) -> Result<DevicePollOutcome, AdapterError> {
+        match GithubCopilotAdapter::poll_device_authorization(auth).await {
+            Ok(crate::adapter::github_copilot::CopilotDevicePoll::Pending) => {
+                Ok(DevicePollOutcome::Pending)
+            }
+            Ok(crate::adapter::github_copilot::CopilotDevicePoll::SlowDown) => {
+                Ok(DevicePollOutcome::SlowDown)
+            }
+            Ok(crate::adapter::github_copilot::CopilotDevicePoll::Ready(envelope)) => {
+                Ok(DevicePollOutcome::Ready(envelope))
+            }
+            Err(err) => Err(err),
+        }
+    }
+}
+
+async fn run_device_poll<P: DevicePoller>(
+    ctx: OAuthFlowContext,
+    auth: P::Auth,
+    poller: P,
+    timeout_code: &'static str,
+) {
+    let mut consecutive_errors: u32 = 0;
+    let mut poll_interval_ms = poller.initial_interval_ms(&auth);
+    loop {
+        if !ctx.is_active() || !ctx.window_open() {
+            break;
+        }
+        if poller.is_expired(&auth) {
+            if ctx.is_active() {
+                ctx.emit_error(timeout_code);
+                ctx.close_window();
+            }
+            break;
+        }
+        match poller.poll(&auth, &ctx).await {
+            Ok(DevicePollOutcome::Pending) => {
+                consecutive_errors = 0;
+                tokio::time::sleep(std::time::Duration::from_millis(poll_interval_ms)).await;
+            }
+            Ok(DevicePollOutcome::SlowDown) => {
+                consecutive_errors = 0;
+                poll_interval_ms = (poll_interval_ms.saturating_add(5_000)).min(30_000);
+                tokio::time::sleep(std::time::Duration::from_millis(poll_interval_ms)).await;
+            }
+            Ok(DevicePollOutcome::Ready(envelope)) => {
+                ctx.persist(*envelope).await;
+                break;
+            }
+            Err(err) => {
+                let is_transient = matches!(
+                    err,
+                    AdapterError::Unified {
+                        code: UnifiedErrorCode::NetworkError,
+                        ..
+                    }
+                );
+                if is_transient {
+                    consecutive_errors += 1;
+                    if consecutive_errors < 5 {
+                        tokio::time::sleep(std::time::Duration::from_millis(poll_interval_ms))
+                            .await;
+                        continue;
+                    }
+                }
+                if ctx.is_active() {
+                    ctx.emit_error(format!("{err}"));
+                    ctx.close_window();
+                }
+                break;
+            }
+        }
+    }
+}
+
 const LOBSTER_CALLBACK_PORT: u16 = 47821;
 const LOBSTER_CALLBACK_PATH: &str = "/auth/callback";
 const LOBSTER_CALLBACK_URI: &str = "http://127.0.0.1:47821/auth/callback";
@@ -1150,6 +1352,21 @@ pub async fn start_webview_oauth(
         return Err(format!("ERR_OAUTH_NAVIGATION_FAILED|{e}"));
     }
 
+    let flow_ctx = OAuthFlowContext {
+        app: app_handle.clone(),
+        db: Arc::clone(&db),
+        host: Arc::clone(&host_arc),
+        scheduler: Arc::clone(&scheduler_arc),
+        master_key,
+        adapter: Arc::clone(&adapter),
+        flow_seq: Arc::clone(&flow_seq),
+        flow_id,
+        win_label: win_label.clone(),
+        tool_id: tool_id_owned.clone(),
+        label: label_owned.clone(),
+        target_account_id: target_id_owned.clone(),
+    };
+
     match mode {
         OAuthMode::LobsterAiCallback | OAuthMode::CodeArtsCallback { .. } => {}
         OAuthMode::TraeCallback {
@@ -1314,36 +1531,20 @@ pub async fn start_webview_oauth(
             state_token,
             edition,
         } => {
+            let ctx = flow_ctx.clone();
             tauri::async_runtime::spawn(async move {
                 let mut consecutive_errors = 0u32;
                 let mut finished = false;
                 for _ in 0..180 {
                     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                    if flow_seq.load(Ordering::SeqCst) != flow_id
-                        || app_handle.get_webview_window(&win_label).is_none()
-                    {
+                    if !ctx.is_active() || !ctx.window_open() {
                         finished = true;
                         break;
                     }
                     match WorkBuddyAdapter::poll_oauth_result_for(edition, &state_token).await {
                         Ok(Some(envelope)) => {
                             finished = true;
-                            persist_oauth_envelope(
-                                &app_handle,
-                                &db,
-                                &host_arc,
-                                &master_key,
-                                &adapter,
-                                &scheduler_arc,
-                                &flow_seq,
-                                flow_id,
-                                &win_label,
-                                &tool_id_owned,
-                                &label_owned,
-                                target_id_owned.as_deref(),
-                                envelope,
-                            )
-                            .await;
+                            ctx.persist(envelope).await;
                             break;
                         }
                         Ok(None) => {
@@ -1355,26 +1556,18 @@ pub async fn start_webview_oauth(
                             consecutive_errors += 1;
                             if fatal || consecutive_errors >= 5 {
                                 finished = true;
-                                if flow_seq.load(Ordering::SeqCst) == flow_id {
-                                    let _ = app_handle.emit(
-                                        "qwitch://oauth-error",
-                                        crate::storage::crypto::sanitize_log_message(&err),
-                                    );
-                                    if let Some(win) = app_handle.get_webview_window(&win_label) {
-                                        let _ = win.close();
-                                    }
+                                if ctx.is_active() {
+                                    ctx.emit_error(&err);
+                                    ctx.close_window();
                                 }
                                 break;
                             }
                         }
                     }
                 }
-                if !finished && flow_seq.load(Ordering::SeqCst) == flow_id {
-                    if let Some(win) = app_handle.get_webview_window(&win_label) {
-                        let _ =
-                            app_handle.emit("qwitch://oauth-error", "ERR_OAUTH_WORKBUDDY_TIMEOUT");
-                        let _ = win.close();
-                    }
+                if !finished && ctx.is_active() && ctx.window_open() {
+                    ctx.emit_error("ERR_OAUTH_WORKBUDDY_TIMEOUT");
+                    ctx.close_window();
                 }
             });
         }
@@ -1383,14 +1576,13 @@ pub async fn start_webview_oauth(
             verifier,
             machine_id,
         } => {
+            let ctx = flow_ctx.clone();
             tauri::async_runtime::spawn(async move {
                 let mut consecutive_errors = 0u32;
                 let mut finished = false;
                 for _ in 0..180 {
                     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                    if flow_seq.load(Ordering::SeqCst) != flow_id
-                        || app_handle.get_webview_window(&win_label).is_none()
-                    {
+                    if !ctx.is_active() || !ctx.window_open() {
                         finished = true;
                         break;
                     }
@@ -1398,22 +1590,7 @@ pub async fn start_webview_oauth(
                     {
                         Ok(Some(envelope)) => {
                             finished = true;
-                            persist_oauth_envelope(
-                                &app_handle,
-                                &db,
-                                &host_arc,
-                                &master_key,
-                                &adapter,
-                                &scheduler_arc,
-                                &flow_seq,
-                                flow_id,
-                                &win_label,
-                                &tool_id_owned,
-                                &label_owned,
-                                target_id_owned.as_deref(),
-                                envelope,
-                            )
-                            .await;
+                            ctx.persist(envelope).await;
                             break;
                         }
                         Ok(None) => {
@@ -1423,206 +1600,40 @@ pub async fn start_webview_oauth(
                             consecutive_errors += 1;
                             if consecutive_errors >= 5 {
                                 finished = true;
-                                if flow_seq.load(Ordering::SeqCst) == flow_id {
-                                    let _ = app_handle.emit(
-                                        "qwitch://oauth-error",
-                                        crate::storage::crypto::sanitize_log_message(&err),
-                                    );
-                                    if let Some(win) = app_handle.get_webview_window(&win_label) {
-                                        let _ = win.close();
-                                    }
+                                if ctx.is_active() {
+                                    ctx.emit_error(&err);
+                                    ctx.close_window();
                                 }
                                 break;
                             }
                         }
                     }
                 }
-                if !finished && flow_seq.load(Ordering::SeqCst) == flow_id {
-                    if let Some(win) = app_handle.get_webview_window(&win_label) {
-                        let _ =
-                            app_handle.emit("qwitch://oauth-error", "ERR_OAUTH_QODER_CN_TIMEOUT");
-                        let _ = win.close();
-                    }
+                if !finished && ctx.is_active() && ctx.window_open() {
+                    ctx.emit_error("ERR_OAUTH_QODER_CN_TIMEOUT");
+                    ctx.close_window();
                 }
             });
         }
         OAuthMode::MiniMaxDevicePoll { auth } => {
+            let ctx = flow_ctx.clone();
             tauri::async_runtime::spawn(async move {
-                let mut consecutive_errors: u32 = 0;
-                let mut poll_interval_ms = auth.poll_interval_ms().clamp(1_000, 30_000);
-                loop {
-                    if flow_seq.load(Ordering::SeqCst) != flow_id
-                        || app_handle.get_webview_window(&win_label).is_none()
-                    {
-                        break;
-                    }
-                    if auth.is_expired() {
-                        if flow_seq.load(Ordering::SeqCst) == flow_id {
-                            let _ = app_handle
-                                .emit("qwitch://oauth-error", "ERR_OAUTH_MINIMAX_TIMEOUT");
-                            if let Some(win) = app_handle.get_webview_window(&win_label) {
-                                let _ = win.close();
-                            }
-                        }
-                        break;
-                    }
-                    match MiniMaxAdapter::poll_device_authorization(&auth, host_arc.as_ref()).await
-                    {
-                        Ok(crate::adapter::minimax::DeviceAuthPoll::Pending) => {
-                            consecutive_errors = 0;
-                            tokio::time::sleep(std::time::Duration::from_millis(poll_interval_ms))
-                                .await;
-                        }
-                        Ok(crate::adapter::minimax::DeviceAuthPoll::SlowDown) => {
-                            consecutive_errors = 0;
-                            poll_interval_ms = (poll_interval_ms.saturating_add(5_000)).min(30_000);
-                            tokio::time::sleep(std::time::Duration::from_millis(poll_interval_ms))
-                                .await;
-                        }
-                        Ok(crate::adapter::minimax::DeviceAuthPoll::Ready(envelope)) => {
-                            persist_oauth_envelope(
-                                &app_handle,
-                                &db,
-                                &host_arc,
-                                &master_key,
-                                &adapter,
-                                &scheduler_arc,
-                                &flow_seq,
-                                flow_id,
-                                &win_label,
-                                &tool_id_owned,
-                                &label_owned,
-                                target_id_owned.as_deref(),
-                                *envelope,
-                            )
-                            .await;
-                            break;
-                        }
-                        Err(err) => {
-                            let is_transient = matches!(
-                                err,
-                                AdapterError::Unified {
-                                    code: UnifiedErrorCode::NetworkError,
-                                    ..
-                                }
-                            );
-                            if is_transient {
-                                consecutive_errors += 1;
-                                if consecutive_errors < 5 {
-                                    tokio::time::sleep(std::time::Duration::from_millis(
-                                        poll_interval_ms,
-                                    ))
-                                    .await;
-                                    continue;
-                                }
-                            }
-                            if flow_seq.load(Ordering::SeqCst) == flow_id {
-                                let _ = app_handle.emit(
-                                    "qwitch://oauth-error",
-                                    crate::storage::crypto::sanitize_log_message(&format!("{err}")),
-                                );
-                                if let Some(win) = app_handle.get_webview_window(&win_label) {
-                                    let _ = win.close();
-                                }
-                            }
-                            break;
-                        }
-                    }
-                }
+                run_device_poll(ctx, auth, MiniMaxPoller, "ERR_OAUTH_MINIMAX_TIMEOUT").await;
             });
         }
         OAuthMode::CodexCallback { .. } => {}
         OAuthMode::CopilotDevicePoll { auth } => {
+            let ctx = flow_ctx.clone();
             tauri::async_runtime::spawn(async move {
-                let mut consecutive_errors: u32 = 0;
-                let mut poll_interval_ms = auth.poll_interval_ms().clamp(2_000, 30_000);
-                loop {
-                    if flow_seq.load(Ordering::SeqCst) != flow_id
-                        || app_handle.get_webview_window(&win_label).is_none()
-                    {
-                        break;
-                    }
-                    if auth.is_expired() {
-                        if flow_seq.load(Ordering::SeqCst) == flow_id {
-                            let _ = app_handle
-                                .emit("qwitch://oauth-error", "ERR_OAUTH_GITHUB_COPILOT_TIMEOUT");
-                            if let Some(win) = app_handle.get_webview_window(&win_label) {
-                                let _ = win.close();
-                            }
-                        }
-                        break;
-                    }
-                    match GithubCopilotAdapter::poll_device_authorization(&auth).await {
-                        Ok(crate::adapter::github_copilot::CopilotDevicePoll::Pending) => {
-                            consecutive_errors = 0;
-                            tokio::time::sleep(std::time::Duration::from_millis(poll_interval_ms))
-                                .await;
-                        }
-                        Ok(crate::adapter::github_copilot::CopilotDevicePoll::SlowDown) => {
-                            consecutive_errors = 0;
-                            poll_interval_ms = (poll_interval_ms.saturating_add(5_000)).min(30_000);
-                            tokio::time::sleep(std::time::Duration::from_millis(poll_interval_ms))
-                                .await;
-                        }
-                        Ok(crate::adapter::github_copilot::CopilotDevicePoll::Ready(envelope)) => {
-                            persist_oauth_envelope(
-                                &app_handle,
-                                &db,
-                                &host_arc,
-                                &master_key,
-                                &adapter,
-                                &scheduler_arc,
-                                &flow_seq,
-                                flow_id,
-                                &win_label,
-                                &tool_id_owned,
-                                &label_owned,
-                                target_id_owned.as_deref(),
-                                *envelope,
-                            )
-                            .await;
-                            break;
-                        }
-                        Err(err) => {
-                            let is_transient = matches!(
-                                err,
-                                AdapterError::Unified {
-                                    code: UnifiedErrorCode::NetworkError,
-                                    ..
-                                }
-                            );
-                            if is_transient {
-                                consecutive_errors += 1;
-                                if consecutive_errors < 5 {
-                                    tokio::time::sleep(std::time::Duration::from_millis(
-                                        poll_interval_ms,
-                                    ))
-                                    .await;
-                                    continue;
-                                }
-                            }
-                            if flow_seq.load(Ordering::SeqCst) == flow_id {
-                                let _ = app_handle.emit(
-                                    "qwitch://oauth-error",
-                                    crate::storage::crypto::sanitize_log_message(&format!("{err}")),
-                                );
-                                if let Some(win) = app_handle.get_webview_window(&win_label) {
-                                    let _ = win.close();
-                                }
-                            }
-                            break;
-                        }
-                    }
-                }
+                run_device_poll(ctx, auth, CopilotPoller, "ERR_OAUTH_GITHUB_COPILOT_TIMEOUT").await;
             });
         }
         OAuthMode::ClaudeCliAuth { mut session } => {
+            let ctx = flow_ctx.clone();
             tauri::async_runtime::spawn(async move {
                 let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
                 loop {
-                    if flow_seq.load(Ordering::SeqCst) != flow_id
-                        || app_handle.get_webview_window(&win_label).is_none()
-                    {
+                    if !ctx.is_active() || !ctx.window_open() {
                         let _ = session.child.start_kill();
                         let _ = tokio::time::timeout(
                             std::time::Duration::from_secs(3),
@@ -1640,12 +1651,9 @@ pub async fn start_webview_oauth(
                         )
                         .await;
                         ClaudeSubAdapter::cleanup_isolated_dir(&session.config_dir);
-                        if flow_seq.load(Ordering::SeqCst) == flow_id {
-                            let _ =
-                                app_handle.emit("qwitch://oauth-error", "ERR_OAUTH_CLAUDE_TIMEOUT");
-                            if let Some(win) = app_handle.get_webview_window(&win_label) {
-                                let _ = win.close();
-                            }
+                        if ctx.is_active() {
+                            ctx.emit_error("ERR_OAUTH_CLAUDE_TIMEOUT");
+                            ctx.close_window();
                         }
                         break;
                     }
@@ -1658,49 +1666,22 @@ pub async fn start_webview_oauth(
                                 ClaudeSubAdapter::cleanup_isolated_dir(&session.config_dir);
                                 match res {
                                     Ok(envelope) => {
-                                        persist_oauth_envelope(
-                                            &app_handle,
-                                            &db,
-                                            &host_arc,
-                                            &master_key,
-                                            &adapter,
-                                            &scheduler_arc,
-                                            &flow_seq,
-                                            flow_id,
-                                            &win_label,
-                                            &tool_id_owned,
-                                            &label_owned,
-                                            target_id_owned.as_deref(),
-                                            envelope,
-                                        )
-                                        .await;
+                                        ctx.persist(envelope).await;
                                     }
                                     Err(err) => {
-                                        if flow_seq.load(Ordering::SeqCst) == flow_id {
-                                            let _ = app_handle.emit(
-                                                "qwitch://oauth-error",
-                                                crate::storage::crypto::sanitize_log_message(
-                                                    &format!("{err}"),
-                                                ),
-                                            );
-                                            if let Some(win) =
-                                                app_handle.get_webview_window(&win_label)
-                                            {
-                                                let _ = win.close();
-                                            }
+                                        if ctx.is_active() {
+                                            ctx.emit_error(format!("{err}"));
+                                            ctx.close_window();
                                         }
                                     }
                                 }
                             } else {
                                 ClaudeSubAdapter::cleanup_isolated_dir(&session.config_dir);
-                                if flow_seq.load(Ordering::SeqCst) == flow_id {
-                                    let _ = app_handle.emit(
-                                        "qwitch://oauth-error",
-                                        format!("ERR_OAUTH_CLAUDE_LOGIN_INCOMPLETE|{status}"),
-                                    );
-                                    if let Some(win) = app_handle.get_webview_window(&win_label) {
-                                        let _ = win.close();
-                                    }
+                                if ctx.is_active() {
+                                    ctx.emit_error(format!(
+                                        "ERR_OAUTH_CLAUDE_LOGIN_INCOMPLETE|{status}"
+                                    ));
+                                    ctx.close_window();
                                 }
                             }
                             break;
@@ -1716,14 +1697,9 @@ pub async fn start_webview_oauth(
                             )
                             .await;
                             ClaudeSubAdapter::cleanup_isolated_dir(&session.config_dir);
-                            if flow_seq.load(Ordering::SeqCst) == flow_id {
-                                let _ = app_handle.emit(
-                                    "qwitch://oauth-error",
-                                    format!("ERR_OAUTH_CLAUDE_LOGIN_WAIT_FAILED|{err}"),
-                                );
-                                if let Some(win) = app_handle.get_webview_window(&win_label) {
-                                    let _ = win.close();
-                                }
+                            if ctx.is_active() {
+                                ctx.emit_error(format!("ERR_OAUTH_CLAUDE_LOGIN_WAIT_FAILED|{err}"));
+                                ctx.close_window();
                             }
                             break;
                         }
@@ -1732,17 +1708,18 @@ pub async fn start_webview_oauth(
             });
         }
         OAuthMode::DoubaoCookiePoll => {
+            let ctx = flow_ctx.clone();
             tauri::async_runtime::spawn(async move {
                 let mut consecutive_errors: u32 = 0;
                 let mut last_rejected_cookie: Option<String> = None;
                 let mut finished = false;
                 for _ in 0..180 {
                     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                    if flow_seq.load(Ordering::SeqCst) != flow_id {
+                    if !ctx.is_active() {
                         finished = true;
                         break;
                     }
-                    let Some(win) = app_handle.get_webview_window(&win_label) else {
+                    let Some(win) = ctx.app.get_webview_window(&ctx.win_label) else {
                         finished = true;
                         break;
                     };
@@ -1765,22 +1742,7 @@ pub async fn start_webview_oauth(
                     {
                         Ok(envelope) => {
                             finished = true;
-                            persist_oauth_envelope(
-                                &app_handle,
-                                &db,
-                                &host_arc,
-                                &master_key,
-                                &adapter,
-                                &scheduler_arc,
-                                &flow_seq,
-                                flow_id,
-                                &win_label,
-                                &tool_id_owned,
-                                &label_owned,
-                                target_id_owned.as_deref(),
-                                envelope,
-                            )
-                            .await;
+                            ctx.persist(envelope).await;
                             break;
                         }
                         Err(AdapterError::Unified {
@@ -1795,26 +1757,18 @@ pub async fn start_webview_oauth(
                             consecutive_errors += 1;
                             if consecutive_errors >= 5 {
                                 finished = true;
-                                if flow_seq.load(Ordering::SeqCst) == flow_id {
-                                    let _ = app_handle.emit(
-                                        "qwitch://oauth-error",
-                                        crate::storage::crypto::sanitize_log_message(&format!(
-                                            "{err}"
-                                        )),
-                                    );
-                                    let _ = win.close();
+                                if ctx.is_active() {
+                                    ctx.emit_error(format!("{err}"));
+                                    ctx.close_window();
                                 }
                                 break;
                             }
                         }
                     }
                 }
-                if !finished && flow_seq.load(Ordering::SeqCst) == flow_id {
-                    if let Some(win) = app_handle.get_webview_window(&win_label) {
-                        let _ = app_handle
-                            .emit("qwitch://oauth-error", "ERR_OAUTH_DOUBAO_WORK_TIMEOUT");
-                        let _ = win.close();
-                    }
+                if !finished && ctx.is_active() && ctx.window_open() {
+                    ctx.emit_error("ERR_OAUTH_DOUBAO_WORK_TIMEOUT");
+                    ctx.close_window();
                 }
             });
         }

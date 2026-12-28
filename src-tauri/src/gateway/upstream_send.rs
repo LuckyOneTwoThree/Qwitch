@@ -208,18 +208,19 @@ pub(super) async fn send_upstream_stream(
     .await
 }
 
-pub(crate) async fn send_standard_http_stream(
+pub(crate) fn build_standard_http_request(
+    client: &reqwest::Client,
     member: &PoolMember,
     cred: &CredentialEnvelope,
     ir_req: &IrRequest,
     upstream_model: &str,
-    opts: StandardHttpOptions<'_>,
-) -> Result<reqwest::Response, String> {
-    let client = streaming_http_client();
+    opts: &StandardHttpOptions<'_>,
+    stream: bool,
+) -> Result<reqwest::RequestBuilder, String> {
     let (_, bare) = crate::domain::split_scoped_model_id(upstream_model);
     let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare);
     let (base_url, token, extra_headers, cred_extra_headers) =
-        resolve_standard_http_auth(member, cred, &opts)?;
+        resolve_standard_http_auth(member, cred, opts)?;
     let protocol = opts.explicit_protocol.unwrap_or_else(|| {
         upstream_model_protocol_for_incoming(&member.tool_id, &wire_model, ir_req.incoming_protocol)
     });
@@ -228,58 +229,64 @@ pub(crate) async fn send_standard_http_stream(
     let max_output =
         crate::domain::resolve_model_limits(Some(member.tool_id.as_str()), &wire_model).1;
     let thinking = plan_thinking(ir_req.thinking, &member.tool_id, protocol, max_output);
-    let url = crate::domain::build_upstream_endpoint(&base_url, protocol);
+    let url = if ir_req.is_compact && protocol == WireProtocolKind::OpenaiResponses {
+        crate::domain::build_responses_compact_endpoint(&base_url)
+    } else {
+        crate::domain::build_upstream_endpoint(&base_url, protocol)
+    };
     let body = if ir_req.incoming_protocol == protocol {
         if let Some(raw) = ir_req.raw_body.as_ref().filter(|v| v.is_object()) {
             crate::gateway::ir::build_passthrough_upstream_body(
                 raw,
                 protocol,
                 &wire_model,
-                true,
+                stream,
                 ir_req.is_compact,
                 constraints.as_ref(),
                 &thinking,
             )
         } else {
             match protocol {
-                WireProtocolKind::AnthropicMessages => {
-                    to_upstream_anthropic_body(ir_req, &wire_model, true, thinking.anthropic_budget)
-                }
+                WireProtocolKind::AnthropicMessages => to_upstream_anthropic_body(
+                    ir_req,
+                    &wire_model,
+                    stream,
+                    thinking.anthropic_budget,
+                ),
                 WireProtocolKind::OpenaiResponses => to_upstream_openai_responses_body(
                     ir_req,
                     &wire_model,
-                    true,
+                    stream,
                     constraints.as_ref(),
                     thinking.responses_effort,
                 ),
                 WireProtocolKind::OpenaiChat => {
-                    to_upstream_openai_chat_body(ir_req, &wire_model, true, thinking.chat_effort)
+                    to_upstream_openai_chat_body(ir_req, &wire_model, stream, thinking.chat_effort)
                 }
             }
         }
     } else {
         match protocol {
             WireProtocolKind::AnthropicMessages => {
-                to_upstream_anthropic_body(ir_req, &wire_model, true, thinking.anthropic_budget)
+                to_upstream_anthropic_body(ir_req, &wire_model, stream, thinking.anthropic_budget)
             }
             WireProtocolKind::OpenaiResponses => to_upstream_openai_responses_body(
                 ir_req,
                 &wire_model,
-                true,
+                stream,
                 constraints.as_ref(),
                 thinking.responses_effort,
             ),
             WireProtocolKind::OpenaiChat => {
-                to_upstream_openai_chat_body(ir_req, &wire_model, true, thinking.chat_effort)
+                to_upstream_openai_chat_body(ir_req, &wire_model, stream, thinking.chat_effort)
             }
         }
     };
-    let mut req = client
-        .post(&url)
-        .json(&body)
-        .header("Accept", "text/event-stream")
-        .header("X-Qwitch-Hop", "1");
-    req = apply_standard_http_auth(req, protocol, &token, &opts);
+    let mut req = client.post(&url).json(&body).header("X-Qwitch-Hop", "1");
+    if stream {
+        req = req.header("Accept", "text/event-stream");
+    }
+    req = apply_standard_http_auth(req, protocol, &token, opts);
     for (k, v) in opts.plugin_headers {
         if !k.trim().is_empty()
             && !v.trim().is_empty()
@@ -304,16 +311,30 @@ pub(crate) async fn send_standard_http_stream(
     for (k, v) in &extra_headers {
         req = req.header(*k, v);
     }
-    send_with_head_timeout(req, "").await
+    Ok(req)
 }
 
-pub(crate) async fn send_minimax_stream(
+pub(crate) async fn send_standard_http_stream(
     member: &PoolMember,
     cred: &CredentialEnvelope,
     ir_req: &IrRequest,
     upstream_model: &str,
+    opts: StandardHttpOptions<'_>,
 ) -> Result<reqwest::Response, String> {
     let client = streaming_http_client();
+    let req =
+        build_standard_http_request(client, member, cred, ir_req, upstream_model, &opts, true)?;
+    send_with_head_timeout(req, "").await
+}
+
+pub(crate) fn build_minimax_request(
+    client: &reqwest::Client,
+    member: &PoolMember,
+    cred: &CredentialEnvelope,
+    ir_req: &IrRequest,
+    upstream_model: &str,
+    stream: bool,
+) -> Result<reqwest::RequestBuilder, String> {
     let (_, bare) = crate::domain::split_scoped_model_id(upstream_model);
     let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare);
     let (base_url, token, extra_headers) = resolve_upstream_auth_with_default(
@@ -331,11 +352,10 @@ pub(crate) async fn send_minimax_stream(
         WireProtocolKind::AnthropicMessages,
         max_output,
     );
-    let body = to_upstream_anthropic_body(ir_req, &wire_model, true, thinking.anthropic_budget);
+    let body = to_upstream_anthropic_body(ir_req, &wire_model, stream, thinking.anthropic_budget);
     let mut req = client
         .post(&url)
         .json(&body)
-        .header("Accept", "text/event-stream")
         .bearer_auth(&token)
         .header("x-api-key", "minimax-agent")
         .header("anthropic-version", "2023-06-01")
@@ -343,9 +363,23 @@ pub(crate) async fn send_minimax_stream(
             "X-Mavis-Session-Id",
             super::minimax_session_id(ir_req.session.as_deref()),
         );
+    if stream {
+        req = req.header("Accept", "text/event-stream");
+    }
     for (k, v) in &extra_headers {
         req = req.header(*k, v);
     }
+    Ok(req)
+}
+
+pub(crate) async fn send_minimax_stream(
+    member: &PoolMember,
+    cred: &CredentialEnvelope,
+    ir_req: &IrRequest,
+    upstream_model: &str,
+) -> Result<reqwest::Response, String> {
+    let client = streaming_http_client();
+    let req = build_minimax_request(client, member, cred, ir_req, upstream_model, true)?;
     let resp = send_with_head_timeout(req, "").await?;
     // MiniMax 在余额/模型额度耗尽时可能返回 HTTP 200 + application/json 的 `base_resp.status_code == 1008`。
     // 若直接进入 SSE 透传会被当成「无内容成功」，既不故障转移也不触发模型级冷却。
@@ -429,6 +463,78 @@ pub(crate) async fn send_minimax_stream(
         }
     }
     Ok(resp)
+}
+
+pub(crate) struct WorkbuddyRequestParts {
+    pub url: String,
+    pub token: String,
+    pub extra_headers: Vec<(&'static str, String)>,
+    pub body: Value,
+}
+
+pub(crate) fn prepare_workbuddy_request(
+    member: &PoolMember,
+    cred: &CredentialEnvelope,
+    ir_req: &IrRequest,
+    upstream_model: &str,
+) -> Result<WorkbuddyRequestParts, String> {
+    let default_base = if member.tool_id == "workbuddy_ai" {
+        "https://www.workbuddy.ai"
+    } else {
+        "https://copilot.tencent.com"
+    };
+    let (base_url, token, extra_headers) =
+        resolve_upstream_auth_with_default(member, cred, default_base)?;
+    let (_, bare_upstream_model) = crate::domain::split_scoped_model_id(upstream_model);
+    let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare_upstream_model);
+    let max_output =
+        crate::domain::resolve_model_limits(Some(member.tool_id.as_str()), &wire_model).1;
+    let thinking = plan_thinking(
+        ir_req.thinking,
+        &member.tool_id,
+        WireProtocolKind::OpenaiChat,
+        max_output,
+    );
+    let base = base_url.trim_end_matches('/');
+    let url = format!("{base}/v2/chat/completions");
+    let mut body = to_upstream_openai_chat_body(ir_req, &wire_model, true, thinking.chat_effort);
+    super::body_rewrite::sanitize_workbuddy_chat_body(&mut body);
+    Ok(WorkbuddyRequestParts {
+        url,
+        token,
+        extra_headers,
+        body,
+    })
+}
+
+pub(crate) fn build_workbuddy_request(
+    client: &reqwest::Client,
+    parts: &WorkbuddyRequestParts,
+    body: &Value,
+    session: Option<&str>,
+) -> reqwest::RequestBuilder {
+    let mut req = client
+        .post(&parts.url)
+        .json(body)
+        .bearer_auth(&parts.token)
+        .header(
+            "X-Conversation-ID",
+            super::upstream_call::workbuddy_conversation_id(session),
+        )
+        .header(
+            "X-Conversation-Request-ID",
+            uuid::Uuid::new_v4().simple().to_string(),
+        )
+        .header(
+            "X-Conversation-Message-ID",
+            uuid::Uuid::new_v4().simple().to_string(),
+        )
+        .header("X-Request-ID", uuid::Uuid::new_v4().simple().to_string())
+        .header("Accept", "text/event-stream");
+    for (k, v) in &parts.extra_headers {
+        req = req.header(*k, v);
+    }
+    req
 }
 
 /// 码道 CodeArts 的对话上游。

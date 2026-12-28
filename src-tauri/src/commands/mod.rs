@@ -245,20 +245,91 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+struct TrustTicketPolicy {
+    store_unavailable: &'static str,
+    missing: &'static str,
+    invalid: &'static str,
+    changed: &'static str,
+    timeout: &'static str,
+    ttl_ms: u64,
+    case_insensitive: bool,
+}
+
+const PLUGIN_TRUST_POLICY: TrustTicketPolicy = TrustTicketPolicy {
+    store_unavailable: "ERR_PLUGIN_TRUST_STORE_UNAVAILABLE",
+    missing: "ERR_PLUGIN_TRUST_TICKET_MISSING",
+    invalid: "ERR_PLUGIN_TRUST_TICKET_INVALID",
+    changed: "ERR_PLUGIN_TRUST_CONTENT_CHANGED",
+    timeout: "ERR_PLUGIN_TRUST_TIMEOUT",
+    ttl_ms: PLUGIN_TRUST_TICKET_TTL_MS,
+    case_insensitive: true,
+};
+
+const CLIENT_PATH_TRUST_POLICY: TrustTicketPolicy = TrustTicketPolicy {
+    store_unavailable: "ERR_CLIENT_PATH_TRUST_STORE_UNAVAILABLE",
+    missing: "ERR_CLIENT_PATH_TRUST_TICKET_MISSING",
+    invalid: "ERR_CLIENT_PATH_TRUST_TICKET_INVALID",
+    changed: "ERR_CLIENT_PATH_TRUST_CHANGED",
+    timeout: "ERR_CLIENT_PATH_TRUST_TIMEOUT",
+    ttl_ms: CLIENT_PATH_TRUST_TICKET_TTL_MS,
+    case_insensitive: false,
+};
+
+fn issue_trust_ticket(
+    store: &std::sync::Mutex<HashMap<String, (String, String, u64)>>,
+    key: &str,
+    binding: &str,
+) -> String {
+    let ticket = uuid::Uuid::new_v4().to_string();
+    if let Ok(mut map) = store.lock() {
+        map.insert(
+            key.to_string(),
+            (ticket.clone(), binding.to_string(), now_ms()),
+        );
+    }
+    ticket
+}
+
+fn consume_trust_ticket(
+    store: &std::sync::Mutex<HashMap<String, (String, String, u64)>>,
+    key: &str,
+    ticket: &str,
+    expected_binding: &str,
+    policy: &TrustTicketPolicy,
+) -> Result<(), String> {
+    let mut map = store
+        .lock()
+        .map_err(|_| policy.store_unavailable.to_string())?;
+    let Some((expected, approved_binding, issued_at)) = map.get(key).cloned() else {
+        return Err(format!("{}|{key}", policy.missing));
+    };
+    if expected != ticket.trim() {
+        return Err(format!("{}|{key}", policy.invalid));
+    }
+    let binding_matches = if policy.case_insensitive {
+        approved_binding.eq_ignore_ascii_case(expected_binding.trim())
+    } else {
+        approved_binding == expected_binding.trim()
+    };
+    if !binding_matches {
+        map.remove(key);
+        return Err(format!("{}|{key}", policy.changed));
+    }
+    if now_ms().saturating_sub(issued_at) > policy.ttl_ms {
+        map.remove(key);
+        return Err(format!("{}|{key}", policy.timeout));
+    }
+    map.remove(key);
+    Ok(())
+}
+
 /// 签发一次性信任票据（绑定当时磁盘 content_hash，并覆盖此前未消费票据）。
 pub fn issue_plugin_trust_ticket(
     store: &std::sync::Mutex<PluginTrustTicketMap>,
     adapter_id: &str,
     content_hash: &str,
 ) -> String {
-    let ticket = uuid::Uuid::new_v4().to_string();
-    if let Ok(mut map) = store.lock() {
-        map.insert(
-            adapter_id.to_string(),
-            (ticket.clone(), content_hash.to_string(), now_ms()),
-        );
-    }
-    ticket
+    issue_trust_ticket(store, adapter_id, content_hash)
 }
 
 /// 校验并消费信任票据。票据必须匹配、哈希与审批时一致、未过期且仅能使用一次。
@@ -268,26 +339,13 @@ pub fn consume_plugin_trust_ticket(
     ticket: &str,
     expected_hash: &str,
 ) -> Result<(), String> {
-    let mut map = store
-        .lock()
-        .map_err(|_| "ERR_PLUGIN_TRUST_STORE_UNAVAILABLE".to_string())?;
-    let Some((expected, approved_hash, issued_at)) = map.get(adapter_id).cloned() else {
-        return Err(format!("ERR_PLUGIN_TRUST_TICKET_MISSING|{adapter_id}"));
-    };
-    if expected != ticket.trim() {
-        return Err(format!("ERR_PLUGIN_TRUST_TICKET_INVALID|{adapter_id}"));
-    }
-    if !approved_hash.eq_ignore_ascii_case(expected_hash.trim()) {
-        map.remove(adapter_id);
-        return Err(format!("ERR_PLUGIN_TRUST_CONTENT_CHANGED|{adapter_id}"));
-    }
-    if now_ms().saturating_sub(issued_at) > PLUGIN_TRUST_TICKET_TTL_MS {
-        map.remove(adapter_id);
-        return Err(format!("ERR_PLUGIN_TRUST_TIMEOUT|{adapter_id}"));
-    }
-    // 一次性消费
-    map.remove(adapter_id);
-    Ok(())
+    consume_trust_ticket(
+        store,
+        adapter_id,
+        ticket,
+        expected_hash,
+        &PLUGIN_TRUST_POLICY,
+    )
 }
 
 /// 自定义客户端路径信任票据有效期（毫秒）。与插件信任一致：从确认到保存通常数秒内完成。
@@ -307,14 +365,7 @@ pub fn issue_client_path_trust_ticket(
     tool_id: &str,
     binding: &str,
 ) -> String {
-    let ticket = uuid::Uuid::new_v4().to_string();
-    if let Ok(mut map) = store.lock() {
-        map.insert(
-            tool_id.to_string(),
-            (ticket.clone(), binding.to_string(), now_ms()),
-        );
-    }
-    ticket
+    issue_trust_ticket(store, tool_id, binding)
 }
 
 /// 校验并消费自定义客户端路径信任票据。
@@ -326,26 +377,88 @@ pub fn consume_client_path_trust_ticket(
     ticket: &str,
     expected_binding: &str,
 ) -> Result<(), String> {
-    let mut map = store
-        .lock()
-        .map_err(|_| "ERR_CLIENT_PATH_TRUST_STORE_UNAVAILABLE".to_string())?;
-    let Some((expected, approved_binding, issued_at)) = map.get(tool_id).cloned() else {
-        return Err(format!("ERR_CLIENT_PATH_TRUST_TICKET_MISSING|{tool_id}"));
-    };
-    if expected != ticket.trim() {
-        return Err(format!("ERR_CLIENT_PATH_TRUST_TICKET_INVALID|{tool_id}"));
+    consume_trust_ticket(
+        store,
+        tool_id,
+        ticket,
+        expected_binding,
+        &CLIENT_PATH_TRUST_POLICY,
+    )
+}
+
+pub(crate) async fn confirm_modal_dialog(
+    app: &AppHandle,
+    title: String,
+    detail: String,
+    level: rfd::MessageLevel,
+    schedule_err: &str,
+    failed_err: &str,
+) -> Result<bool, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let app_c = app.clone();
+    app.run_on_main_thread(move || {
+        let mut dialog = rfd::MessageDialog::new()
+            .set_title(title)
+            .set_description(detail)
+            .set_level(level)
+            .set_buttons(rfd::MessageButtons::YesNo);
+        if let Some(win) = app_c.get_webview_window("main") {
+            dialog = dialog.set_parent(&win);
+        }
+        let result = dialog.show();
+        let _ = tx.send(result == rfd::MessageDialogResult::Yes);
+    })
+    .map_err(|e| format!("{schedule_err}|{e}"))?;
+    rx.await.map_err(|e| format!("{failed_err}|{e}"))
+}
+
+pub(crate) async fn pick_save_file(
+    app: &AppHandle,
+    filter_label: &str,
+    extensions: &[&str],
+    default_name: &str,
+) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let app_c = app.clone();
+        let filter_label = filter_label.to_string();
+        let extensions: Vec<String> = extensions.iter().map(|s| s.to_string()).collect();
+        let default_name = default_name.to_string();
+        let spawn = app.run_on_main_thread(move || {
+            let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+            let mut dialog = rfd::FileDialog::new()
+                .add_filter(&filter_label, &ext_refs)
+                .set_file_name(&default_name);
+            if let Some(win) = app_c.get_webview_window("main") {
+                dialog = dialog.set_parent(&win);
+            }
+            let picked = dialog.save_file().map(|p| p.to_string_lossy().to_string());
+            let _ = tx.send(picked);
+        });
+        if spawn.is_err() {
+            return None;
+        }
+        rx.await.ok().flatten()
     }
-    if approved_binding != expected_binding.trim() {
-        map.remove(tool_id);
-        return Err(format!("ERR_CLIENT_PATH_TRUST_CHANGED|{tool_id}"));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        let filter_label = filter_label.to_string();
+        let extensions: Vec<String> = extensions.iter().map(|s| s.to_string()).collect();
+        let default_name = default_name.to_string();
+        tokio::task::spawn_blocking(move || {
+            let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+            rfd::FileDialog::new()
+                .add_filter(&filter_label, &ext_refs)
+                .set_file_name(&default_name)
+                .save_file()
+                .map(|p| p.to_string_lossy().to_string())
+        })
+        .await
+        .ok()
+        .flatten()
     }
-    if now_ms().saturating_sub(issued_at) > CLIENT_PATH_TRUST_TICKET_TTL_MS {
-        map.remove(tool_id);
-        return Err(format!("ERR_CLIENT_PATH_TRUST_TIMEOUT|{tool_id}"));
-    }
-    // 一次性消费
-    map.remove(tool_id);
-    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize)]

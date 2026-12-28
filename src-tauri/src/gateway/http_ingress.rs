@@ -51,8 +51,9 @@ use crate::adapter::ToolAdapter;
 use crate::agent_wiring::{agent_id_from_token, agent_id_str_from_token};
 use crate::domain::{
     compute_ingress_exposed_models, resolve_vendor_wire_model_id,
-    upstream_model_protocol_for_incoming, AccountPool, AgentId, PoolMember, RoutingAttempt,
-    RoutingAttemptOutcome, RoutingTraceItem, RoutingTraceStatus, TargetAgentId, WireProtocolKind,
+    upstream_model_protocol_for_incoming, AccountPool, AgentId, CredentialEnvelope, PoolMember,
+    RoutingAttempt, RoutingAttemptOutcome, RoutingTraceItem, RoutingTraceStatus, TargetAgentId,
+    WireProtocolKind,
 };
 use crate::storage::QwitchDatabase;
 
@@ -2070,183 +2071,50 @@ pub(super) async fn handle_http_connection(
                                     && !crate::domain::is_api_provider_tool_id(&cand.tool_id)
                                     && cand.tool_id != "custom_api_key"
                                 {
-                                    if db_call(&db, |db| {
-                                        Ok::<_, String>(crate::commands::is_migration_frozen(db))
-                                    })
-                                    .await
-                                    .unwrap_or(false)
-                                    {
-                                        attempts.push(RoutingAttempt {
-                                            account_label: cand.label.clone(),
-                                            tool_id: cand.tool_id.clone(),
-                                            model: plan.effective_model.clone(),
-                                            tier: Some(cand.tier),
-                                            outcome: RoutingAttemptOutcome::HttpError,
-                                            latency_ms: Some(t_hop.elapsed().as_millis() as u64),
-                                            detail: format!(
-                                                "ERR_MIGRATION_FROZEN|HTTP {code} auth refresh skipped"
-                                            ),
-                                        });
-                                        break;
-                                    }
                                     did_auth_refresh = true;
                                     if let Some(adapter) =
                                         crate::plugins::global_tool_adapter(&cand.tool_id)
                                     {
-                                        // 锁序必须遵守 backup_rwlock -> refresh_lock：先取备份读锁再取
-                                        // 按账号刷新单飞锁，避免导出/导入写锁排队时：
-                                        // 刷新持 refresh_lock 等 backup 读锁、备份等读锁释放、
-                                        // 其他持备份读锁者等 refresh_lock 形成循环。
-                                        let _backup_read_guard = match runtime.backup_rwlock() {
-                                            Some(rw) => Some(rw.read().await),
-                                            None => None,
-                                        };
-                                        let lock = runtime.refresh_lock_for(&cand.account_id);
-                                        let guard = lock.lock().await;
-                                        // 拿到 backup_rwlock.read() 与 refresh_lock 后再复查一次冻结态：
-                                        // 若在等待锁期间导出/导入已置位冻结，绝不能继续消费一次性 refresh_token。
-                                        if db_call(&db, |db| {
-                                            Ok::<_, String>(crate::commands::is_migration_frozen(
-                                                db,
-                                            ))
-                                        })
+                                        match attempt_auth_refresh(
+                                            &runtime,
+                                            &db,
+                                            &master_key,
+                                            cand,
+                                            &mut cred,
+                                            adapter.as_ref(),
+                                        )
                                         .await
-                                        .unwrap_or(false)
                                         {
-                                            drop(guard);
-                                            drop(_backup_read_guard);
-                                            attempts.push(RoutingAttempt {
-                                                account_label: cand.label.clone(),
-                                                tool_id: cand.tool_id.clone(),
-                                                model: plan.effective_model.clone(),
-                                                tier: Some(cand.tier),
-                                                outcome: RoutingAttemptOutcome::HttpError,
-                                                latency_ms: Some(t_hop.elapsed().as_millis() as u64),
-                                                detail: format!(
-                                                    "ERR_MIGRATION_FROZEN|HTTP {code} auth refresh skipped"
-                                                ),
-                                            });
-                                            break;
-                                        }
-                                        let prev_json = serde_json::to_value(&cred).ok();
-                                        let mut already_refreshed = false;
-                                        {
-                                            let account_id = cand.account_id.clone();
-                                            if let Ok((_, fresh)) = db_call(&db, move |db| {
-                                                db.get_account_credential(&master_key, &account_id)
-                                            })
-                                            .await
-                                            {
-                                                if serde_json::to_value(&fresh).ok() != prev_json {
-                                                    cred = fresh;
-                                                    already_refreshed = true;
-                                                }
-                                            }
-                                        }
-                                        if already_refreshed {
-                                            drop(guard);
-                                            drop(_backup_read_guard);
-                                            attempts.push(RoutingAttempt {
-                                                account_label: cand.label.clone(),
-                                                tool_id: cand.tool_id.clone(),
-                                                model: plan.effective_model.clone(),
-                                                tier: Some(cand.tier),
-                                                outcome: RoutingAttemptOutcome::Refreshed401,
-                                                latency_ms: Some(t_hop.elapsed().as_millis() as u64),
-                                                detail: format!(
-                                                    "ERR_GATEWAY_REFRESH_REUSE_RETRY|{code}"
-                                                ),
-                                            });
-                                            let mut retry_cancel = Some(cancel_rx.clone());
-                                            stream_res = tokio::select! {
-                                                _ = wait_for_cancel(&mut retry_cancel) => {
-                                                    attempts.push(RoutingAttempt {
-                                                        account_label: cand.label.clone(),
-                                                        tool_id: cand.tool_id.clone(),
-                                                        model: plan.effective_model.clone(),
-                                                        tier: Some(cand.tier),
-                                                        outcome: RoutingAttemptOutcome::HttpError,
-                                                        latency_ms: Some(t_hop.elapsed().as_millis() as u64),
-                                                        detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
-                                                    });
-                                                    break 'attempt_rounds;
-                                                }
-                                                r = send_upstream_stream(
-                                                    cand,
-                                                    &cred,
-                                                    &ir_req,
-                                                    &plan.effective_model,
-                                                    auth_patch_tx.as_ref(),
-                                                    &follow_up,
-                                                ) => r,
-                                            };
-                                            continue;
-                                        }
-                                        // 已按锁序持有 backup_rwlock.read() 与 refresh_lock：
-                                        // 外部 OAuth 刷新网络请求期间同样保持两把锁，绝不在持
-                                        // refresh_lock 时再取备份读锁。
-                                        let refreshed_res =
-                                            adapter.force_refresh_credential(&cred).await;
-                                        match refreshed_res {
-                                            Ok(Some(refreshed)) => {
-                                                // 刷新成功但落库失败时，内存用的是新令牌、库里还是旧的。
-                                                // 若上游已轮换 refreshToken，重启后下次刷新会直接失败（账号永久失效），
-                                                // 所以必须留痕，不能静默丢弃。
-                                                let account_id = cand.account_id.clone();
-                                                let refreshed_for_db = refreshed.clone();
-                                                let bind_err = db_call(&db, move |db| {
-                                                    db.bind_account_credential(
-                                                        &master_key,
-                                                        &account_id,
-                                                        None,
-                                                        &refreshed_for_db,
-                                                    )
-                                                })
-                                                .await
-                                                .err();
-                                                if let Some(e) = &bind_err {
-                                                    eprintln!(
-                                                    "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
-                                                    cand.account_id
-                                                );
-                                                    let account_id = cand.account_id.clone();
-                                                    let tool_id = cand.tool_id.clone();
-                                                    let detail = format!(
-                                                        "ERR_GATEWAY_REFRESH_PERSIST_FAILED|{} / {e}",
-                                                        cand.label
-                                                    );
-                                                    db_best_effort(&db, "append_action_log", move |db| {
-                                                        db.append_action_log(
-                                                            Some(&account_id),
-                                                            &tool_id,
-                                                            "gateway_refresh",
-                                                            "failed",
-                                                            Some(&crate::domain::UnifiedErrorCode::InternalError),
-                                                            &detail,
-                                                        )
-                                                    })
-                                                    .await;
-                                                }
-                                                cred = refreshed;
-                                                drop(guard);
-                                                drop(_backup_read_guard);
+                                            AuthRefreshOutcome::SkippedFrozen => {
                                                 attempts.push(RoutingAttempt {
-                                                account_label: cand.label.clone(),
-                                                tool_id: cand.tool_id.clone(),
-                                                model: plan.effective_model.clone(),
-                                                tier: Some(cand.tier),
-                                                outcome: RoutingAttemptOutcome::Refreshed401,
-                                                latency_ms: Some(t_hop.elapsed().as_millis() as u64),
-                                                detail: if bind_err.is_some() {
-                                                    format!(
-                                                        "ERR_GATEWAY_REFRESH_WRITEBACK_FAILED|{code}"
-                                                    )
-                                                } else {
-                                                    format!(
-                                                        "ERR_GATEWAY_REFRESH_WRITEBACK_OK|{code}"
-                                                    )
-                                                },
-                                            });
+                                                    account_label: cand.label.clone(),
+                                                    tool_id: cand.tool_id.clone(),
+                                                    model: plan.effective_model.clone(),
+                                                    tier: Some(cand.tier),
+                                                    outcome: RoutingAttemptOutcome::HttpError,
+                                                    latency_ms: Some(
+                                                        t_hop.elapsed().as_millis() as u64,
+                                                    ),
+                                                    detail: format!(
+                                                        "ERR_MIGRATION_FROZEN|HTTP {code} auth refresh skipped"
+                                                    ),
+                                                });
+                                                break;
+                                            }
+                                            AuthRefreshOutcome::Reused => {
+                                                attempts.push(RoutingAttempt {
+                                                    account_label: cand.label.clone(),
+                                                    tool_id: cand.tool_id.clone(),
+                                                    model: plan.effective_model.clone(),
+                                                    tier: Some(cand.tier),
+                                                    outcome: RoutingAttemptOutcome::Refreshed401,
+                                                    latency_ms: Some(
+                                                        t_hop.elapsed().as_millis() as u64
+                                                    ),
+                                                    detail: format!(
+                                                        "ERR_GATEWAY_REFRESH_REUSE_RETRY|{code}"
+                                                    ),
+                                                });
                                                 let mut retry_cancel = Some(cancel_rx.clone());
                                                 stream_res = tokio::select! {
                                                     _ = wait_for_cancel(&mut retry_cancel) => {
@@ -2272,28 +2140,68 @@ pub(super) async fn handle_http_connection(
                                                 };
                                                 continue;
                                             }
-                                            Err(ref err) if !is_terminal_refresh_error(err) => {
-                                                // 网络抖动/超时/5xx 等瞬时刷新失败不得误标 Expired，只做短冷却并切下一备号。
-                                                drop(guard);
-                                                drop(_backup_read_guard);
-                                                runtime.set_member_cooldown(
-                                                    &cand.account_id,
-                                                    chrono::Utc::now().timestamp_millis() + 30_000,
-                                                );
+                                            AuthRefreshOutcome::Refreshed { writeback_failed } => {
+                                                attempts.push(RoutingAttempt {
+                                                    account_label: cand.label.clone(),
+                                                    tool_id: cand.tool_id.clone(),
+                                                    model: plan.effective_model.clone(),
+                                                    tier: Some(cand.tier),
+                                                    outcome: RoutingAttemptOutcome::Refreshed401,
+                                                    latency_ms: Some(
+                                                        t_hop.elapsed().as_millis() as u64,
+                                                    ),
+                                                    detail: if writeback_failed {
+                                                        format!(
+                                                            "ERR_GATEWAY_REFRESH_WRITEBACK_FAILED|{code}"
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "ERR_GATEWAY_REFRESH_WRITEBACK_OK|{code}"
+                                                        )
+                                                    },
+                                                });
+                                                let mut retry_cancel = Some(cancel_rx.clone());
+                                                stream_res = tokio::select! {
+                                                    _ = wait_for_cancel(&mut retry_cancel) => {
+                                                        attempts.push(RoutingAttempt {
+                                                            account_label: cand.label.clone(),
+                                                            tool_id: cand.tool_id.clone(),
+                                                            model: plan.effective_model.clone(),
+                                                            tier: Some(cand.tier),
+                                                            outcome: RoutingAttemptOutcome::HttpError,
+                                                            latency_ms: Some(t_hop.elapsed().as_millis() as u64),
+                                                            detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
+                                                        });
+                                                        break 'attempt_rounds;
+                                                    }
+                                                    r = send_upstream_stream(
+                                                        cand,
+                                                        &cred,
+                                                        &ir_req,
+                                                        &plan.effective_model,
+                                                        auth_patch_tx.as_ref(),
+                                                        &follow_up,
+                                                    ) => r,
+                                                };
+                                                continue;
+                                            }
+                                            AuthRefreshOutcome::Transient(err) => {
                                                 attempts.push(RoutingAttempt {
                                                     account_label: cand.label.clone(),
                                                     tool_id: cand.tool_id.clone(),
                                                     model: plan.effective_model.clone(),
                                                     tier: Some(cand.tier),
                                                     outcome: RoutingAttemptOutcome::HttpError,
-                                                    latency_ms: Some(t_hop.elapsed().as_millis() as u64),
+                                                    latency_ms: Some(
+                                                        t_hop.elapsed().as_millis() as u64,
+                                                    ),
                                                     detail: format!(
                                                         "ERR_GATEWAY_UPSTREAM_UNREACHABLE|HTTP {code} / {err}"
                                                     ),
                                                 });
                                                 break;
                                             }
-                                            Ok(None) | Err(_) => {}
+                                            AuthRefreshOutcome::Terminal => {}
                                         }
                                     }
                                 }
@@ -2519,107 +2427,23 @@ pub(super) async fn handle_http_connection(
                         && !crate::domain::is_api_provider_tool_id(&cand.tool_id)
                         && cand.tool_id != "custom_api_key"
                     {
-                        if db_call(&db, |db| {
-                            Ok::<_, String>(crate::commands::is_migration_frozen(db))
-                        })
-                        .await
-                        .unwrap_or(false)
-                        {
-                            auth_refresh_skipped_frozen = true;
-                            break Ok((code, body_txt.clone()));
-                        }
                         did_auth_refresh = true;
                         if let Some(adapter) = crate::plugins::global_tool_adapter(&cand.tool_id) {
-                            // 锁序：先 backup_rwlock.read() 再 refresh_lock（与批量任务/备份一致）。
-                            let _backup_read_guard = match runtime.backup_rwlock() {
-                                Some(rw) => Some(rw.read().await),
-                                None => None,
-                            };
-                            let lock = runtime.refresh_lock_for(&cand.account_id);
-                            let guard = lock.lock().await;
-                            // 拿到 backup_rwlock.read() 与 refresh_lock 后再复查一次冻结态：
-                            // 若在等待锁期间导出/导入已置位冻结，绝不能继续消费一次性 refresh_token。
-                            if db_call(&db, |db| {
-                                Ok::<_, String>(crate::commands::is_migration_frozen(db))
-                            })
+                            match attempt_auth_refresh(
+                                &runtime,
+                                &db,
+                                &master_key,
+                                cand,
+                                &mut cred,
+                                adapter.as_ref(),
+                            )
                             .await
-                            .unwrap_or(false)
                             {
-                                auth_refresh_skipped_frozen = true;
-                                break Ok((code, body_txt.clone()));
-                            }
-                            let prev_json = serde_json::to_value(&cred).ok();
-                            let mut already_refreshed = false;
-                            {
-                                let account_id = cand.account_id.clone();
-                                if let Ok((_, fresh)) = db_call(&db, move |db| {
-                                    db.get_account_credential(&master_key, &account_id)
-                                })
-                                .await
-                                {
-                                    if serde_json::to_value(&fresh).ok() != prev_json {
-                                        cred = fresh;
-                                        already_refreshed = true;
-                                    }
+                                AuthRefreshOutcome::SkippedFrozen => {
+                                    auth_refresh_skipped_frozen = true;
+                                    break Ok((code, body_txt.clone()));
                                 }
-                            }
-                            if already_refreshed {
-                                drop(guard);
-                                drop(_backup_read_guard);
-                                attempts.push(RoutingAttempt {
-                                    account_label: cand.label.clone(),
-                                    tool_id: cand.tool_id.clone(),
-                                    model: plan.effective_model.clone(),
-                                    tier: Some(cand.tier),
-                                    outcome: RoutingAttemptOutcome::Refreshed401,
-                                    latency_ms: Some(t_hop.elapsed().as_millis() as u64),
-                                    detail: "ERR_GATEWAY_AUTH_REUSE".into(),
-                                });
-                                continue;
-                            }
-                            match adapter.force_refresh_credential(&cred).await {
-                                Ok(Some(refreshed)) => {
-                                    // 同上：落库失败必须留痕，否则上游轮换 refreshToken 后账号会永久失效。
-                                    let account_id = cand.account_id.clone();
-                                    let refreshed_for_db = refreshed.clone();
-                                    let bind_err = db_call(&db, move |db| {
-                                        db.bind_account_credential(
-                                            &master_key,
-                                            &account_id,
-                                            None,
-                                            &refreshed_for_db,
-                                        )
-                                    })
-                                    .await
-                                    .err();
-                                    if let Some(e) = &bind_err {
-                                        eprintln!(
-                                        "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
-                                        cand.account_id
-                                    );
-                                        let account_id = cand.account_id.clone();
-                                        let tool_id = cand.tool_id.clone();
-                                        let detail = format!(
-                                            "ERR_GATEWAY_REFRESH_PERSIST_FAILED|{} / {e}",
-                                            cand.label
-                                        );
-                                        db_best_effort(&db, "append_action_log", move |db| {
-                                            db.append_action_log(
-                                                Some(&account_id),
-                                                &tool_id,
-                                                "gateway_refresh",
-                                                "failed",
-                                                Some(
-                                                    &crate::domain::UnifiedErrorCode::InternalError,
-                                                ),
-                                                &detail,
-                                            )
-                                        })
-                                        .await;
-                                    }
-                                    cred = refreshed;
-                                    drop(guard);
-                                    drop(_backup_read_guard);
+                                AuthRefreshOutcome::Reused => {
                                     attempts.push(RoutingAttempt {
                                         account_label: cand.label.clone(),
                                         tool_id: cand.tool_id.clone(),
@@ -2627,7 +2451,19 @@ pub(super) async fn handle_http_connection(
                                         tier: Some(cand.tier),
                                         outcome: RoutingAttemptOutcome::Refreshed401,
                                         latency_ms: Some(t_hop.elapsed().as_millis() as u64),
-                                        detail: if bind_err.is_some() {
+                                        detail: "ERR_GATEWAY_AUTH_REUSE".into(),
+                                    });
+                                    continue;
+                                }
+                                AuthRefreshOutcome::Refreshed { writeback_failed } => {
+                                    attempts.push(RoutingAttempt {
+                                        account_label: cand.label.clone(),
+                                        tool_id: cand.tool_id.clone(),
+                                        model: plan.effective_model.clone(),
+                                        tier: Some(cand.tier),
+                                        outcome: RoutingAttemptOutcome::Refreshed401,
+                                        latency_ms: Some(t_hop.elapsed().as_millis() as u64),
+                                        detail: if writeback_failed {
                                             "ERR_GATEWAY_FORCE_REFRESH_WRITEBACK_FAILED".into()
                                         } else {
                                             "ERR_GATEWAY_FORCE_REFRESH_WRITEBACK_OK".into()
@@ -2635,13 +2471,11 @@ pub(super) async fn handle_http_connection(
                                     });
                                     continue;
                                 }
-                                Err(ref err) if !is_terminal_refresh_error(err) => {
-                                    auth_refresh_transient_err = Some(err.to_string());
-                                    drop(guard);
-                                    drop(_backup_read_guard);
+                                AuthRefreshOutcome::Transient(err) => {
+                                    auth_refresh_transient_err = Some(err);
                                     break Ok((code, body_txt.clone()));
                                 }
-                                Ok(None) | Err(_) => {}
+                                AuthRefreshOutcome::Terminal => {}
                             }
                         }
                     }
@@ -3478,6 +3312,102 @@ fn moderation_blocked_payload(first_detail: &str) -> String {
 
 /// 仅当刷新明确返回终态鉴权错误时才应标记账号为 `Expired`；
 /// 网络抖动/超时/5xx 等瞬时错误不得误杀账号状态。
+enum AuthRefreshOutcome {
+    SkippedFrozen,
+    Reused,
+    Refreshed { writeback_failed: bool },
+    Transient(String),
+    Terminal,
+}
+
+async fn attempt_auth_refresh(
+    runtime: &GatewayRuntime,
+    db: &Arc<QwitchDatabase>,
+    master_key: &[u8; 32],
+    cand: &PoolMember,
+    cred: &mut CredentialEnvelope,
+    adapter: &dyn ToolAdapter,
+) -> AuthRefreshOutcome {
+    let master_key = *master_key;
+    if db_call(db, |db| {
+        Ok::<_, String>(crate::commands::is_migration_frozen(db))
+    })
+    .await
+    .unwrap_or(false)
+    {
+        return AuthRefreshOutcome::SkippedFrozen;
+    }
+    let _backup_read_guard = match runtime.backup_rwlock() {
+        Some(rw) => Some(rw.read().await),
+        None => None,
+    };
+    let lock = runtime.refresh_lock_for(&cand.account_id);
+    let _guard = lock.lock().await;
+    if db_call(db, |db| {
+        Ok::<_, String>(crate::commands::is_migration_frozen(db))
+    })
+    .await
+    .unwrap_or(false)
+    {
+        return AuthRefreshOutcome::SkippedFrozen;
+    }
+    let prev_json = serde_json::to_value(&*cred).ok();
+    let account_id = cand.account_id.clone();
+    if let Ok((_, fresh)) = db_call(db, move |db| {
+        db.get_account_credential(&master_key, &account_id)
+    })
+    .await
+    {
+        if serde_json::to_value(&fresh).ok() != prev_json {
+            *cred = fresh;
+            return AuthRefreshOutcome::Reused;
+        }
+    }
+    match adapter.force_refresh_credential(cred).await {
+        Ok(Some(refreshed)) => {
+            let account_id = cand.account_id.clone();
+            let refreshed_for_db = refreshed.clone();
+            let bind_err = db_call(db, move |db| {
+                db.bind_account_credential(&master_key, &account_id, None, &refreshed_for_db)
+            })
+            .await
+            .err();
+            if let Some(e) = &bind_err {
+                eprintln!(
+                    "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
+                    cand.account_id
+                );
+                let account_id = cand.account_id.clone();
+                let tool_id = cand.tool_id.clone();
+                let detail = format!("ERR_GATEWAY_REFRESH_PERSIST_FAILED|{} / {e}", cand.label);
+                db_best_effort(db, "append_action_log", move |db| {
+                    db.append_action_log(
+                        Some(&account_id),
+                        &tool_id,
+                        "gateway_refresh",
+                        "failed",
+                        Some(&crate::domain::UnifiedErrorCode::InternalError),
+                        &detail,
+                    )
+                })
+                .await;
+            }
+            *cred = refreshed;
+            AuthRefreshOutcome::Refreshed {
+                writeback_failed: bind_err.is_some(),
+            }
+        }
+        Err(ref err) if !is_terminal_refresh_error(err) => {
+            runtime.set_member_cooldown(
+                &cand.account_id,
+                chrono::Utc::now().timestamp_millis() + 30_000,
+            );
+            AuthRefreshOutcome::Transient(err.to_string())
+        }
+        Ok(None) | Err(_) => AuthRefreshOutcome::Terminal,
+    }
+}
+
 fn is_terminal_refresh_error(err: &crate::adapter::AdapterError) -> bool {
     matches!(
         err,
